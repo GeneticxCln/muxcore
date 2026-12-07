@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config.js';
 import { openDatabase, recoverInterruptedScans } from './db/database.js';
 import { AddonRepository } from './db/repository.js';
+import { VodStore } from './vod/vodStore.js';
 import { SourceScanner } from './checker/scanner.js';
 import { killAllPlaybackChildren } from './checker/playbackStage.js';
 import { closePinnedAgent } from './security/ssrf.js';
@@ -23,6 +24,25 @@ export function startAddonServer(env = process.env) {
   }
 
   const repo = new AddonRepository(db, config);
+  const vod = new VodStore({ cachePath: config.vodCachePath }).load();
+  if (vod.hasContent()) {
+    const vodCounts = vod.counts();
+    console.log(
+      `[vod] Boot cache: ${vodCounts.movies} movies (${vodCounts.adultMovies} adult), ` +
+      `${vodCounts.series} series (${vodCounts.adultSeries} adult), ${vodCounts.portals} portals`
+    );
+  }
+  const vodWatcher = config.vodWatchCache
+    ? vod.watch({
+        onReload: (result) => {
+          console.log(
+            `[vod] Cache reloaded: ${result.counts.movies} movies, ` +
+            `${result.counts.series} series, ${result.counts.portals} portals`
+          );
+        }
+      })
+    : null;
+  if (vodWatcher) console.log('[vod] Watching cache for hot reload');
   const scanner = new SourceScanner(repo, config);
   let suppressWatchUntil = 0;
 
@@ -43,7 +63,7 @@ export function startAddonServer(env = process.env) {
   };
 
   const dashboardRouter = createDashboardRouter({ repo, scanner, config });
-  const app = createApp({ repo, config, scanner, dashboardRouter });
+  const app = createApp({ repo, config, scanner, dashboardRouter, vod });
 
   const server = http.createServer(app);
   let watcher = null;
@@ -60,24 +80,28 @@ export function startAddonServer(env = process.env) {
     );
 
     // Kick off initial background scan without delaying server availability
-    scanner
-      .runScan({ trigger: 'startup', includeRecentlyDead: false })
-      .then((summary) => {
-        const tested = summary.counts?.tested ?? 0;
-        const playable = summary.counts?.playableCount ?? 0;
-        const rejected = Math.max(0, tested - playable);
-        console.log(
-          `[scanner] Startup scan #${summary.scanId} COMPLETE (${summary.status}): ` +
-          `${tested} links tested -> ${playable} playable, ${rejected} rejected ` +
-          `(${summary.linksPerSec} links/s, el_p99=${summary.elDelayP99Ms}ms)`
-        );
-        console.log(
-          `[stremio-addon] READY — install http://${config.host}:${config.port}/manifest.json in Stremio (leave this terminal running)`
-        );
-      })
-      .catch((err) => {
-        console.error('[scanner] Startup scan error:', err);
-      });
+    if (!config.skipStartupScan) {
+      scanner
+        .runScan({ trigger: 'startup', includeRecentlyDead: false })
+        .then((summary) => {
+          const tested = summary.counts?.tested ?? 0;
+          const playable = summary.counts?.playableCount ?? 0;
+          const rejected = Math.max(0, tested - playable);
+          console.log(
+            `[scanner] Startup scan #${summary.scanId} COMPLETE (${summary.status}): ` +
+            `${tested} links tested -> ${playable} playable, ${rejected} rejected ` +
+            `(${summary.linksPerSec} links/s, el_p99=${summary.elDelayP99Ms}ms)`
+          );
+          console.log(
+            `[stremio-addon] READY — install http://${config.host}:${config.port}/manifest.json in Stremio (leave this terminal running)`
+          );
+        })
+        .catch((err) => {
+          console.error('[scanner] Startup scan error:', err);
+        });
+    } else {
+      console.log('[scanner] Startup scan skipped by SKIP_STARTUP_SCAN');
+    }
   });
 
   // Watch doc/ directory with debounce
@@ -124,6 +148,7 @@ export function startAddonServer(env = process.env) {
     clearTimeout(watchTimer);
     if (intervalTimer) clearInterval(intervalTimer);
     if (watcher) watcher.close();
+    if (vodWatcher) vodWatcher.close();
     killAllPlaybackChildren();
     await closePinnedAgent().catch(() => {});
     await new Promise((resolve) => server.close(resolve));
@@ -134,7 +159,7 @@ export function startAddonServer(env = process.env) {
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 
-  return { server, db, repo, scanner, config, shutdown };
+  return { server, db, repo, scanner, vod, vodWatcher, config, shutdown };
 }
 
 // Run directly when executed via `node src/index.js`

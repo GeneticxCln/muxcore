@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic Stremio Doc IPTV health check
+
+[Timer]
+OnActiveSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Unit=stremio-doc-health.service
+
+[Install]
+WantedBy=timers.target

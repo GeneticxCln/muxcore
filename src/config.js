@@ -60,6 +60,8 @@ export function loadConfig(env = process.env) {
     docDir,
     dataDir,
     dbPath,
+    vodPortalsPath: path.join(dataDir, 'portals.txt'),
+    vodCachePath: path.join(dataDir, 'vod-cache.json'),
 
     // Server & Security
     host: env.HOST || '127.0.0.1',
@@ -100,6 +102,12 @@ export function loadConfig(env = process.env) {
     remoteM3uMaxDepth: parseIntClamped(env.REMOTE_M3U_MAX_DEPTH, 3, 1, 10),
     remoteM3uMaxTotalMs: parseIntClamped(env.REMOTE_M3U_MAX_TOTAL_MS, 15000, 1000, 120000),
 
+    // Xtream VOD / Series import
+    vodRequestTimeoutMs: parseIntClamped(env.VOD_REQUEST_TIMEOUT_MS, 30000, 5000, 120000),
+    vodMaxBytes: parseIntClamped(env.VOD_MAX_BYTES, 32 * 1024 * 1024, 1024 * 1024, 128 * 1024 * 1024),
+    vodImportConcurrency: parseIntClamped(env.VOD_IMPORT_CONCURRENCY, 3, 1, 10),
+    vodWatchCache: parseBool(env.VOD_WATCH_CACHE, true),
+
     // Stage 4 Playback Verification Limits
     playbackSampleMaxBytes: parseIntClamped(env.PLAYBACK_SAMPLE_MAX_BYTES, 2 * 1024 * 1024, 65536, 16 * 1024 * 1024),
     playbackSampleFetchMs: parseIntClamped(env.PLAYBACK_SAMPLE_FETCH_MS, 5000, 500, 30000),
@@ -120,6 +128,7 @@ export function loadConfig(env = process.env) {
     deadRecheckHours: parseIntClamped(env.DEAD_RECHECK_HOURS, 12, 0, 168),
     watchDocDir: parseBool(env.WATCH_DOC_DIR, true),
     watchDebounceMs: parseIntClamped(env.WATCH_DEBOUNCE_MS, 2000, 200, 30000),
-    autoRegenerateDoc: parseBool(env.AUTO_REGENERATE_DOC, true)
+    autoRegenerateDoc: parseBool(env.AUTO_REGENERATE_DOC, true),
+    skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false)
   };
 }

@@ -9,6 +9,11 @@
     "acceptance": "node scripts/acceptance-fixture.js",
     "acceptance:ci": "node scripts/acceptance-fixture.js --ci",
     "regen:doc": "node scripts/regenerate-doc.js",
+    "import:vod": "node scripts/import-vod.js",
+    "refresh:vod": "node scripts/import-vod.js --refresh",
+    "tunnel": "node scripts/tunnel.js",
+    "health": "node scripts/health-check.js",
+    "services:install": "bash scripts/install-user-services.sh",
     "test": "node --test test/*.test.js",
     "test:phase1": "node --test test/ssrf.test.js test/database.test.js"
   },

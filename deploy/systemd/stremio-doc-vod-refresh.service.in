@@ -1,0 +1,12 @@
+[Unit]
+Description=Stremio Doc IPTV scheduled VOD merge refresh
+After=network-online.target stremio-doc-addon.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@PROJECT_ROOT@
+ExecStart=/usr/bin/node scripts/import-vod.js --refresh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min

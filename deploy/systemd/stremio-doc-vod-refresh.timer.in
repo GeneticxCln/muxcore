@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic Stremio Doc IPTV VOD merge refresh
+
+[Timer]
+OnActiveSec=15min
+OnUnitActiveSec=6h
+RandomizedDelaySec=2min
+Unit=stremio-doc-vod-refresh.service
+
+[Install]
+WantedBy=timers.target

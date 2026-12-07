@@ -1,0 +1,16 @@
+[Unit]
+Description=Stremio Doc M3U IPTV addon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@PROJECT_ROOT@
+ExecStart=/usr/bin/node src/index.js
+Environment="SKIP_STARTUP_SCAN=true"
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

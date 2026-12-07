@@ -1,6 +1,27 @@
 import express from 'express';
 
 const CATALOG_ID = 'doc_tv_channels';
+const VOD_MOVIES_ID = 'doc_vod_movies';
+const VOD_SERIES_ID = 'doc_vod_series';
+const NSFW_MOVIES_ID = 'doc_nsfw_movies';
+const NSFW_SERIES_ID = 'doc_nsfw_series';
+
+const VOD_CATALOGS = new Map([
+  [VOD_MOVIES_ID, { type: 'movie', kind: 'movie', adult: false }],
+  [VOD_SERIES_ID, { type: 'series', kind: 'series', adult: false }],
+  [NSFW_MOVIES_ID, { type: 'movie', kind: 'movie', adult: true }],
+  [NSFW_SERIES_ID, { type: 'series', kind: 'series', adult: true }]
+]);
+
+function buildCatalogExtra(genres) {
+  const extra = [];
+  if (genres.length > 0) {
+    extra.push({ name: 'genre', options: genres, isRequired: false });
+  }
+  extra.push({ name: 'search', isRequired: false });
+  extra.push({ name: 'skip', isRequired: false });
+  return extra;
+}
 
 function parseExtraSegment(extraRaw) {
   const out = {};
@@ -85,7 +106,7 @@ function buildStreamObject(source, config) {
 /**
  * Stremio Addon Protocol router (strictly read-only, with route-scoped CORS *).
  */
-export function createStremioRouter(repo, config) {
+export function createStremioRouter(repo, config, vod = null) {
   const router = express.Router();
 
   // Route-scoped CORS middleware applied ONLY to Stremio protocol paths (never falls through to /api/* or /)
@@ -106,32 +127,67 @@ export function createStremioRouter(repo, config) {
   router.options('/manifest.json', stremioCors);
   router.get('/manifest.json', stremioCors, (req, res) => {
     const genres = repo.getActiveGenres();
-    const counts = repo.getSummaryCounts();
+    const summaryCounts = repo.getSummaryCounts();
+    const hasVod = Boolean(vod?.hasContent?.());
+    const vodCounts = vod?.counts?.() || { movies: 0, series: 0, adultMovies: 0, adultSeries: 0 };
 
-    const extra = [];
-    if (genres.length > 0) {
-      extra.push({ name: 'genre', options: genres, isRequired: false });
+    const types = ['tv'];
+    const idPrefixes = [config.idPrefix];
+    const catalogs = [
+      {
+        type: 'tv',
+        id: CATALOG_ID,
+        name: 'Live TV',
+        extra: buildCatalogExtra(genres)
+      }
+    ];
+
+    if (hasVod) {
+      types.push('movie', 'series');
+      idPrefixes.push('docvod_', 'docseries_', 'docsep_');
+
+      catalogs.push({
+        type: 'movie',
+        id: VOD_MOVIES_ID,
+        name: 'Movies',
+        extra: buildCatalogExtra(vod.genres('movie', { adult: false }))
+      });
+      catalogs.push({
+        type: 'series',
+        id: VOD_SERIES_ID,
+        name: 'TV Shows',
+        extra: buildCatalogExtra(vod.genres('series', { adult: false }))
+      });
+
+      if (vodCounts.adultMovies > 0) {
+        catalogs.push({
+          type: 'movie',
+          id: NSFW_MOVIES_ID,
+          name: 'NSFW Movies',
+          extra: buildCatalogExtra(vod.genres('movie', { adult: true }))
+        });
+      }
+      if (vodCounts.adultSeries > 0) {
+        catalogs.push({
+          type: 'series',
+          id: NSFW_SERIES_ID,
+          name: 'NSFW TV Shows',
+          extra: buildCatalogExtra(vod.genres('series', { adult: true }))
+        });
+      }
     }
-    extra.push({ name: 'search', isRequired: false });
-    extra.push({ name: 'skip', isRequired: false });
 
     res.setHeader('Cache-Control', 'no-cache');
     res.json({
       id: config.addonId,
       version: config.addonVersion,
       name: config.addonName,
-      description: `Verified IPTV channels from doc/ (${counts.active_channels || 0} active channels, ${counts.active_sources || 0} streams)`,
+      description: `Verified IPTV channels from doc/ (${summaryCounts.active_channels || 0} active channels, ${summaryCounts.active_sources || 0} streams)` +
+        (hasVod ? ` plus ${vodCounts.movies} movies and ${vodCounts.series} series` : ''),
       resources: ['catalog', 'meta', 'stream'],
-      types: ['tv'],
-      idPrefixes: [config.idPrefix],
-      catalogs: [
-        {
-          type: 'tv',
-          id: CATALOG_ID,
-          name: 'Live TV',
-          extra
-        }
-      ]
+      types,
+      idPrefixes,
+      catalogs
     });
   });
 
@@ -139,38 +195,54 @@ export function createStremioRouter(repo, config) {
   const handleCatalog = (req, res) => {
     const type = req.params.type;
     const rawId = String(req.params.id || '').replace(/\.json$/i, '');
-
-    if (type !== 'tv' || rawId !== CATALOG_ID) {
-      res.json({ metas: [] });
-      return;
-    }
-
     const extra = parseExtraSegment(req.params.extra);
     const genre = extra.genre ? extra.genre.trim() : null;
     const search = extra.search ? extra.search.trim() : null;
-    const skip = Number.parseInt(extra.skip || '0', 10) || 0;
+    const skip = Math.max(0, Number.parseInt(extra.skip || '0', 10) || 0);
 
-    const channels = repo.queryActiveCatalog({
-      genre,
-      search,
-      skip,
-      limit: config.catalogPageSize
-    });
+    if (type === 'tv' && rawId === CATALOG_ID) {
+      const channels = repo.queryActiveCatalog({
+        genre,
+        search,
+        skip,
+        limit: config.catalogPageSize
+      });
 
-    const metas = channels.map((ch) => {
-      const metaPreview = {
-        id: ch.id,
-        type: 'tv',
-        name: ch.display_name,
-        posterShape: 'square',
-        genres: ch.group_name ? [ch.group_name] : []
-      };
-      if (ch.logo_url) metaPreview.poster = ch.logo_url;
-      return metaPreview;
-    });
+      const metas = channels.map((ch) => {
+        const metaPreview = {
+          id: ch.id,
+          type: 'tv',
+          name: ch.display_name,
+          posterShape: 'square',
+          genres: ch.group_name ? [ch.group_name] : []
+        };
+        if (ch.logo_url) metaPreview.poster = ch.logo_url;
+        return metaPreview;
+      });
 
-    res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
-    res.json({ metas });
+      res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+      res.json({ metas });
+      return;
+    }
+
+    const vodCatalog = VOD_CATALOGS.get(rawId);
+    if (vod && vodCatalog && vodCatalog.type === type) {
+      const result = vod.query(vodCatalog.kind, {
+        adult: vodCatalog.adult,
+        genre,
+        search,
+        skip,
+        limit: config.catalogPageSize
+      });
+      const metas = result.items.map((item) =>
+        vodCatalog.kind === 'movie' ? vod.moviePreview(item) : vod.seriesPreview(item)
+      );
+      res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+      res.json({ metas });
+      return;
+    }
+
+    res.json({ metas: [] });
   };
 
   router.options('/catalog/:type/:id.json', stremioCors);
@@ -180,52 +252,88 @@ export function createStremioRouter(repo, config) {
 
   // GET /meta/:type/:id.json
   router.options('/meta/:type/:id.json', stremioCors);
-  router.get('/meta/:type/:id.json', stremioCors, (req, res) => {
-    const type = req.params.type;
-    // Express already decodes route params; decoding again double-decodes and can throw URIError.
-    const channelId = String(req.params.id || '').replace(/\.json$/i, '');
+  router.get('/meta/:type/:id.json', stremioCors, async (req, res, next) => {
+    try {
+      const type = req.params.type;
+      // Express already decodes route params; decoding again double-decodes and can throw URIError.
+      const itemId = String(req.params.id || '').replace(/\.json$/i, '');
 
-    if (type !== 'tv' || !channelId.startsWith(config.idPrefix)) {
-      res.json({ meta: null });
-      return;
+      if (vod && type === 'movie' && itemId.startsWith('docvod_')) {
+        const item = vod.getMovie(itemId);
+        res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+        res.json({ meta: item ? vod.movieMeta(item) : null });
+        return;
+      }
+
+      if (vod && type === 'series' && itemId.startsWith('docseries_')) {
+        const item = vod.getSeries(itemId);
+        if (!item) {
+          res.json({ meta: null });
+          return;
+        }
+        const meta = await vod.seriesMeta(item, config);
+        res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+        res.json({ meta });
+        return;
+      }
+
+      if (type !== 'tv' || !itemId.startsWith(config.idPrefix)) {
+        res.json({ meta: null });
+        return;
+      }
+
+      const result = repo.getChannelMeta(itemId);
+      if (!result) {
+        res.json({ meta: null });
+        return;
+      }
+
+      const { channel, sources } = result;
+      const meta = {
+        id: channel.id,
+        type: 'tv',
+        name: channel.display_name,
+        posterShape: 'square',
+        genres: channel.group_name ? [channel.group_name] : [],
+        description: buildMetaDescription(sources)
+      };
+      if (channel.logo_url) {
+        meta.poster = channel.logo_url;
+        meta.background = channel.logo_url;
+      }
+
+      res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+      res.json({ meta });
+    } catch (err) {
+      next(err);
     }
-
-    const result = repo.getChannelMeta(channelId);
-    if (!result) {
-      res.json({ meta: null });
-      return;
-    }
-
-    const { channel, sources } = result;
-    const meta = {
-      id: channel.id,
-      type: 'tv',
-      name: channel.display_name,
-      posterShape: 'square',
-      genres: channel.group_name ? [channel.group_name] : [],
-      description: buildMetaDescription(sources)
-    };
-    if (channel.logo_url) {
-      meta.poster = channel.logo_url;
-      meta.background = channel.logo_url;
-    }
-
-    res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
-    res.json({ meta });
   });
 
   // GET /stream/:type/:id.json
   router.options('/stream/:type/:id.json', stremioCors);
   router.get('/stream/:type/:id.json', stremioCors, (req, res) => {
     const type = req.params.type;
-    const channelId = String(req.params.id || '').replace(/\.json$/i, '');
+    const itemId = String(req.params.id || '').replace(/\.json$/i, '');
 
-    if (type !== 'tv' || !channelId.startsWith(config.idPrefix)) {
+    if (vod && type === 'movie' && itemId.startsWith('docvod_')) {
+      const item = vod.getMovie(itemId);
+      res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+      res.json({ streams: item ? vod.movieStreams(item) : [] });
+      return;
+    }
+
+    if (vod && type === 'series' && itemId.startsWith('docsep_')) {
+      res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+      res.json({ streams: vod.seriesStreams(itemId) });
+      return;
+    }
+
+    if (type !== 'tv' || !itemId.startsWith(config.idPrefix)) {
       res.json({ streams: [] });
       return;
     }
 
-    const sources = repo.getActiveStreamsForChannel(channelId);
+    const sources = repo.getActiveStreamsForChannel(itemId);
     const streams = sources.map((s) => buildStreamObject(s, config));
 
     res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');

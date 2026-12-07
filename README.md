@@ -1,6 +1,6 @@
 # Stremio `doc/` M3U IPTV Addon
 
-A self-hosted Stremio IPTV addon that ingests links from a local `doc/` folder (`.m3u`, `.m3u8`, `.txt`, `.md`, `.csv`, `.docx`), validates every link through an **SSRF-protected 4-stage pipeline** up to point-in-time `ffprobe` + bounded `ffmpeg` decode, persists channels and verification history in **SQLite (`node:sqlite`, WAL mode)**, preserves last-known-good sources across provider outages, and exposes a Stremio TV addon + localhost telemetry dashboard.
+A self-hosted Stremio IPTV addon that ingests links from a local `doc/` folder (`.m3u`, `.m3u8`, `.txt`, `.md`, `.csv`, `.docx`), validates every link through an **SSRF-protected 4-stage pipeline** up to point-in-time `ffprobe` + bounded `ffmpeg` decode, persists channels and verification history in **SQLite (`node:sqlite`, WAL mode)**, preserves last-known-good sources across provider outages, and exposes Stremio live TV, movie, and series catalogs plus a localhost telemetry dashboard.
 
 ## Requirements
 
@@ -13,10 +13,44 @@ A self-hosted Stremio IPTV addon that ingests links from a local `doc/` folder (
 npm install
 # Drop your link file(s) into doc/ (e.g. doc/channels.m3u, doc/links.txt, or doc/list.docx)
 npm start
+
+# Optional: import movies/series from credentialed Xtream portals in data/portals.txt
+npm run import:vod
 ```
 
 - **Stremio Manifest URL:** `http://127.0.0.1:7000/manifest.json`
 - **Local Telemetry Dashboard:** `http://127.0.0.1:7000/`
+
+## Stable Public Tunnel
+
+When Stremio is running on another device or browser and cannot reach loopback, expose the addon through a stable HTTPS URL:
+
+```bash
+npm run tunnel
+```
+
+The supervisor uses the [srv.us](https://srv.us/) SSH tunnel with a local Ed25519 key (`data/tunnel-key`). The hostname is derived from that key, so it stays the same across SSH reconnects; the supervisor reconnects automatically if the connection drops. No account or tunnel client is required. The manifest URL is written to `data/tunnel-manifest-url.txt` (mode `600`) and is the URL to install in Stremio.
+
+`srv.us` forwards to the owner-only secret proxy on `127.0.0.1:7100`, which only exposes `manifest.json`, `catalog/*`, `meta/*`, and `stream/*` under the secret path. Keep `data/tunnel-key` and `data/tunnel-secret` private and backed up: deleting the key changes the stable hostname. The tunnel is a free shared service with no uptime guarantee.
+
+### Auto-start and scheduling
+
+Install the user systemd units once:
+
+```bash
+npm run services:install
+```
+
+This enables the addon server, secret proxy, stable tunnel, a health timer, and a VOD refresh timer. Linger is enabled so the user manager starts them at boot without logging in; no root is required. Useful commands:
+
+```bash
+systemctl --user status stremio-doc-addon stremio-doc-proxy stremio-doc-tunnel
+systemctl --user list-timers | grep stremio-doc-
+journalctl --user -u stremio-doc-addon -f
+npm run health
+```
+
+The health timer runs every 2 minutes, writes `data/health.json`, and marks `stremio-doc-health.service` failed if the server, proxy, or public tunnel is down. The scheduled VOD refresh runs every 6 hours, merges new movies/series, and writes `data/vod-refresh-report.json` with the newly added items; the server hot-reloads the cache.
 
 ## Dashboard
 
@@ -49,6 +83,9 @@ The dashboard shows the verification funnel, recent scans, host telemetry, and a
 | `EXPAND_REMOTE_M3U` | `true` | Round-robin expand remote IPTV M3U playlists (capped at `512 KB`, depth `3`, `15s`; parsing bounded to ~2× fair share) |
 | `REMOTE_M3U_MAX_CHANNELS` | `5000` | Global ceiling for expanded remote-playlist channels per scan |
 | `XTREAM_JSON_API` | `true` | Xtream `player_api.php` JSON ingestion for credentialed `get.php` / `player_api.php` sources (set `false` to disable); falls back to the M3U playlist when the API fails |
+| `VOD_REQUEST_TIMEOUT_MS` / `VOD_IMPORT_CONCURRENCY` | `30000` / `3` | Timeout and portal-import parallelism for the Xtream movie/series import |
+| `VOD_WATCH_CACHE` | `true` | Hot-reload `data/vod-cache.json` when `npm run refresh:vod` atomically replaces it |
+| `SKIP_STARTUP_SCAN` | `false` | Set `true` to start the server without triggering the initial live-channel scan |
 | `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` | `0` | `0` = adaptive round-robin fair share (small playlist sets can use the full budget); positive = hard per-playlist ceiling |
 | `REMOVED_FROM_DOC_POLICY` | `grace` | `grace` (keep active within grace window) or `immediate` |
 | `AUTO_REGENERATE_DOC` | `true` | Rewrite `doc/tv.txt` from active playable streams after every committed scan; set `false` to keep the doc untouched |
@@ -78,6 +115,22 @@ Practical guidance:
 - Treat exhaustive expansion as a deliberate multi-day job rather than an interactive scan.
 
 > Xtream sources are enumerated via `get_live_streams` and `get_live_categories`; stream URLs use `direct_source` when present or the standard `/live/<user>/<pass>/<id>.<ts|m3u8>` path. The JSON API is enabled by default (`XTREAM_JSON_API=false` disables it) and the existing M3U expansion remains the fallback.
+
+## Movies, TV Shows & NSFW
+
+`npm run import:vod` reads one credentialed Xtream portal URL per line from `data/portals.txt`, imports `get_vod_streams`, `get_series`, and their categories, deduplicates by title/year, and atomically writes `data/vod-cache.json` with owner-only (`600`) permissions. The cache contains portal URLs with credentials, so keep it in ignored `data/` and never commit it.
+
+The addon exposes **Movies**, **TV Shows**, **NSFW Movies**, and **NSFW TV Shows** catalogs. NSFW catalogs are populated by matching adult terms in categories, names, and genres; they are not a substitute for provider-side access controls. Series episodes are fetched lazily from `get_series_info` and cached in memory for 10 minutes.
+
+### Refreshing without a restart
+
+Xtream has no delta endpoint, so a refresh still reads each portal's current catalogs; the difference is that it **merges** the results into the existing cache instead of replacing it. Run:
+
+```bash
+npm run refresh:vod
+```
+
+New movies/series are added, existing entries and portals with temporary failures are preserved, and the server's cache watcher hot-reloads the atomically replaced file. No server restart is needed. Set `VOD_WATCH_CACHE=false` to disable hot reload.
 
 ## Regenerating a Flattened `doc/tv.txt`
 

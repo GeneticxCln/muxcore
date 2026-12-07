@@ -1,0 +1,315 @@
+import crypto from 'node:crypto';
+import { safeHttpRequest } from '../security/ssrf.js';
+import { readBoundedBody } from '../checker/httpStages.js';
+
+const ADULT_RE = /(?:^|[^a-z])(?:xxx|adult(?:s|os)?|porn(?:o)?|er[oó]tic[oa]s?|sex(?:o)?|18\+|brazzers|onlyfans|playboy|hustler|hentai)(?:[^a-z]|$)/i;
+
+export function isAdultLabel(...labels) {
+  return labels.some((label) => ADULT_RE.test(String(label || '')));
+}
+
+export function stablePortalId(portalUrl) {
+  return crypto.createHash('sha1').update(String(portalUrl)).digest('hex').slice(0, 12);
+}
+
+function cleanId(value) {
+  return String(value ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function safeExtension(value, fallback = 'mp4') {
+  const ext = String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  return ext || fallback;
+}
+
+function absoluteUrl(value, baseUrl) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  try {
+    const resolved = new URL(raw, baseUrl);
+    return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseYear(...values) {
+  for (const value of values) {
+    if (value === null || value === undefined || value === '') continue;
+    const match = String(value).match(/(?:19|20)\d{2}/);
+    if (match) return Number.parseInt(match[0], 10);
+  }
+  return null;
+}
+
+function parseRating(...values) {
+  for (const value of values) {
+    const n = Number.parseFloat(String(value ?? '').trim());
+    if (Number.isFinite(n) && n > 0) return Math.round(n * 10) / 10;
+  }
+  return null;
+}
+
+export function buildXtreamActionUrl(portalUrl, action, extraParams = {}) {
+  const u = new URL(portalUrl);
+  u.pathname = u.pathname.replace(/[^/]*$/, 'player_api.php');
+  u.searchParams.delete('type');
+  u.searchParams.delete('output');
+  u.searchParams.set('action', action);
+  for (const [key, value] of Object.entries(extraParams)) {
+    if (value !== undefined && value !== null && value !== '') u.searchParams.set(key, String(value));
+  }
+  return u;
+}
+
+export function buildMovieStreamUrl(portalUrl, movie) {
+  const u = new URL(portalUrl);
+  const direct = absoluteUrl(movie?.direct_source, `${u.origin}/`);
+  if (direct) return direct;
+
+  const username = u.searchParams.get('username') || '';
+  const password = u.searchParams.get('password') || '';
+  const streamId = cleanId(movie?.stream_id ?? movie?.id);
+  if (!username || !password || !streamId) return null;
+  const ext = safeExtension(movie?.container_extension, 'mp4');
+  return `${u.origin}/movie/${encodeURIComponent(username)}/${encodeURIComponent(password)}/${encodeURIComponent(streamId)}.${ext}`;
+}
+
+export function buildSeriesEpisodeUrl(portalUrl, episodeId, extension = 'mp4') {
+  const u = new URL(portalUrl);
+  const username = u.searchParams.get('username') || '';
+  const password = u.searchParams.get('password') || '';
+  const id = cleanId(episodeId);
+  if (!username || !password || !id) return null;
+  const ext = safeExtension(extension, 'mp4');
+  return `${u.origin}/series/${encodeURIComponent(username)}/${encodeURIComponent(password)}/${encodeURIComponent(id)}.${ext}`;
+}
+
+export function movieId(portalId, streamId) {
+  return `docvod_${portalId}_${cleanId(streamId)}`;
+}
+
+export function seriesId(portalId, xtreamSeriesId) {
+  return `docseries_${portalId}_${cleanId(xtreamSeriesId)}`;
+}
+
+export function episodeId(portalId, xtreamSeriesId, xtreamEpisodeId, extension = 'mp4') {
+  return `docsep_${portalId}_${cleanId(xtreamSeriesId)}_${cleanId(xtreamEpisodeId)}_${safeExtension(extension)}`;
+}
+
+export function parseEpisodeId(id) {
+  const match = String(id || '').match(/^docsep_([a-f0-9]{12})_([a-zA-Z0-9_-]+)_([a-zA-Z0-9_-]+)_([a-zA-Z0-9]{1,8})$/);
+  if (!match) return null;
+  return { portalId: match[1], seriesId: match[2], episodeId: match[3], extension: match[4] };
+}
+
+export function parsePortalUrls(text) {
+  const portals = [];
+  const seen = new Set();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const raw = line.trim();
+    if (!/^https?:\/\//i.test(raw)) continue;
+    try {
+      const u = new URL(raw);
+      if (!/get\.php|player_api\.php/i.test(u.pathname)) continue;
+      const username = u.searchParams.get('username') || '';
+      const password = u.searchParams.get('password') || '';
+      if (!username || !password) continue;
+      u.pathname = u.pathname.replace(/[^/]*$/, 'player_api.php');
+      u.searchParams.delete('type');
+      u.searchParams.delete('output');
+      const key = `${u.origin}|${username}|${password}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      portals.push({ id: stablePortalId(u.toString()), url: u.toString(), host: u.host });
+    } catch {
+      // Ignore malformed lines.
+    }
+  }
+  return portals;
+}
+
+async function fetchJson(url, config) {
+  let response;
+  try {
+    response = await safeHttpRequest(url.toString(), {
+      headers: {
+        accept: 'application/json',
+        'user-agent': config.defaultUserAgent
+      },
+      timeoutMs: config.vodRequestTimeoutMs
+    }, {
+      allowPrivateHosts: config.allowPrivateHosts,
+      trustedPrivateCidrs: config.trustedPrivateCidrs,
+      maxRedirects: config.maxRedirects
+    });
+  } catch (err) {
+    throw new Error(`request failed: ${err.code || err.name || 'network error'}`);
+  }
+
+  if (response.statusCode < 200 || response.statusCode >= 300) {
+    response.body.on('error', () => {});
+    response.body.destroy();
+    throw new Error(`HTTP ${response.statusCode}`);
+  }
+
+  let read;
+  try {
+    read = await readBoundedBody(response.body, {
+      maxBytes: config.vodMaxBytes,
+      timeoutMs: config.vodRequestTimeoutMs
+    });
+  } catch (err) {
+    throw new Error(`body read failed: ${err.code || err.name || 'read error'}`);
+  }
+
+  if (read.truncated || read.timedOut) {
+    throw new Error('response exceeded VOD size/time limit');
+  }
+
+  try {
+    return JSON.parse(read.buffer.toString('utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('invalid JSON');
+  }
+}
+
+async function fetchAction(portal, action, extraParams, config) {
+  try {
+    const data = await fetchJson(buildXtreamActionUrl(portal.url, action, extraParams), config);
+    return { data };
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
+function categoryNameMap(categories) {
+  const map = new Map();
+  if (!Array.isArray(categories)) return map;
+  for (const category of categories) {
+    const id = String(category?.category_id ?? '').trim();
+    const name = String(category?.category_name ?? '').trim();
+    if (id && name) map.set(id, name);
+  }
+  return map;
+}
+
+export function normalizeMovie(portal, stream, categories = new Map()) {
+  const streamId = cleanId(stream?.stream_id ?? stream?.id);
+  if (!streamId) return null;
+  const streamUrl = buildMovieStreamUrl(portal.url, stream);
+  if (!streamUrl) return null;
+
+  const name = String(stream?.name ?? '').trim() || `Movie ${streamId}`;
+  const categoryId = String(stream?.category_id ?? '').trim();
+  const group = categories.get(categoryId) || 'Movies';
+  const year = parseYear(stream?.year, stream?.releaseDate, stream?.release_date, name);
+  const rating = parseRating(stream?.rating, stream?.rating_5based);
+  const poster = absoluteUrl(stream?.stream_icon, `${new URL(portal.url).origin}/`);
+  const description = String(stream?.plot ?? stream?.description ?? '').trim() || null;
+
+  return {
+    id: movieId(portal.id, streamId),
+    kind: 'movie',
+    portalId: portal.id,
+    name,
+    group,
+    poster,
+    description,
+    year,
+    rating,
+    streamUrl,
+    isAdult: isAdultLabel(group, name),
+    added: stream?.added || null
+  };
+}
+
+export function normalizeSeries(portal, series, categories = new Map()) {
+  const xtreamSeriesId = cleanId(series?.series_id ?? series?.id);
+  if (!xtreamSeriesId) return null;
+
+  const name = String(series?.name ?? '').trim() || `Series ${xtreamSeriesId}`;
+  const categoryId = String(series?.category_id ?? '').trim();
+  const group = categories.get(categoryId) || String(series?.genre ?? '').split(',')[0].trim() || 'Series';
+  const year = parseYear(series?.releaseDate, series?.release_date, series?.year, name);
+  const rating = parseRating(series?.rating, series?.rating_5based);
+  const poster = absoluteUrl(series?.cover, `${new URL(portal.url).origin}/`);
+  const background = absoluteUrl(series?.backdrop_path, `${new URL(portal.url).origin}/`);
+  const description = String(series?.plot ?? series?.description ?? '').trim() || null;
+
+  return {
+    id: seriesId(portal.id, xtreamSeriesId),
+    kind: 'series',
+    portalId: portal.id,
+    xtreamSeriesId,
+    name,
+    group,
+    poster,
+    background,
+    description,
+    year,
+    rating,
+    genre: String(series?.genre ?? '').trim() || null,
+    cast: String(series?.cast ?? '').trim() || null,
+    director: String(series?.director ?? '').trim() || null,
+    isAdult: isAdultLabel(group, name, series?.genre),
+    added: series?.last_modified || series?.releaseDate || null
+  };
+}
+
+export async function fetchPortalCatalog(portal, config) {
+  const [vodCategories, seriesCategories, vodResult, seriesResult] = await Promise.all([
+    fetchAction(portal, 'get_vod_categories', {}, config),
+    fetchAction(portal, 'get_series_categories', {}, config),
+    fetchAction(portal, 'get_vod_streams', {}, config),
+    fetchAction(portal, 'get_series', {}, config)
+  ]);
+
+  const movieCategories = categoryNameMap(vodCategories.data);
+  const showCategories = categoryNameMap(seriesCategories.data);
+  const movies = Array.isArray(vodResult.data)
+    ? vodResult.data.map((stream) => normalizeMovie(portal, stream, movieCategories)).filter(Boolean)
+    : [];
+  const series = Array.isArray(seriesResult.data)
+    ? seriesResult.data.map((show) => normalizeSeries(portal, show, showCategories)).filter(Boolean)
+    : [];
+
+  return {
+    movies,
+    series,
+    errors: {
+      vod: vodResult.error || null,
+      series: seriesResult.error || null,
+      vodCategories: vodCategories.error || null,
+      seriesCategories: seriesCategories.error || null
+    }
+  };
+}
+
+export async function fetchSeriesInfo(portal, xtreamSeriesId, config) {
+  const result = await fetchAction(portal, 'get_series_info', { series_id: xtreamSeriesId }, config);
+  if (!result.data || typeof result.data !== 'object') {
+    throw new Error(result.error || 'series info was not an object');
+  }
+  return result.data;
+}
+
+export function flattenSeriesEpisodes(seriesInfo) {
+  const episodes = [];
+  const raw = seriesInfo?.episodes;
+  if (!raw) return episodes;
+
+  if (Array.isArray(raw)) {
+    for (const episode of raw) {
+      if (episode && typeof episode === 'object') episodes.push(episode);
+    }
+    return episodes;
+  }
+
+  for (const seasonEpisodes of Object.values(raw)) {
+    if (!Array.isArray(seasonEpisodes)) continue;
+    for (const episode of seasonEpisodes) {
+      if (episode && typeof episode === 'object') episodes.push(episode);
+    }
+  }
+  return episodes;
+}

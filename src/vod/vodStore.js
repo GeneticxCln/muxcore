@@ -1,0 +1,323 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  buildSeriesEpisodeUrl,
+  episodeId,
+  fetchSeriesInfo,
+  flattenSeriesEpisodes,
+  parseEpisodeId
+} from './xtreamVod.js';
+
+function absoluteAsset(value, fallbackBase) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw, fallbackBase);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isoFromUnix(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const ms = n > 1e12 ? n : n * 1000;
+  try {
+    return new Date(ms).toISOString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read-only view over the imported Xtream VOD cache. The cache holds portal
+ * URLs because series metadata is resolved lazily; it is written under data/
+ * with owner-only permissions and is never exposed through Stremio IDs.
+ */
+export class VodStore {
+  constructor({ cachePath }) {
+    this.cachePath = cachePath;
+    this.portals = new Map();
+    this.movies = [];
+    this.series = [];
+    this.loaded = false;
+    this.seriesInfoCache = new Map();
+    this.seriesInfoTtlMs = 10 * 60 * 1000;
+  }
+
+  load() {
+    this.reload({ initialize: true });
+    return this;
+  }
+
+  reload({ initialize = false } = {}) {
+    if (!this.cachePath || !fs.existsSync(this.cachePath)) {
+      if (initialize) {
+        this.movies = [];
+        this.series = [];
+        this.portals = new Map();
+        this.loaded = true;
+      }
+      return { ok: true, empty: true, counts: this.counts() };
+    }
+
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.cachePath, 'utf8'));
+      this.movies = Array.isArray(parsed.movies) ? parsed.movies : [];
+      this.series = Array.isArray(parsed.series) ? parsed.series : [];
+      this.portals = new Map(
+        (Array.isArray(parsed.portals) ? parsed.portals : [])
+          .filter((p) => p && p.id && p.url)
+          .map((p) => [p.id, p])
+      );
+      this.seriesInfoCache.clear();
+      this.lastLoadedAt = new Date().toISOString();
+      this.loaded = true;
+      return { ok: true, counts: this.counts() };
+    } catch (err) {
+      // Keep serving the previous catalog if an atomic replacement is malformed.
+      console.warn(`[vod] Could not reload ${this.cachePath}: ${err.message}`);
+      return { ok: false, error: err.message, counts: this.counts() };
+    }
+  }
+
+  watch({ debounceMs = 750, onReload } = {}) {
+    if (!this.cachePath) return null;
+    const dir = path.dirname(this.cachePath);
+    const basename = path.basename(this.cachePath);
+    let timer = null;
+    let watcher;
+
+    try {
+      watcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
+        if (filename && filename !== basename) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const result = this.reload();
+          if (result.ok && !result.empty && onReload) onReload(result);
+        }, debounceMs);
+      });
+    } catch (err) {
+      console.warn(`[vod] Could not watch ${dir}: ${err.message}`);
+      return null;
+    }
+
+    watcher.on('error', (err) => {
+      console.warn(`[vod] Cache watcher error: ${err.message}`);
+    });
+
+    return {
+      close() {
+        clearTimeout(timer);
+        watcher.close();
+      }
+    };
+  }
+
+  hasContent() {
+    return this.movies.length > 0 || this.series.length > 0;
+  }
+
+  counts() {
+    return {
+      movies: this.movies.length,
+      series: this.series.length,
+      adultMovies: this.movies.filter((m) => m.isAdult).length,
+      adultSeries: this.series.filter((s) => s.isAdult).length,
+      portals: this.portals.size
+    };
+  }
+
+  _items(kind) {
+    return kind === 'movie' ? this.movies : kind === 'series' ? this.series : [];
+  }
+
+  genres(kind, { adult = false } = {}) {
+    return [...new Set(
+      this._items(kind)
+        .filter((item) => Boolean(item.isAdult) === Boolean(adult))
+        .map((item) => item.group)
+        .filter(Boolean)
+    )].sort((a, b) => a.localeCompare(b));
+  }
+
+  query(kind, { adult = false, genre = null, search = null, skip = 0, limit = 100 } = {}) {
+    const safeSkip = Math.max(0, Number.parseInt(skip, 10) || 0);
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 100));
+    const needle = String(search || '').trim().toLowerCase();
+
+    const filtered = this._items(kind)
+      .filter((item) => Boolean(item.isAdult) === Boolean(adult))
+      .filter((item) => !genre || item.group === genre)
+      .filter((item) => {
+        if (!needle) return true;
+        return String(item.name || '').toLowerCase().includes(needle)
+          || String(item.group || '').toLowerCase().includes(needle);
+      })
+      .sort((a, b) =>
+        String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' })
+        || String(a.id).localeCompare(String(b.id))
+      );
+
+    return {
+      total: filtered.length,
+      items: filtered.slice(safeSkip, safeSkip + safeLimit)
+    };
+  }
+
+  getMovie(id) {
+    return this.movies.find((item) => item.id === id) || null;
+  }
+
+  getSeries(id) {
+    return this.series.find((item) => item.id === id) || null;
+  }
+
+  moviePreview(item) {
+    const meta = {
+      id: item.id,
+      type: 'movie',
+      name: item.name,
+      posterShape: 'poster',
+      genres: item.group ? [item.group] : []
+    };
+    if (item.poster) meta.poster = item.poster;
+    if (item.year) meta.releaseInfo = String(item.year);
+    return meta;
+  }
+
+  seriesPreview(item) {
+    const meta = {
+      id: item.id,
+      type: 'series',
+      name: item.name,
+      posterShape: 'poster',
+      genres: item.group ? [item.group] : []
+    };
+    if (item.poster) meta.poster = item.poster;
+    if (item.year) meta.releaseInfo = String(item.year);
+    return meta;
+  }
+
+  movieMeta(item) {
+    const meta = {
+      id: item.id,
+      type: 'movie',
+      name: item.name,
+      posterShape: 'poster',
+      description: item.description || item.name,
+      genres: item.group ? [item.group] : []
+    };
+    if (item.poster) meta.poster = item.poster;
+    if (item.year) meta.releaseInfo = String(item.year);
+    if (item.rating) meta.imdbRating = String(item.rating);
+    return meta;
+  }
+
+  async seriesMeta(item, config) {
+    let episodes = [];
+    try {
+      episodes = await this._seriesEpisodes(item, config);
+    } catch (err) {
+      console.warn(`[vod] Series metadata unavailable for ${item.id}: ${err.message}`);
+    }
+
+    const portal = this.portals.get(item.portalId);
+    const base = portal?.url ? new URL(portal.url).origin : undefined;
+    const videos = episodes.map((ep) => {
+      const video = {
+        id: ep.id,
+        title: ep.title,
+        season: ep.season,
+        episode: ep.episode,
+        overview: ep.overview || undefined
+      };
+      const thumbnail = absoluteAsset(ep.thumbnail, base);
+      if (thumbnail) video.thumbnail = thumbnail;
+      if (ep.released) video.released = ep.released;
+      return video;
+    });
+
+    const meta = {
+      id: item.id,
+      type: 'series',
+      name: item.name,
+      posterShape: 'poster',
+      description: item.description || item.name,
+      genres: item.group ? [item.group] : [],
+      videos
+    };
+    if (item.poster) meta.poster = item.poster;
+    if (item.background) meta.background = item.background;
+    if (item.year) meta.releaseInfo = String(item.year);
+    if (item.rating) meta.imdbRating = String(item.rating);
+    if (item.cast) meta.cast = item.cast.split(',').map((s) => s.trim()).filter(Boolean);
+    if (item.director) meta.director = item.director.split(',').map((s) => s.trim()).filter(Boolean);
+    return meta;
+  }
+
+  async _seriesEpisodes(item, config) {
+    const key = `${item.portalId}:${item.xtreamSeriesId}`;
+    const cached = this.seriesInfoCache.get(key);
+    if (cached && Date.now() - cached.at < this.seriesInfoTtlMs) return cached.episodes;
+
+    const portal = this.portals.get(item.portalId);
+    if (!portal) throw new Error('portal missing from VOD cache');
+
+    const info = await fetchSeriesInfo(portal, item.xtreamSeriesId, config);
+    const rawEpisodes = flattenSeriesEpisodes(info);
+    const episodes = rawEpisodes
+      .map((raw) => {
+        const xtreamEpisodeId = String(raw.id ?? raw.episode_id ?? '').trim();
+        if (!xtreamEpisodeId) return null;
+        const season = Number.parseInt(raw.season, 10) || 1;
+        const episodeNumber = Number.parseInt(raw.episode_num, 10) || 0;
+        const ext = String(raw.container_extension || 'mp4').trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+        return {
+          id: episodeId(item.portalId, item.xtreamSeriesId, xtreamEpisodeId, ext),
+          xtreamEpisodeId,
+          title: String(raw.title || raw.info?.name || `Episode ${episodeNumber}`).trim(),
+          season,
+          episode: episodeNumber,
+          overview: String(raw.info?.plot || raw.info?.description || '').trim(),
+          thumbnail: raw.info?.movie_image || null,
+          released: isoFromUnix(raw.added),
+          extension: ext
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.season - b.season || a.episode - b.episode);
+
+    this.seriesInfoCache.set(key, { at: Date.now(), episodes });
+    return episodes;
+  }
+
+  movieStreams(item) {
+    return [{
+      name: 'Doc M3U IPTV • VOD',
+      title: item.year ? `${item.name} (${item.year})` : item.name,
+      url: item.streamUrl,
+      behaviorHints: { notWebReady: true }
+    }];
+  }
+
+  seriesStreams(id) {
+    const parsed = parseEpisodeId(id);
+    if (!parsed) return [];
+    const portal = this.portals.get(parsed.portalId);
+    if (!portal) return [];
+    const url = buildSeriesEpisodeUrl(portal.url, parsed.episodeId, parsed.extension);
+    if (!url) return [];
+
+    const show = this.series.find((item) =>
+      item.portalId === parsed.portalId && item.xtreamSeriesId === parsed.seriesId
+    );
+    return [{
+      name: 'Doc M3U IPTV • Series',
+      title: show?.name || 'Series episode',
+      url,
+      behaviorHints: { notWebReady: true }
+    }];
+  }
+}
