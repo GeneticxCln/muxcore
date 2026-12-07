@@ -9,7 +9,7 @@ All notable changes to this project.
 - Round-robin remote playlist expansion: every discovered playlist gets a turn before any playlist receives a second channel, so the global `REMOTE_M3U_MAX_CHANNELS` budget is shared fairly.
 - Adaptive per-playlist ceiling: the default (`0`) lets round-robin use the full `REMOTE_M3U_MAX_CHANNELS` budget with a small playlist set; a positive `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` enforces a hard per-playlist cap.
 - Bounded adaptive playlist parsing to roughly twice the fair share (estimated from known/likely playlist URLs), so docs with many large playlists do not retain every entry in memory.
-- Automated acceptance assertions for catalog pagination, genres, search, grouped mirrors, proxy headers, nested remote playlists, and CORS; the harness remains running for manual Stremio verification.
+- Automated acceptance assertions for catalog pagination, genres, search, grouped mirrors, proxy headers, nested remote playlists, Xtream JSON enumeration, dashboard provider aggregation, and CORS; the harness remains running for manual Stremio verification.
 - CI mode for the acceptance harness (`npm run acceptance:ci` or `--ci`) exits with status `0` on success and `1` on failure.
 - Optional Xtream Codes JSON API ingestion (`XTREAM_JSON_API=true`): credentialed `get.php` / `player_api.php` sources are enumerated through `get_live_streams` and `get_live_categories`, with M3U fallback and the same round-robin/budget limits.
 - Dashboard provider breakdown: active stream hosts with distinct active channel and stream counts, plus an Active Providers KPI.

@@ -66,6 +66,9 @@ async function startFixtureMediaServer(fixtureDir) {
   const corruptTs = makeCorruptTs();
   let headerGateAllowed = 0;
   let headerGateRejected = 0;
+  let xtreamApiCalls = 0;
+  let xtreamPlaylistFetches = 0;
+  let xtreamStreamFetches = 0;
 
   const segments = new Map();
   const segFiles = (await fs.readdir(path.join(fixtureDir, 'hls720'))).filter((f) => f.endsWith('.ts'));
@@ -179,6 +182,65 @@ async function startFixtureMediaServer(fixtureDir) {
       return;
     }
 
+    // Xtream JSON API fixture: the M3U route must not be used when the API succeeds.
+    if (p === '/xtream/player_api.php') {
+      xtreamApiCalls += 1;
+      if (urlObj.searchParams.get('username') !== 'accept' || urlObj.searchParams.get('password') !== 'secret') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ user_info: { auth: 0 } }));
+        return;
+      }
+      const action = urlObj.searchParams.get('action');
+      if (action === 'get_live_categories') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([{ category_id: '1', category_name: 'Xtream Acceptance' }]));
+        return;
+      }
+      if (action === 'get_live_streams') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([
+          {
+            num: 1,
+            name: '006 Xtream API One',
+            stream_type: 'live',
+            stream_id: 601,
+            stream_icon: `${origin}/logo.png`,
+            epg_channel_id: 'accept.xtream.one',
+            category_id: '1',
+            direct_source: `${origin}/direct.ts?xtream=one`
+          },
+          {
+            num: 2,
+            name: '006 Xtream API Two',
+            stream_type: 'live',
+            stream_id: 602,
+            stream_icon: '',
+            epg_channel_id: '0',
+            category_id: '1',
+            direct_source: ''
+          }
+        ]));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end('{}');
+      return;
+    }
+
+    if (p === '/xtream/get.php') {
+      xtreamPlaylistFetches += 1;
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('M3U path should not be used when the JSON API succeeds');
+      return;
+    }
+
+    if (p === '/live/accept/secret/601.ts' || p === '/live/accept/secret/602.ts') {
+      xtreamStreamFetches += 1;
+      res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+      res.end(directTs);
+      return;
+    }
+
     // Broken fixtures to populate the 4-stage funnel
     if (p === '/broken/html200') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -205,7 +267,12 @@ async function startFixtureMediaServer(fixtureDir) {
   return {
     server,
     baseUrl: `http://127.0.0.1:${port}`,
-    getHeaderGateStats: () => ({ allowed: headerGateAllowed, rejected: headerGateRejected })
+    getHeaderGateStats: () => ({ allowed: headerGateAllowed, rejected: headerGateRejected }),
+    getXtreamStats: () => ({
+      apiCalls: xtreamApiCalls,
+      playlistFetches: xtreamPlaylistFetches,
+      streamFetches: xtreamStreamFetches
+    })
   };
 }
 
@@ -258,7 +325,13 @@ async function writeAcceptancePlaylist(docDir, mediaBase) {
     `${mediaBase}/remote/root.m3u`
   );
 
-  // 6. Broken entries to verify funnel filtering (must NOT appear in Stremio catalog)
+  // 6. Credentialed Xtream portal enumerated through player_api.php (get.php must not be fetched)
+  lines.push(
+    `#EXTINF:-1 group-title="Xtream Acceptance",006 Xtream API Portal`,
+    `${mediaBase}/xtream/get.php?username=accept&password=secret&type=m3u_plus&output=ts`
+  );
+
+  // 7. Broken entries to verify funnel filtering (must NOT appear in Stremio catalog)
   lines.push(
     `#EXTINF:-1 group-title="Broken",Broken HTML 200`,
     `${mediaBase}/broken/html200`,
@@ -273,8 +346,8 @@ async function writeAcceptancePlaylist(docDir, mediaBase) {
   await fs.writeFile(path.join(docDir, 'acceptance.m3u'), lines.join('\n'));
 }
 
-const EXPECTED_ACTIVE_CHANNELS = 119;
-const EXPECTED_ACTIVE_STREAMS = 120;
+const EXPECTED_ACTIVE_CHANNELS = 121;
+const EXPECTED_ACTIVE_STREAMS = 122;
 
 async function fetchJson(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
@@ -304,7 +377,7 @@ async function waitForManifest(baseUrl, timeoutMs = 90000) {
   throw new Error(`Timed out waiting for populated manifest (${lastDescription || 'no response'})`);
 }
 
-async function runAcceptanceAssertions({ addonPort, getHeaderGateStats }) {
+async function runAcceptanceAssertions({ addonPort, getHeaderGateStats, getXtreamStats }) {
   const base = `http://127.0.0.1:${addonPort}`;
   const checks = [];
   const check = (name, pass, detail = '') => {
@@ -320,12 +393,12 @@ async function runAcceptanceAssertions({ addonPort, getHeaderGateStats }) {
     const all = [...(page1?.metas || []), ...(page2?.metas || [])];
 
     const genreOptions = manifest.catalogs?.[0]?.extra?.find((e) => e.name === 'genre')?.options || [];
-    const expectedGenres = ['Acceptance Core', 'Movies', 'News', 'Remote', 'Sports'];
+    const expectedGenres = ['Acceptance Core', 'Movies', 'News', 'Remote', 'Sports', 'Xtream Acceptance'];
 
-    check('manifest shows 119 active channels', manifest.description.includes(`${EXPECTED_ACTIVE_CHANNELS} active channels`), manifest.description);
-    check('manifest shows 120 streams', manifest.description.includes(`${EXPECTED_ACTIVE_STREAMS} streams`), manifest.description);
+    check('manifest shows 121 active channels', manifest.description.includes(`${EXPECTED_ACTIVE_CHANNELS} active channels`), manifest.description);
+    check('manifest shows 122 streams', manifest.description.includes(`${EXPECTED_ACTIVE_STREAMS} streams`), manifest.description);
     check('catalog page 1 has 100 items', page1?.metas?.length === 100, `got ${page1?.metas?.length}`);
-    check('catalog page 2 has 19 items', page2?.metas?.length === 19, `got ${page2?.metas?.length}`);
+    check('catalog page 2 has 21 items', page2?.metas?.length === 21, `got ${page2?.metas?.length}`);
     check('all genres are present', expectedGenres.every((g) => genreOptions.includes(g)), genreOptions.join(', '));
     check('search page 1 has 100 items', search1?.metas?.length === 100, `got ${search1?.metas?.length}`);
     check('search page 2 has 10 items', search2?.metas?.length === 10, `got ${search2?.metas?.length}`);
@@ -371,6 +444,30 @@ async function runAcceptanceAssertions({ addonPort, getHeaderGateStats }) {
       if (streams.length < 1) remoteStreamsOk = false;
     }
     check('nested remote channels have streams', remoteStreamsOk, `remote=${remote.length}`);
+
+    const xtream = all.filter((m) => m.name.includes('Xtream API'));
+    let xtreamStreamsOk = xtream.length === 2;
+    for (const channel of xtream) {
+      const streams = (await fetchJson(`${base}/stream/tv/${channel.id}.json`)).json?.streams || [];
+      if (streams.length < 1) xtreamStreamsOk = false;
+    }
+    check('Xtream API channels are ingested', xtream.length === 2, xtream.map((m) => m.name).join(' | '));
+    check('Xtream API channels have streams', xtreamStreamsOk, `xtream=${xtream.length}`);
+
+    const xtreamStats = getXtreamStats();
+    check(
+      'Xtream JSON API is used without touching get.php',
+      xtreamStats.apiCalls > 0 && xtreamStats.playlistFetches === 0,
+      `api=${xtreamStats.apiCalls} playlist=${xtreamStats.playlistFetches} streams=${xtreamStats.streamFetches}`
+    );
+
+    const status = (await fetchJson(`${base}/api/status`)).json;
+    const topProvider = status?.providerBreakdown?.[0];
+    check(
+      'dashboard provider breakdown matches the active catalog',
+      topProvider?.activeChannels === EXPECTED_ACTIVE_CHANNELS && topProvider?.activeStreams === EXPECTED_ACTIVE_STREAMS,
+      topProvider ? `${topProvider.hostname}: ${topProvider.activeChannels}/${topProvider.activeStreams}` : 'missing'
+    );
 
     const dashboard = await fetch(`${base}/`, { signal: AbortSignal.timeout(5000) });
     const stremioManifest = await fetch(`${base}/manifest.json`, {
@@ -423,7 +520,7 @@ async function main() {
   console.log('[acceptance] Generating local FFmpeg HLS (720p), Direct TS (360p), and logo fixtures...');
   await generateFixtures(fixtureDir);
 
-  const { server: mediaServer, baseUrl: mediaBase, getHeaderGateStats } = await startFixtureMediaServer(fixtureDir);
+  const { server: mediaServer, baseUrl: mediaBase, getHeaderGateStats, getXtreamStats } = await startFixtureMediaServer(fixtureDir);
   console.log(`[acceptance] Local fixture media server listening at ${mediaBase}`);
 
   await writeAcceptancePlaylist(docDir, mediaBase);
@@ -460,7 +557,8 @@ async function main() {
     HTTP_PER_HOST: '16',
     PLAYBACK_CONCURRENCY: '4',
     PLAYBACK_PER_HOST: '4',
-    REMOTE_M3U_MAX_CHANNELS: '6',
+    REMOTE_M3U_MAX_CHANNELS: '8',
+    XTREAM_JSON_API: 'true',
     HOST_PROBE_SPACING_MS: '0',
     SCAN_INTERVAL_MINUTES: '0',
     WATCH_DOC_DIR: 'true'
@@ -475,7 +573,7 @@ async function main() {
   console.log('--------------------------------------------------------------------');
   console.log('Checklist to verify in Stremio Desktop:');
   console.log('  [ ] Install manifest cleanly (no CORS/schema errors)');
-  console.log('  [ ] Browse Live TV -> scroll past 100 items (119 total active channels)');
+  console.log('  [ ] Browse Live TV -> scroll past 100 items (121 total active channels)');
   console.log('  [ ] Filter by Genre (Acceptance Core / News / Sports / Movies / Remote)');
   console.log('  [ ] Search "Pagination Channel" (check multi-page results)');
   console.log('  [ ] Check "003 Duplicate Name Feed" appears twice as distinct channels');
@@ -486,7 +584,7 @@ async function main() {
   console.log('Press Ctrl+C to stop and clean up temporary fixture files.');
   console.log('====================================================================\n');
 
-  const assertions = runAcceptanceAssertions({ addonPort, getHeaderGateStats });
+  const assertions = runAcceptanceAssertions({ addonPort, getHeaderGateStats, getXtreamStats });
   if (CI_MODE) {
     assertions
       .then((passed) => {

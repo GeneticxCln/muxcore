@@ -56,14 +56,14 @@ npm test
 
 ## Final Acceptance Checklist (Actual Stremio Desktop Client)
 
-Run the self-contained local acceptance harness (generates temporary FFmpeg 720p HLS, 360p MPEG-TS, >100-channel catalog, grouped mirrors, duplicate names, broken links, and header-gated fixtures without touching your real `doc/` or `data/`):
+Run the self-contained local acceptance harness (generates temporary FFmpeg 720p HLS, 360p MPEG-TS, >100-channel catalog, grouped mirrors, duplicate names, broken links, header-gated fixtures, and a credentialed Xtream portal without touching your real `doc/` or `data/`):
 
 ```bash
 npm run acceptance       # stays running for the manual Stremio checklist
 npm run acceptance:ci    # exits 0/1 after the automated assertions
 ```
 
-The `acceptance` harness waits for the startup scan, runs automated assertions for catalog pagination, genres, multi-page search, grouped mirrors, proxy headers, nested remote playlists, and CORS, then stays running for the manual Stremio checklist. `acceptance:ci` runs the same scan and assertions and exits with status `0` (pass) or `1` (fail). Automated endpoint tests are only the baseline. Before considering deployment complete, test with the actual **Stremio Desktop** client pointed at `http://127.0.0.1:7000/manifest.json`:
+The `acceptance` harness waits for the startup scan, runs automated assertions for catalog pagination, genres, multi-page search, grouped mirrors, proxy headers, nested remote playlists, Xtream JSON API ingestion (including proving `get.php` was bypassed), dashboard provider breakdowns, and CORS, then stays running for the manual Stremio checklist. `acceptance:ci` runs the same scan and assertions and exits with status `0` (pass) or `1` (fail). Automated endpoint tests are only the baseline. Before considering deployment complete, test with the actual **Stremio Desktop** client pointed at `http://127.0.0.1:7000/manifest.json`:
 
 - [ ] **Addon installation:** Installs cleanly from manifest URL without schema or CORS errors.
 - [ ] **Catalog browsing (>100 channels):** TV catalog loads with `square` logos, genre dropdown filters accurately (and behaves cleanly when empty), duplicate channel names render distinct items, and scrolling past 100 items paginates cleanly.
