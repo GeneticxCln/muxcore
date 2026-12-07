@@ -74,6 +74,7 @@ export class SourceScanner {
     this.config = config;
     this.ssrfOptions = ssrfOptions;
     this.hostLimiter = new HostLimiter(config);
+    this.onScanCommitted = null;
 
     this.inFlightPromise = null;
     this.liveProgress = {
@@ -631,6 +632,15 @@ export class SourceScanner {
           `truncatedPlaylists=${expansionDiagnostics.truncatedPlaylists} ` +
           `complete=${expansionDiagnostics.complete}`
         );
+      }
+
+      if (finalResult.status === 'committed' && typeof this.onScanCommitted === 'function') {
+        try {
+          summary.docRegeneration = await this.onScanCommitted(summary);
+        } catch (err) {
+          summary.docRegeneration = { error: err.message };
+          console.warn(`[doc-regen] ${err.message}`);
+        }
       }
 
       this.liveProgress.running = false;

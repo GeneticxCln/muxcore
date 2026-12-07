@@ -8,6 +8,7 @@
     "start": "node src/index.js",
     "acceptance": "node scripts/acceptance-fixture.js",
     "acceptance:ci": "node scripts/acceptance-fixture.js --ci",
+    "regen:doc": "node scripts/regenerate-doc.js",
     "test": "node --test test/*.test.js",
     "test:phase1": "node --test test/ssrf.test.js test/database.test.js"
   },

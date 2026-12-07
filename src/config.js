@@ -119,6 +119,7 @@ export function loadConfig(env = process.env) {
     scanIntervalMinutes: parseIntClamped(env.SCAN_INTERVAL_MINUTES, 60, 0, 1440),
     deadRecheckHours: parseIntClamped(env.DEAD_RECHECK_HOURS, 12, 0, 168),
     watchDocDir: parseBool(env.WATCH_DOC_DIR, true),
-    watchDebounceMs: parseIntClamped(env.WATCH_DEBOUNCE_MS, 2000, 200, 30000)
+    watchDebounceMs: parseIntClamped(env.WATCH_DEBOUNCE_MS, 2000, 200, 30000),
+    autoRegenerateDoc: parseBool(env.AUTO_REGENERATE_DOC, true)
   };
 }

@@ -51,6 +51,7 @@ The dashboard shows the verification funnel, recent scans, host telemetry, and a
 | `XTREAM_JSON_API` | `true` | Xtream `player_api.php` JSON ingestion for credentialed `get.php` / `player_api.php` sources (set `false` to disable); falls back to the M3U playlist when the API fails |
 | `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` | `0` | `0` = adaptive round-robin fair share (small playlist sets can use the full budget); positive = hard per-playlist ceiling |
 | `REMOVED_FROM_DOC_POLICY` | `grace` | `grace` (keep active within grace window) or `immediate` |
+| `AUTO_REGENERATE_DOC` | `true` | Rewrite `doc/tv.txt` from active playable streams after every committed scan; set `false` to keep the doc untouched |
 | `MAX_CONSECUTIVE_FAILS` / `GRACE_WINDOW_MINUTES` | `2` / `120` | Deactivation grace thresholds |
 
 > Remote playlist parsing is bounded to roughly twice the fair share (estimated from known/likely playlist URLs), so a doc with many large playlists does not retain every entry in memory.
@@ -77,6 +78,24 @@ Practical guidance:
 - Treat exhaustive expansion as a deliberate multi-day job rather than an interactive scan.
 
 > Xtream sources are enumerated via `get_live_streams` and `get_live_categories`; stream URLs use `direct_source` when present or the standard `/live/<user>/<pass>/<id>.<ts|m3u8>` path. The JSON API is enabled by default (`XTREAM_JSON_API=false` disables it) and the existing M3U expansion remains the fallback.
+
+## Regenerating a Flattened `doc/tv.txt`
+
+With `AUTO_REGENERATE_DOC=true` (the default), the server rebuilds `doc/tv.txt` after every committed scan. The doc watcher ignores the server's own write so regeneration does not trigger another scan.
+
+To rebuild manually:
+
+```bash
+npm run regen:doc -- --dry-run
+npm run regen:doc
+npm run regen:doc -- --one-per-channel
+```
+
+By default every playable backup URL is kept. `--one-per-channel` keeps only the highest-resolution, lowest-latency URL for each channel.
+
+The regenerator uses the latest `committed` scan (ignoring newer interrupted/failed rows) and refuses to run while a scan is active. It exports only active playable individual streams tied to the current doc, excludes portal-style URLs, preserves channel metadata, and backs up the previous file under `data/backups/`. It prints counts and paths only — never stream URLs or credentials.
+
+> Because automatic regeneration writes direct stream URLs, the first committed scan of a portal-based `doc/` will replace those portal entries with the flattened playlist. Set `AUTO_REGENERATE_DOC=false` if you want to keep portal expansion as the doc's source.
 
 ## Tests
 

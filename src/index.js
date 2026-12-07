@@ -10,6 +10,7 @@ import { killAllPlaybackChildren } from './checker/playbackStage.js';
 import { closePinnedAgent } from './security/ssrf.js';
 import { createDashboardRouter } from './server/dashboardRoutes.js';
 import { createApp } from './server/index.js';
+import { regenerateDoc } from './docRegenerator.js';
 
 export function startAddonServer(env = process.env) {
   const config = loadConfig(env);
@@ -23,6 +24,24 @@ export function startAddonServer(env = process.env) {
 
   const repo = new AddonRepository(db, config);
   const scanner = new SourceScanner(repo, config);
+  let suppressWatchUntil = 0;
+
+  scanner.onScanCommitted = async (summary) => {
+    if (!config.autoRegenerateDoc) return null;
+    if (!summary.docSnapshotComplete) return { skipped: 'incomplete-doc-snapshot' };
+
+    // The regenerated doc is written by us, not a user edit; do not trigger
+    // a watcher scan for our own atomic replace.
+    suppressWatchUntil = Date.now() + Math.max(5000, config.watchDebounceMs + 5000);
+    const result = await regenerateDoc({ db, config });
+    const outcome = result.unchanged ? 'unchanged' : `wrote ${result.bytes} bytes`;
+    console.log(
+      `[doc-regen] Scan #${summary.scanId}: ${result.streamUrls} streams / ` +
+      `${result.channels} channels -> ${result.output} (${outcome})`
+    );
+    return result;
+  };
+
   const dashboardRouter = createDashboardRouter({ repo, scanner, config });
   const app = createApp({ repo, config, scanner, dashboardRouter });
 
@@ -66,6 +85,7 @@ export function startAddonServer(env = process.env) {
     try {
       watcher = fs.watch(config.docDir, { persistent: false }, (_eventType, filename) => {
         if (filename && filename.startsWith('.')) return;
+        if (Date.now() < suppressWatchUntil) return;
         clearTimeout(watchTimer);
         watchTimer = setTimeout(() => {
           console.log(`[watcher] Detected change in doc/${filename || '(directory)'}; triggering scan...`);

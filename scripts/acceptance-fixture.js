@@ -580,7 +580,8 @@ async function main() {
     REMOTE_M3U_MAX_CHANNELS: '8',
     HOST_PROBE_SPACING_MS: '0',
     SCAN_INTERVAL_MINUTES: '0',
-    WATCH_DOC_DIR: 'true'
+    WATCH_DOC_DIR: 'true',
+    AUTO_REGENERATE_DOC: 'false'
   });
 
   console.log('\n====================================================================');
