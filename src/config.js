@@ -95,7 +95,7 @@ export function loadConfig(env = process.env) {
     expandRemoteM3u: parseBool(env.EXPAND_REMOTE_M3U, true),
     remoteM3uMaxBytes: parseIntClamped(env.REMOTE_M3U_MAX_BYTES, 512 * 1024, 4096, 10 * 1024 * 1024),
     remoteM3uMaxChannels: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS, 1000, 1, 50000),
-    remoteM3uMaxChannelsPerPlaylist: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST, 100, 1, 50000),
+    remoteM3uMaxChannelsPerPlaylist: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST, 0, 0, 50000),
     remoteM3uMaxDepth: parseIntClamped(env.REMOTE_M3U_MAX_DEPTH, 3, 1, 10),
     remoteM3uMaxTotalMs: parseIntClamped(env.REMOTE_M3U_MAX_TOTAL_MS, 15000, 1000, 120000),
 

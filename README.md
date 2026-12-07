@@ -38,10 +38,12 @@ npm start
 | `GROUPING_MODE` | `tvg-id` | `tvg-id` (safe default; exact name fallback), `none` (1:1), or `fuzzy-name` (opt-in) |
 | `HTTP_CONCURRENCY` / `HTTP_PER_HOST` | `10` / `2` | Conservative Stage 1–3 concurrency limits |
 | `PLAYBACK_CONCURRENCY` / `PLAYBACK_PER_HOST` | `3` / `1` | Stage 4 subprocess & single-connection provider caps |
-| `EXPAND_REMOTE_M3U` | `true` | Round-robin expand remote IPTV M3U playlists (capped at `512 KB`, `1000` channels total, depth `3`, `15s`) |
-| `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` | `100` | Hard per-playlist ceiling within the round-robin allocation (also bounded by `REMOTE_M3U_MAX_CHANNELS`) |
+| `EXPAND_REMOTE_M3U` | `true` | Round-robin expand remote IPTV M3U playlists (capped at `512 KB`, `1000` channels total, depth `3`, `15s`; parsing bounded to ~2× fair share) |
+| `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` | `0` | `0` = adaptive round-robin fair share (small playlist sets can use the full budget); positive = hard per-playlist ceiling |
 | `REMOVED_FROM_DOC_POLICY` | `grace` | `grace` (keep active within grace window) or `immediate` |
 | `MAX_CONSECUTIVE_FAILS` / `GRACE_WINDOW_MINUTES` | `2` / `120` | Deactivation grace thresholds |
+
+> Remote playlist parsing is bounded to roughly twice the fair share (estimated from known/likely playlist URLs), so a doc with many large playlists does not retain every entry in memory.
 
 ## Tests
 
@@ -54,10 +56,11 @@ npm test
 Run the self-contained local acceptance harness (generates temporary FFmpeg 720p HLS, 360p MPEG-TS, >100-channel catalog, grouped mirrors, duplicate names, broken links, and header-gated fixtures without touching your real `doc/` or `data/`):
 
 ```bash
-npm run acceptance
+npm run acceptance       # stays running for the manual Stremio checklist
+npm run acceptance:ci    # exits 0/1 after the automated assertions
 ```
 
-Automated endpoint tests are only the baseline. Before considering deployment complete, test with the actual **Stremio Desktop** client pointed at `http://127.0.0.1:7000/manifest.json`:
+The `acceptance` harness waits for the startup scan, runs automated assertions for catalog pagination, genres, multi-page search, grouped mirrors, proxy headers, nested remote playlists, and CORS, then stays running for the manual Stremio checklist. `acceptance:ci` runs the same scan and assertions and exits with status `0` (pass) or `1` (fail). Automated endpoint tests are only the baseline. Before considering deployment complete, test with the actual **Stremio Desktop** client pointed at `http://127.0.0.1:7000/manifest.json`:
 
 - [ ] **Addon installation:** Installs cleanly from manifest URL without schema or CORS errors.
 - [ ] **Catalog browsing (>100 channels):** TV catalog loads with `square` logos, genre dropdown filters accurately (and behaves cleanly when empty), duplicate channel names render distinct items, and scrolling past 100 items paginates cleanly.

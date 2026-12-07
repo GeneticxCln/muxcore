@@ -18,6 +18,29 @@ function getHostnameSafe(urlStr) {
   }
 }
 
+function isLikelyIptvPlaylistUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const p = u.pathname.toLowerCase();
+    if (p.endsWith('.m3u')) return true;
+    if (p.includes('get.php')) return true;
+    // .m3u8 is excluded here because it is commonly an HLS media playlist.
+    return (u.searchParams.get('type') || '').toLowerCase().includes('m3u');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Bounds per-playlist parsing to roughly twice the fair share. This keeps
+ * memory proportional to the global budget instead of the full playlist set.
+ */
+export function computeAdaptiveParseLimit({ maxChannels, estimatedPlaylists }) {
+  const cap = Math.max(1, Number(maxChannels) || 1);
+  const estimate = Math.max(1, Number(estimatedPlaylists) || 1);
+  return Math.min(cap, Math.max(1, Math.ceil(cap / estimate) * 2));
+}
+
 function parseStoredHeaders(headersJson) {
   if (!headersJson) return null;
   try {
@@ -128,6 +151,13 @@ export class SourceScanner {
         nowIso: startedIso
       });
 
+      const knownPlaylistCount = candidates.filter((s) => s.source_type === 'iptv_playlist').length;
+      const likelyPlaylistCount = candidates.filter((s) => isLikelyIptvPlaylistUrl(s.url)).length;
+      const adaptiveParseLimit = computeAdaptiveParseLimit({
+        maxChannels: this.config.remoteM3uMaxChannels,
+        estimatedPlaylists: Math.max(1, knownPlaylistCount, likelyPlaylistCount)
+      });
+
       scanId = this.repo.createScan({
         trigger,
         totalUrls: candidates.length,
@@ -153,6 +183,12 @@ export class SourceScanner {
       // the full playlist set for this round is known.
       const pendingPlaylists = [];
       const sourceIdByUrl = new Map(candidates.map((s) => [s.url, s.id]));
+      const getPlaylistCeiling = () => {
+        const configured = this.config.remoteM3uMaxChannelsPerPlaylist;
+        return configured > 0
+          ? Math.min(configured, this.config.remoteM3uMaxChannels)
+          : this.config.remoteM3uMaxChannels;
+      };
 
       const playbackQueue = [];
       const pendingDbBatch = [];
@@ -220,23 +256,21 @@ export class SourceScanner {
               } else {
                 // Parse now, but defer extraction so all discovered playlists can share
                 // the global budget fairly. Read one extra entry to distinguish a playlist
-                // that exactly fills its quota from one that has more.
-                const perPlaylistLimit = Math.min(
-                  this.config.remoteM3uMaxChannelsPerPlaylist ?? this.config.remoteM3uMaxChannels,
-                  this.config.remoteM3uMaxChannels
-                );
+                // that exactly fills its quota from one that has more. The adaptive parse
+                // limit keeps large playlist sets from retaining every entry in memory.
+                const parseLimit = Math.min(getPlaylistCeiling(), adaptiveParseLimit);
                 const parsedEntries = parseIptvM3u(probe.playlistText || '', {
                   sourceFile: item.url,
-                  maxEntries: perPlaylistLimit + 1
+                  maxEntries: parseLimit + 1
                 });
-                const exceededPerPlaylistCap = parsedEntries.length > perPlaylistLimit;
+                const exceededPerPlaylistCap = parsedEntries.length > parseLimit;
                 if (probe.truncated || exceededPerPlaylistCap) {
                   remoteExpansionComplete = false;
                 }
                 pendingPlaylists.push({
                   item,
                   entries: exceededPerPlaylistCap
-                    ? parsedEntries.slice(0, perPlaylistLimit)
+                    ? parsedEntries.slice(0, parseLimit)
                     : parsedEntries,
                   truncated: probe.truncated,
                   exceededPerPlaylistCap
@@ -293,10 +327,7 @@ export class SourceScanner {
         }
 
         const playlists = pendingPlaylists.splice(0, pendingPlaylists.length);
-        const perPlaylistLimit = Math.min(
-          this.config.remoteM3uMaxChannelsPerPlaylist ?? this.config.remoteM3uMaxChannels,
-          this.config.remoteM3uMaxChannels
-        );
+        const perPlaylistLimit = getPlaylistCeiling();
         const selected = [];
         const selectedUrls = new Set();
         const positions = new Map(playlists.map((p) => [p.item.id, 0]));

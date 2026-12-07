@@ -9,7 +9,7 @@ import { loadConfig } from '../src/config.js';
 import { openDatabase } from '../src/db/database.js';
 import { AddonRepository } from '../src/db/repository.js';
 import { hasMpegTsSync, detectMediaContainer } from '../src/checker/mpegts.js';
-import { SourceScanner } from '../src/checker/scanner.js';
+import { SourceScanner, computeAdaptiveParseLimit } from '../src/checker/scanner.js';
 import { closePinnedAgent } from '../src/security/ssrf.js';
 import { killAllPlaybackChildren } from '../src/checker/playbackStage.js';
 
@@ -174,6 +174,37 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
         return;
       }
 
+      if (p === '/remote/nested-root.m3u') {
+        res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
+        res.end(
+          `#EXTM3U\n` +
+          `#EXTINF:-1 group-title="Remote",Nested A\n${baseUrl}/remote/nested-a.m3u\n` +
+          `#EXTINF:-1 group-title="Remote",Nested B\n${baseUrl}/remote/nested-b.m3u\n`
+        );
+        return;
+      }
+
+      if (p === '/remote/nested-a.m3u' || p === '/remote/nested-b.m3u') {
+        const tag = p.includes('nested-a') ? 'a' : 'b';
+        const entries = [1, 2, 3]
+          .map((i) => `#EXTINF:-1 tvg-id="nested.${tag}.${i}" group-title="Remote",Nested ${tag.toUpperCase()} ${i}\n${baseUrl}/missing/nested-${tag}-${i}.ts`)
+          .join('\n');
+        res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
+        res.end(`#EXTM3U\n${entries}\n`);
+        return;
+      }
+
+      if (p === '/remote/adaptive-a.m3u' || p === '/remote/adaptive-b.m3u') {
+        const tag = p.includes('adaptive-a') ? 'a' : 'b';
+        const entries = Array.from({ length: 200 }, (_, idx) => {
+          const i = idx + 1;
+          return `#EXTINF:-1 tvg-id="adaptive.${tag}.${i}" group-title="Remote",Adaptive ${tag.toUpperCase()} ${i}\n${baseUrl}/missing/adaptive-${tag}-${i}.ts`;
+        }).join('\n');
+        res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
+        res.end(`#EXTM3U\n${entries}\n`);
+        return;
+      }
+
       if (p === '/rate-limited') {
         res.writeHead(429, { 'Content-Type': 'text/plain' });
         res.end('Too Many Requests');
@@ -204,6 +235,14 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
 
     assert.equal(hasMpegTsSync(realTsBuffer, 3), true);
     assert.equal(detectMediaContainer(realTsBuffer, 'video/mp2t').container, 'mpegts');
+  });
+
+  it('bounds adaptive playlist parsing to roughly twice the fair share', () => {
+    assert.equal(computeAdaptiveParseLimit({ maxChannels: 1000, estimatedPlaylists: 1 }), 1000);
+    assert.equal(computeAdaptiveParseLimit({ maxChannels: 1000, estimatedPlaylists: 2 }), 1000);
+    assert.equal(computeAdaptiveParseLimit({ maxChannels: 1000, estimatedPlaylists: 10 }), 200);
+    assert.equal(computeAdaptiveParseLimit({ maxChannels: 1000, estimatedPlaylists: 105 }), 20);
+    assert.equal(computeAdaptiveParseLimit({ maxChannels: 1000, estimatedPlaylists: 5000 }), 2);
   });
 
   it('accurately classifies all 4 stages, forwards custom headers, expands remote M3U, and blocks nested SSRF', async () => {
@@ -430,6 +469,104 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
       .prepare(`SELECT COUNT(*) AS count FROM sources WHERE origin_type = 'remote_m3u' AND stage = 'playable'`)
       .get().count;
     assert.equal(playable, 6);
+    db.close();
+  });
+
+  it('uses the full global budget with a small playlist set when the ceiling is adaptive', async () => {
+    const docDir = path.join(tmpRoot, 'doc-adaptive');
+    await fs.mkdir(docDir, { recursive: true });
+    await fs.writeFile(
+      path.join(docDir, 'adaptive.m3u'),
+      [
+        '#EXTM3U',
+        '#EXTINF:-1 group-title="Remote",Adaptive A Playlist',
+        `${baseUrl}/remote/adaptive-a.m3u`,
+        '#EXTINF:-1 group-title="Remote",Adaptive B Playlist',
+        `${baseUrl}/remote/adaptive-b.m3u`
+      ].join('\n')
+    );
+
+    const config = loadConfig({
+      DOC_DIR: docDir,
+      DB_PATH: ':memory:',
+      TRUSTED_PRIVATE_CIDRS: '127.0.0.1/32',
+      HTTP_CONCURRENCY: '16',
+      HTTP_PER_HOST: '16',
+      PLAYBACK_CONCURRENCY: '2',
+      PLAYBACK_PER_HOST: '2',
+      HOST_PROBE_SPACING_MS: '0',
+      REMOTE_M3U_MAX_CHANNELS: '300'
+    });
+    const db = openDatabase(':memory:');
+    const repo = new AddonRepository(db, config);
+    const scanner = new SourceScanner(repo, config);
+
+    const summary = await scanner.runScan({ trigger: 'manual' });
+    assert.equal(summary.status, 'committed');
+
+    const parents = db.prepare(`SELECT id FROM sources WHERE source_type = 'iptv_playlist' ORDER BY id`).all();
+    assert.equal(parents.length, 2);
+    for (const parent of parents) {
+      const children = db
+        .prepare(`SELECT COUNT(*) AS count FROM sources WHERE origin_type = 'remote_m3u' AND parent_source_id = ?`)
+        .get(parent.id).count;
+      assert.equal(children, 150, 'adaptive round-robin should use the full 300-channel budget');
+    }
+
+    const total = db.prepare(`SELECT COUNT(*) AS count FROM sources WHERE origin_type = 'remote_m3u'`).get().count;
+    assert.equal(total, 300);
+    db.close();
+  });
+
+  it('expands nested playlists round-robin within the remaining global budget', async () => {
+    const docDir = path.join(tmpRoot, 'doc-nested');
+    await fs.mkdir(docDir, { recursive: true });
+    await fs.writeFile(
+      path.join(docDir, 'nested.m3u'),
+      [
+        '#EXTM3U',
+        '#EXTINF:-1 group-title="Remote",Nested Root Playlist',
+        `${baseUrl}/remote/nested-root.m3u`
+      ].join('\n')
+    );
+
+    const config = loadConfig({
+      DOC_DIR: docDir,
+      DB_PATH: ':memory:',
+      TRUSTED_PRIVATE_CIDRS: '127.0.0.1/32',
+      HTTP_CONCURRENCY: '8',
+      HTTP_PER_HOST: '8',
+      PLAYBACK_CONCURRENCY: '2',
+      PLAYBACK_PER_HOST: '2',
+      HOST_PROBE_SPACING_MS: '0',
+      REMOTE_M3U_MAX_CHANNELS: '4'
+    });
+    const db = openDatabase(':memory:');
+    const repo = new AddonRepository(db, config);
+    const scanner = new SourceScanner(repo, config);
+
+    const summary = await scanner.runScan({ trigger: 'manual' });
+    assert.equal(summary.status, 'committed');
+    assert.equal(summary.remoteExpansionComplete, false);
+
+    const playlists = db.prepare(`SELECT id, url FROM sources WHERE source_type = 'iptv_playlist'`).all();
+    assert.equal(playlists.length, 3);
+    const bySuffix = (suffix) => playlists.find((p) => p.url.endsWith(suffix));
+    const root = bySuffix('/remote/nested-root.m3u');
+    const nestedA = bySuffix('/remote/nested-a.m3u');
+    const nestedB = bySuffix('/remote/nested-b.m3u');
+    assert.ok(root && nestedA && nestedB);
+
+    const childCount = (id) =>
+      db
+        .prepare(`SELECT COUNT(*) AS count FROM sources WHERE origin_type = 'remote_m3u' AND parent_source_id = ?`)
+        .get(id).count;
+    assert.equal(childCount(root.id), 2);
+    assert.equal(childCount(nestedA.id), 1);
+    assert.equal(childCount(nestedB.id), 1);
+
+    const remoteTotal = db.prepare(`SELECT COUNT(*) AS count FROM sources WHERE origin_type = 'remote_m3u'`).get().count;
+    assert.equal(remoteTotal, 4);
     db.close();
   });
 

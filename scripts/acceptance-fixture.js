@@ -8,6 +8,7 @@ import { startAddonServer } from '../src/index.js';
 
 const REQUIRED_UA = 'StremioAcceptUA/1.0';
 const REQUIRED_REFERER = 'https://accept-gate.example/';
+const CI_MODE = process.argv.includes('--ci') || process.env.ACCEPTANCE_CI === '1';
 
 async function generateFixtures(fixtureDir) {
   const hls720Dir = path.join(fixtureDir, 'hls720');
@@ -63,6 +64,8 @@ async function startFixtureMediaServer(fixtureDir) {
   const hlsMedia = await fs.readFile(path.join(fixtureDir, 'hls720', 'media.m3u8'), 'utf8');
   const logoPng = await fs.readFile(path.join(fixtureDir, 'logo.png'));
   const corruptTs = makeCorruptTs();
+  let headerGateAllowed = 0;
+  let headerGateRejected = 0;
 
   const segments = new Map();
   const segFiles = (await fs.readdir(path.join(fixtureDir, 'hls720'))).filter((f) => f.endsWith('.ts'));
@@ -73,6 +76,7 @@ async function startFixtureMediaServer(fixtureDir) {
   const server = http.createServer((req, res) => {
     const urlObj = new URL(req.url, 'http://127.0.0.1');
     const p = urlObj.pathname;
+    const origin = `http://${req.headers.host}`;
 
     // Allow Stremio UI to load channel logos
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -116,6 +120,8 @@ async function startFixtureMediaServer(fixtureDir) {
       const ua = req.headers['user-agent'] || '';
       const ref = req.headers.referer || '';
       const allowed = ua === REQUIRED_UA && ref === REQUIRED_REFERER;
+      if (allowed) headerGateAllowed += 1;
+      else headerGateRejected += 1;
 
       console.log(
         `[header-gate] ${allowed ? 'ALLOWED' : 'REJECTED (403)'} ${p} | User-Agent="${ua}" | Referer="${ref}"`
@@ -150,6 +156,29 @@ async function startFixtureMediaServer(fixtureDir) {
       return;
     }
 
+    // Nested remote IPTV playlists for round-robin expansion coverage
+    if (p === '/remote/root.m3u') {
+      res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
+      res.end(
+        `#EXTM3U\n` +
+        `#EXTINF:-1 group-title="Remote",Remote Nested A\n${origin}/remote/nested-a.m3u\n` +
+        `#EXTINF:-1 group-title="Remote",Remote Nested B\n${origin}/remote/nested-b.m3u\n`
+      );
+      return;
+    }
+
+    if (p === '/remote/nested-a.m3u' || p === '/remote/nested-b.m3u') {
+      const tag = p.includes('nested-a') ? 'a' : 'b';
+      const label = tag.toUpperCase();
+      res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
+      res.end(
+        `#EXTM3U\n` +
+        `#EXTINF:-1 tvg-id="accept.remote.${tag}.hls" group-title="Remote",Remote Nested ${label} 720p\n${origin}/hls/master.m3u8?remote=${tag}-hls\n` +
+        `#EXTINF:-1 tvg-id="accept.remote.${tag}.ts" group-title="Remote",Remote Nested ${label} 360p\n${origin}/direct.ts?remote=${tag}-ts\n`
+      );
+      return;
+    }
+
     // Broken fixtures to populate the 4-stage funnel
     if (p === '/broken/html200') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -173,7 +202,11 @@ async function startFixtureMediaServer(fixtureDir) {
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  return { server, baseUrl: `http://127.0.0.1:${port}` };
+  return {
+    server,
+    baseUrl: `http://127.0.0.1:${port}`,
+    getHeaderGateStats: () => ({ allowed: headerGateAllowed, rejected: headerGateRejected })
+  };
 }
 
 async function writeAcceptancePlaylist(docDir, mediaBase) {
@@ -219,7 +252,13 @@ async function writeAcceptancePlaylist(docDir, mediaBase) {
     );
   }
 
-  // 5. Broken entries to verify funnel filtering (must NOT appear in Stremio catalog)
+  // 5. Remote IPTV root with two nested playlists (round-robin + nested expansion)
+  lines.push(
+    `#EXTINF:-1 group-title="Remote",005 Remote Root Playlist (nested)`,
+    `${mediaBase}/remote/root.m3u`
+  );
+
+  // 6. Broken entries to verify funnel filtering (must NOT appear in Stremio catalog)
   lines.push(
     `#EXTINF:-1 group-title="Broken",Broken HTML 200`,
     `${mediaBase}/broken/html200`,
@@ -234,6 +273,145 @@ async function writeAcceptancePlaylist(docDir, mediaBase) {
   await fs.writeFile(path.join(docDir, 'acceptance.m3u'), lines.join('\n'));
 }
 
+const EXPECTED_ACTIVE_CHANNELS = 119;
+const EXPECTED_ACTIVE_STREAMS = 120;
+
+async function fetchJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+  return { res, json: await res.json().catch(() => null) };
+}
+
+async function waitForManifest(baseUrl, timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastDescription = '';
+  while (Date.now() < deadline) {
+    try {
+      const { res, json } = await fetchJson(`${baseUrl}/manifest.json`);
+      if (res.ok && json?.description) {
+        lastDescription = json.description;
+        if (
+          json.description.includes(`${EXPECTED_ACTIVE_CHANNELS} active channels`) &&
+          json.description.includes(`${EXPECTED_ACTIVE_STREAMS} streams`)
+        ) {
+          return json;
+        }
+      }
+    } catch {
+      // Startup scan still in progress; retry.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error(`Timed out waiting for populated manifest (${lastDescription || 'no response'})`);
+}
+
+async function runAcceptanceAssertions({ addonPort, getHeaderGateStats }) {
+  const base = `http://127.0.0.1:${addonPort}`;
+  const checks = [];
+  const check = (name, pass, detail = '') => {
+    checks.push({ name, pass: Boolean(pass), detail });
+  };
+
+  try {
+    const manifest = await waitForManifest(base);
+    const page1 = (await fetchJson(`${base}/catalog/tv/doc_tv_channels.json`)).json;
+    const page2 = (await fetchJson(`${base}/catalog/tv/doc_tv_channels/skip=100.json`)).json;
+    const search1 = (await fetchJson(`${base}/catalog/tv/doc_tv_channels/search=Pagination%20Channel.json`)).json;
+    const search2 = (await fetchJson(`${base}/catalog/tv/doc_tv_channels/search=Pagination%20Channel&skip=100.json`)).json;
+    const all = [...(page1?.metas || []), ...(page2?.metas || [])];
+
+    const genreOptions = manifest.catalogs?.[0]?.extra?.find((e) => e.name === 'genre')?.options || [];
+    const expectedGenres = ['Acceptance Core', 'Movies', 'News', 'Remote', 'Sports'];
+
+    check('manifest shows 119 active channels', manifest.description.includes(`${EXPECTED_ACTIVE_CHANNELS} active channels`), manifest.description);
+    check('manifest shows 120 streams', manifest.description.includes(`${EXPECTED_ACTIVE_STREAMS} streams`), manifest.description);
+    check('catalog page 1 has 100 items', page1?.metas?.length === 100, `got ${page1?.metas?.length}`);
+    check('catalog page 2 has 19 items', page2?.metas?.length === 19, `got ${page2?.metas?.length}`);
+    check('all genres are present', expectedGenres.every((g) => genreOptions.includes(g)), genreOptions.join(', '));
+    check('search page 1 has 100 items', search1?.metas?.length === 100, `got ${search1?.metas?.length}`);
+    check('search page 2 has 10 items', search2?.metas?.length === 10, `got ${search2?.metas?.length}`);
+
+    const duplicates = all.filter((m) => m.name === '003 Duplicate Name Feed');
+    check(
+      'duplicate names stay distinct',
+      duplicates.length === 2 && new Set(duplicates.map((m) => m.id)).size === 2,
+      `got ${duplicates.length}`
+    );
+
+    const grouped = all.find((m) => m.name.includes('001 Grouped Channel'));
+    const groupedStreams = grouped ? (await fetchJson(`${base}/stream/tv/${grouped.id}.json`)).json : null;
+    check('grouped channel has 2 mirrors', groupedStreams?.streams?.length === 2, `got ${groupedStreams?.streams?.length}`);
+    check(
+      'grouped mirrors are 720p and 360p',
+      ['720p', '360p'].every((r) => groupedStreams?.streams?.some((s) => s.name.includes(r))),
+      groupedStreams?.streams?.map((s) => s.name).join(' | ')
+    );
+    const groupedMeta = grouped ? (await fetchJson(`${base}/meta/tv/${grouped.id}.json`)).json : null;
+    check('meta reports 2 verified streams', groupedMeta?.meta?.description?.includes('2 verified streams'), groupedMeta?.meta?.description);
+
+    const gated = all.find((m) => m.name.includes('002 Header-Gated'));
+    const gatedStreams = gated ? (await fetchJson(`${base}/stream/tv/${gated.id}.json`)).json : null;
+    const proxyRequest = gatedStreams?.streams?.[0]?.behaviorHints?.proxyHeaders?.request;
+    check(
+      'header-gated proxyHeaders are exposed',
+      proxyRequest?.['User-Agent'] === REQUIRED_UA && proxyRequest?.Referer === REQUIRED_REFERER,
+      proxyRequest ? `${proxyRequest['User-Agent']} | ${proxyRequest.Referer}` : 'missing'
+    );
+
+    const remote = all.filter((m) => m.name.includes('Remote Nested'));
+    const nestedA = remote.filter((m) => m.name.includes('Nested A'));
+    const nestedB = remote.filter((m) => m.name.includes('Nested B'));
+    check(
+      'nested remote branches both expanded',
+      remote.length === 4 && nestedA.length === 2 && nestedB.length === 2,
+      remote.map((m) => m.name).join(' | ')
+    );
+    let remoteStreamsOk = remote.length === 4;
+    for (const channel of remote) {
+      const streams = (await fetchJson(`${base}/stream/tv/${channel.id}.json`)).json?.streams || [];
+      if (streams.length < 1) remoteStreamsOk = false;
+    }
+    check('nested remote channels have streams', remoteStreamsOk, `remote=${remote.length}`);
+
+    const dashboard = await fetch(`${base}/`, { signal: AbortSignal.timeout(5000) });
+    const stremioManifest = await fetch(`${base}/manifest.json`, {
+      headers: { Origin: 'https://stremio.example' },
+      signal: AbortSignal.timeout(5000)
+    });
+    check(
+      'dashboard has no CORS header',
+      dashboard.headers.get('access-control-allow-origin') === null,
+      String(dashboard.headers.get('access-control-allow-origin'))
+    );
+    check(
+      'Stremio endpoints allow CORS',
+      stremioManifest.headers.get('access-control-allow-origin') === '*',
+      String(stremioManifest.headers.get('access-control-allow-origin'))
+    );
+
+    const gate = getHeaderGateStats();
+    check(
+      'header-gated fixtures were allowed',
+      gate.allowed > 0 && gate.rejected === 0,
+      `allowed=${gate.allowed} rejected=${gate.rejected}`
+    );
+  } catch (err) {
+    check('acceptance run completed', false, err.message);
+  }
+
+  const passed = checks.filter((c) => c.pass).length;
+  for (const c of checks) {
+    console.log(`[acceptance] ${c.pass ? 'PASS' : 'FAIL'} ${c.name}${c.detail ? ` (${c.detail})` : ''}`);
+  }
+  console.log(`[acceptance] Automated checks: ${passed}/${checks.length} passed`);
+  if (passed !== checks.length) {
+    console.error('[acceptance] Automated acceptance FAILED');
+    process.exitCode = 1;
+  } else {
+    console.log('[acceptance] Automated acceptance PASSED');
+  }
+  return passed === checks.length;
+}
+
 async function main() {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'stremio-acceptance-'));
   const fixtureDir = path.join(tmpRoot, 'fixtures');
@@ -245,7 +423,7 @@ async function main() {
   console.log('[acceptance] Generating local FFmpeg HLS (720p), Direct TS (360p), and logo fixtures...');
   await generateFixtures(fixtureDir);
 
-  const { server: mediaServer, baseUrl: mediaBase } = await startFixtureMediaServer(fixtureDir);
+  const { server: mediaServer, baseUrl: mediaBase, getHeaderGateStats } = await startFixtureMediaServer(fixtureDir);
   console.log(`[acceptance] Local fixture media server listening at ${mediaBase}`);
 
   await writeAcceptancePlaylist(docDir, mediaBase);
@@ -282,6 +460,7 @@ async function main() {
     HTTP_PER_HOST: '16',
     PLAYBACK_CONCURRENCY: '4',
     PLAYBACK_PER_HOST: '4',
+    REMOTE_M3U_MAX_CHANNELS: '6',
     HOST_PROBE_SPACING_MS: '0',
     SCAN_INTERVAL_MINUTES: '0',
     WATCH_DOC_DIR: 'true'
@@ -296,16 +475,32 @@ async function main() {
   console.log('--------------------------------------------------------------------');
   console.log('Checklist to verify in Stremio Desktop:');
   console.log('  [ ] Install manifest cleanly (no CORS/schema errors)');
-  console.log('  [ ] Browse Live TV -> scroll past 100 items (115 total active channels)');
-  console.log('  [ ] Filter by Genre (Acceptance Core / News / Sports / Movies)');
+  console.log('  [ ] Browse Live TV -> scroll past 100 items (119 total active channels)');
+  console.log('  [ ] Filter by Genre (Acceptance Core / News / Sports / Movies / Remote)');
   console.log('  [ ] Search "Pagination Channel" (check multi-page results)');
   console.log('  [ ] Check "003 Duplicate Name Feed" appears twice as distinct channels');
   console.log('  [ ] Open "001 Grouped Channel" -> verify 2 mirrors (720p HLS & 360p TS) & play both');
+  console.log('  [ ] Verify "Remote Nested A 720p" and "Remote Nested B 360p" (both nested branches expanded)');
   console.log('  [ ] Open "002 Header-Gated ..." -> watch [header-gate] log lines above to see');
   console.log('      whether Stremio Desktop actually forwards User-Agent & Referer!');
   console.log('Press Ctrl+C to stop and clean up temporary fixture files.');
   console.log('====================================================================\n');
 
+  const assertions = runAcceptanceAssertions({ addonPort, getHeaderGateStats });
+  if (CI_MODE) {
+    assertions
+      .then((passed) => {
+        process.exit(passed ? 0 : 1);
+      })
+      .catch((err) => {
+        console.error('[acceptance] Automated check error:', err);
+        process.exit(1);
+      });
+  } else {
+    assertions.catch((err) => {
+      console.error('[acceptance] Automated check error:', err);
+    });
+  }
 }
 
 main().catch((err) => {

@@ -7,8 +7,11 @@ All notable changes to this project.
 ### Added
 
 - Round-robin remote playlist expansion: every discovered playlist gets a turn before any playlist receives a second channel, so the global `REMOTE_M3U_MAX_CHANNELS` budget is shared fairly.
-- Per-playlist hard ceiling (`REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST`, default `100`) within the round-robin allocation.
-- Regression tests for UTF-16 doc ingestion, IPv4-compatible/translated IPv6 SSRF bypasses, malformed channel IDs, extension-less playlists, oversized playlists, per-playlist ceilings, round-robin fairness, and partial-expansion deactivation safety.
+- Adaptive per-playlist ceiling: the default (`0`) lets round-robin use the full `REMOTE_M3U_MAX_CHANNELS` budget with a small playlist set; a positive `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` enforces a hard per-playlist cap.
+- Bounded adaptive playlist parsing to roughly twice the fair share (estimated from known/likely playlist URLs), so docs with many large playlists do not retain every entry in memory.
+- Automated acceptance assertions for catalog pagination, genres, search, grouped mirrors, proxy headers, nested remote playlists, and CORS; the harness remains running for manual Stremio verification.
+- CI mode for the acceptance harness (`npm run acceptance:ci` or `--ci`) exits with status `0` on success and `1` on failure.
+- Regression tests for UTF-16 doc ingestion, IPv4-compatible/translated IPv6 SSRF bypasses, malformed channel IDs, extension-less playlists, oversized playlists, per-playlist ceilings, adaptive ceilings, parse bounds, nested playlists, round-robin fairness, and partial-expansion deactivation safety.
 - Graceful partial expansion of playlists truncated at the byte cap, with the scan reported as `remoteExpansionComplete=false`.
 
 ### Fixed
