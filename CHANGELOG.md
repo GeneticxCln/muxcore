@@ -16,6 +16,10 @@ All notable changes to this project.
 - Regression tests for UTF-16 doc ingestion, IPv4-compatible/translated IPv6 SSRF bypasses, malformed channel IDs, extension-less playlists, oversized playlists, per-playlist ceilings, adaptive ceilings, parse bounds, nested playlists, round-robin fairness, partial-expansion deactivation safety, Xtream JSON ingestion, and dashboard provider aggregation.
 - Graceful partial expansion of playlists truncated at the byte cap, with the scan reported as `remoteExpansionComplete=false`.
 
+### Changed
+
+- The default remote playlist expansion budget is now `5000` channels (up from `1000`), configurable with `REMOTE_M3U_MAX_CHANNELS`.
+
 ### Fixed
 
 - UTF-16LE/UTF-16BE `.txt`, `.m3u`, and `.csv` files are decoded correctly instead of ingesting zero channels.

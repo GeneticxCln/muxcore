@@ -44,7 +44,8 @@ The dashboard shows the verification funnel, recent scans, host telemetry, and a
 | `GROUPING_MODE` | `tvg-id` | `tvg-id` (safe default; exact name fallback), `none` (1:1), or `fuzzy-name` (opt-in) |
 | `HTTP_CONCURRENCY` / `HTTP_PER_HOST` | `10` / `2` | Conservative Stage 1–3 concurrency limits |
 | `PLAYBACK_CONCURRENCY` / `PLAYBACK_PER_HOST` | `3` / `1` | Stage 4 subprocess & single-connection provider caps |
-| `EXPAND_REMOTE_M3U` | `true` | Round-robin expand remote IPTV M3U playlists (capped at `512 KB`, `1000` channels total, depth `3`, `15s`; parsing bounded to ~2× fair share) |
+| `EXPAND_REMOTE_M3U` | `true` | Round-robin expand remote IPTV M3U playlists (capped at `512 KB`, depth `3`, `15s`; parsing bounded to ~2× fair share) |
+| `REMOTE_M3U_MAX_CHANNELS` | `5000` | Global ceiling for expanded remote-playlist channels per scan |
 | `XTREAM_JSON_API` | `true` | Xtream `player_api.php` JSON ingestion for credentialed `get.php` / `player_api.php` sources (set `false` to disable); falls back to the M3U playlist when the API fails |
 | `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` | `0` | `0` = adaptive round-robin fair share (small playlist sets can use the full budget); positive = hard per-playlist ceiling |
 | `REMOVED_FROM_DOC_POLICY` | `grace` | `grace` (keep active within grace window) or `immediate` |
