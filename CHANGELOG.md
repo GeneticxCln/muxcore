@@ -14,12 +14,15 @@ All notable changes to this project.
 - Xtream Codes JSON API ingestion, enabled by default (`XTREAM_JSON_API=false` disables it): credentialed `get.php` / `player_api.php` sources are enumerated through `get_live_streams` and `get_live_categories`, with M3U fallback and the same round-robin/budget limits.
 - Dashboard provider breakdown: active stream hosts with distinct active channel and stream counts, plus an Active Providers KPI.
 - Scan expansion diagnostics: each scan stores the configured channel budget, distinct child URLs parsed, extracted children, entries skipped, capped/truncated playlist counts, and whether expansion completed; exposed through `/api/status` and the dashboard.
+- Per-playlist expansion diagnostics list the hosts that hit the parse or byte cap, and the dashboard warns when unique entries seen exceed twice the configured budget.
+- The scanner prints a one-line expansion summary (budget, seen, extracted, skipped, capped/truncated playlists, completeness).
 - Regression tests for UTF-16 doc ingestion, IPv4-compatible/translated IPv6 SSRF bypasses, malformed channel IDs, extension-less playlists, oversized playlists, per-playlist ceilings, adaptive ceilings, parse bounds, nested playlists, round-robin fairness, partial-expansion deactivation safety, Xtream JSON ingestion, and dashboard provider aggregation.
 - Graceful partial expansion of playlists truncated at the byte cap, with the scan reported as `remoteExpansionComplete=false`.
 
 ### Changed
 
 - The default remote playlist expansion budget is now `5000` channels (up from `1000`), configurable with `REMOTE_M3U_MAX_CHANNELS`.
+- Documented how to size `REMOTE_M3U_MAX_CHANNELS` from measured playlist totals, including the adaptive parse formula, runtime scaling, and the byte-cap interaction.
 
 ### Fixed
 

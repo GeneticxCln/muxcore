@@ -22,7 +22,7 @@ npm start
 
 The dashboard shows the verification funnel, recent scans, host telemetry, and a per-provider breakdown. **Providers by Active Channels** lists every stream host with its distinct active channel count and active stream count, plus an Active Providers KPI. Per-host counts can add up to more than the global channel count when a channel has mirrors on several hosts.
 
-**Expansion Diagnostics** summarizes the latest scan's remote-playlist expansion: the configured channel budget, distinct child URLs actually seen, how many were extracted, how many were skipped, capped/truncated playlist counts, and whether expansion completed.
+**Expansion Diagnostics** summarizes the latest scan's remote-playlist expansion: the configured channel budget, distinct child URLs actually seen, how many were extracted, how many were skipped, capped/truncated playlist counts, and whether expansion completed. It also lists the playlists that hit the adaptive parse or byte cap and warns when unique entries seen exceed twice the configured budget.
 
 ![Telemetry dashboard showing the Providers by Active Channels table](docs/dashboard.png)
 
@@ -54,6 +54,27 @@ The dashboard shows the verification funnel, recent scans, host telemetry, and a
 | `MAX_CONSECUTIVE_FAILS` / `GRACE_WINDOW_MINUTES` | `2` / `120` | Deactivation grace thresholds |
 
 > Remote playlist parsing is bounded to roughly twice the fair share (estimated from known/likely playlist URLs), so a doc with many large playlists does not retain every entry in memory.
+
+### Sizing `REMOTE_M3U_MAX_CHANNELS`
+
+The budget is a global per-scan ceiling, and the parser independently applies an adaptive per-playlist limit of roughly `min(budget, 2 × ceil(budget / playlistCount))`. A playlist with `E` entries is only fully parsed when `budget ≥ playlistCount × ceil(E / 2)`, and the global budget must also cover every distinct child you want to extract. A positive `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` caps selection but does **not** raise the adaptive parse limit.
+
+Measured against this project's 105-playlist `doc/`:
+
+| Budget | Adaptive per-playlist parse cap | URLs tested | Playable | Runtime |
+| --- | --- | --- | --- | --- |
+| `1000` | ≈20 | 1,449 | 363 | 13 min |
+| `5000` | ≈100 | 5,638 | 1,319 | 66 min |
+| `~6,000,000` (estimated full parse) | 114,110 | ~2.9M unique | — | ~3 weeks at 1.4–1.9 links/s |
+
+The measured set contained **3,068,857 entries (2,902,088 unique)** across 105 playlists, with a largest playlist of **114,110 entries**. 58 playlists were still truncated at a 10 MB byte cap, so these are lower bounds. For scale, full parsing of the largest playlist needs `105 × ceil(114,110 / 2) ≈ 5.99M`; the 5,000 budget instead extracts a bounded sample of roughly 48 children per playlist.
+
+Practical guidance:
+
+- Start at `5000` for a broad but bounded scan; expect roughly 5,000–6,000 tested URLs and about an hour at default concurrency.
+- Estimate runtime as `extracted children ÷ measured links per second` (1.4–1.9 links/s here at default concurrency). The dashboard's **Expansion Diagnostics** card reports the actual unique-seen and extracted counts for the latest scan.
+- Raise `REMOTE_M3U_MAX_BYTES` (maximum 10 MB) if playlists are byte-truncated; the 512 KB default limits completeness regardless of channel budget.
+- Treat exhaustive expansion as a deliberate multi-day job rather than an interactive scan.
 
 > Xtream sources are enumerated via `get_live_streams` and `get_live_categories`; stream URLs use `direct_source` when present or the standard `/live/<user>/<pass>/<id>.<ts|m3u8>` path. The JSON API is enabled by default (`XTREAM_JSON_API=false` disables it) and the existing M3U expansion remains the fallback.
 

@@ -19,6 +19,14 @@ function getHostnameSafe(urlStr) {
   }
 }
 
+function getHostSafe(urlStr) {
+  try {
+    return new URL(urlStr).host.toLowerCase();
+  } catch {
+    return 'invalid';
+  }
+}
+
 function isLikelyIptvPlaylistUrl(urlStr) {
   try {
     const u = new URL(urlStr);
@@ -212,15 +220,27 @@ export class SourceScanner {
         cappedPlaylists: 0,
         truncatedPlaylists: 0,
         depthLimitedPlaylists: 0,
+        limitedPlaylistCount: 0,
+        limitedPlaylists: [],
         budgetExhausted: false,
         timeLimitReached: false,
         complete: null
       };
-      const registerExpansionPlaylist = ({ item, entries, seenEntries, truncated, exceededPerPlaylistCap }) => {
+      const registerExpansionPlaylist = ({ item, entries, seenEntries, truncated, exceededPerPlaylistCap, reportedEntries }) => {
         expansionDiagnostics.playlistsDiscovered += 1;
         if (truncated) expansionDiagnostics.truncatedPlaylists += 1;
         if (exceededPerPlaylistCap) expansionDiagnostics.cappedPlaylists += 1;
-        for (const entry of seenEntries || entries) expansionSeenUrls.add(entry.url);
+        const seen = seenEntries || entries;
+        for (const entry of seen) expansionSeenUrls.add(entry.url);
+        if (truncated || exceededPerPlaylistCap) {
+          expansionDiagnostics.limitedPlaylists.push({
+            host: getHostSafe(item.url),
+            entriesSeen: reportedEntries ?? seen.length,
+            parseLimit: expansionDiagnostics.perPlaylistParseLimit,
+            truncated: Boolean(truncated),
+            parseCapped: Boolean(exceededPerPlaylistCap)
+          });
+        }
         pendingPlaylists.push({ item, entries, truncated, exceededPerPlaylistCap });
       };
 
@@ -284,7 +304,8 @@ export class SourceScanner {
                       entries: xtream.entries.slice(0, parseLimit),
                       seenEntries: xtream.entries,
                       truncated: xtream.truncated,
-                      exceededPerPlaylistCap
+                      exceededPerPlaylistCap,
+                      reportedEntries: xtream.total
                     });
                   }
                 }
@@ -506,6 +527,10 @@ export class SourceScanner {
         expansionDiagnostics.uniqueEntriesDiscovered - totalRemoteChannelsExtracted
       );
       expansionDiagnostics.complete = this.config.expandRemoteM3u ? remoteExpansionComplete : null;
+      expansionDiagnostics.limitedPlaylistCount = expansionDiagnostics.limitedPlaylists.length;
+      expansionDiagnostics.limitedPlaylists = expansionDiagnostics.limitedPlaylists
+        .sort((a, b) => b.entriesSeen - a.entriesSeen || a.host.localeCompare(b.host))
+        .slice(0, 50);
 
       // ---- Tier 2: Stage 4 Playback Verification Pool (ffprobe + bounded ffmpeg) ----
       this.liveProgress.phase = 'playback_verify';
@@ -595,6 +620,18 @@ export class SourceScanner {
         remoteExpansionComplete,
         expansionDiagnostics
       };
+
+      if (expansionDiagnostics.enabled && expansionDiagnostics.playlistsDiscovered > 0) {
+        console.log(
+          `[scanner] Expansion budget=${expansionDiagnostics.budget} ` +
+          `seen=${expansionDiagnostics.uniqueEntriesDiscovered} ` +
+          `extracted=${expansionDiagnostics.entriesExtracted} ` +
+          `skipped=${expansionDiagnostics.notSelected} ` +
+          `cappedPlaylists=${expansionDiagnostics.cappedPlaylists} ` +
+          `truncatedPlaylists=${expansionDiagnostics.truncatedPlaylists} ` +
+          `complete=${expansionDiagnostics.complete}`
+        );
+      }
 
       this.liveProgress.running = false;
       this.liveProgress.phase = 'idle';

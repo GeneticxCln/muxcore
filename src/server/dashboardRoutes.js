@@ -95,6 +95,7 @@ function renderDashboardHtml(config) {
 
     <section class="card">
       <h2 style="margin:0 0 10px;font-size:1rem;">Expansion Diagnostics (Latest Scan)</h2>
+      <div id="expansionWarning" class="banner" style="display:none;margin-bottom:10px;border-color:#7c5b12;color:var(--warn);"></div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -107,6 +108,16 @@ function renderDashboardHtml(config) {
         </table>
       </div>
       <div id="expansionSummary" style="margin-top:10px;color:var(--muted);font-size:0.85rem;"></div>
+      <div class="table-wrap" style="margin-top:12px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Playlist Host</th><th>Entries Seen</th><th>Parse Limit</th><th>Byte Truncated</th><th>Parse Capped</th>
+            </tr>
+          </thead>
+          <tbody id="expansionPlaylistsBody"></tbody>
+        </table>
+      </div>
     </section>
 
     <section class="card">
@@ -254,9 +265,31 @@ function renderDashboardHtml(config) {
       document.getElementById('expansionSummary').textContent = expansion
         ? 'Per-playlist parse limit: ' + (expansion.perPlaylistParseLimit ?? '-') +
           ' • Playlists discovered: ' + (expansion.playlistsDiscovered ?? '-') +
+          ' • Limited playlists: ' + (expansion.limitedPlaylistCount ?? 0) +
           ' • Budget exhausted: ' + (expansion.budgetExhausted ? 'yes' : 'no') +
           ' • Time limit reached: ' + (expansion.timeLimitReached ? 'yes' : 'no')
         : '';
+
+      const expansionWarning = document.getElementById('expansionWarning');
+      const overBudget = expansion && expansion.budget > 0 && expansion.uniqueEntriesDiscovered > expansion.budget * 2;
+      expansionWarning.style.display = overBudget ? '' : 'none';
+      expansionWarning.textContent = overBudget
+        ? 'Expansion is bounded: ' + expansion.uniqueEntriesDiscovered + ' unique entries seen for a budget of ' + expansion.budget +
+          ' (' + expansion.notSelected + ' not selected). Raise REMOTE_M3U_MAX_CHANNELS or expect partial expansion.'
+        : '';
+
+      const limitedPlaylists = expansion?.limitedPlaylists || [];
+      document.getElementById('expansionPlaylistsBody').innerHTML = limitedPlaylists.length
+        ? limitedPlaylists.map((playlist) =>
+            '<tr>' +
+              '<td>' + esc(playlist.host) + '</td>' +
+              '<td>' + esc(playlist.entriesSeen) + '</td>' +
+              '<td>' + esc(playlist.parseLimit) + '</td>' +
+              '<td>' + (playlist.truncated ? 'yes' : 'no') + '</td>' +
+              '<td>' + (playlist.parseCapped ? 'yes' : 'no') + '</td>' +
+            '</tr>'
+          ).join('')
+        : '<tr><td colspan="5" style="color:var(--muted);">No playlists hit the parse or byte cap</td></tr>';
 
       document.getElementById('providersBody').innerHTML = (data.providerBreakdown || []).map((p) =>
         '<tr>' +

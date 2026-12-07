@@ -516,6 +516,13 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
     assert.equal(summary.expansionDiagnostics.entriesExtracted, 6);
     assert.equal(summary.expansionDiagnostics.notSelected, 9);
     assert.equal(summary.expansionDiagnostics.cappedPlaylists, 3);
+    assert.equal(summary.expansionDiagnostics.limitedPlaylistCount, 3);
+    assert.equal(summary.expansionDiagnostics.limitedPlaylists.length, 3);
+    assert.ok(
+      summary.expansionDiagnostics.limitedPlaylists.every(
+        (playlist) => playlist.entriesSeen === 5 && playlist.parseCapped && !playlist.truncated
+      )
+    );
     assert.equal(summary.expansionDiagnostics.complete, false);
 
     const scanRow = db.prepare(`SELECT expansion_diagnostics FROM scans ORDER BY id DESC LIMIT 1`).get();
@@ -523,6 +530,7 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
     assert.equal(persisted.budget, 6);
     assert.equal(persisted.uniqueEntriesDiscovered, 15);
     assert.equal(persisted.entriesExtracted, 6);
+    assert.equal(persisted.limitedPlaylists.length, 3);
     db.close();
   });
 

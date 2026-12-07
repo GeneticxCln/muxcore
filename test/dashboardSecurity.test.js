@@ -120,6 +120,11 @@ describe('Dashboard route-scoped CORS & control endpoint security', () => {
       cappedPlaylists: 2,
       truncatedPlaylists: 1,
       depthLimitedPlaylists: 0,
+      limitedPlaylistCount: 2,
+      limitedPlaylists: [
+        { host: 'playlist-a.example', entriesSeen: 104, parseLimit: 104, truncated: false, parseCapped: true },
+        { host: 'playlist-b.example', entriesSeen: 200, parseLimit: 104, truncated: true, parseCapped: false }
+      ],
       budgetExhausted: true,
       timeLimitReached: false,
       complete: false
@@ -145,5 +150,7 @@ describe('Dashboard route-scoped CORS & control endpoint security', () => {
     assert.match(html, /id="providersBody"/);
     assert.match(html, /Expansion Diagnostics \(Latest Scan\)/);
     assert.match(html, /id="expansionBody"/);
+    assert.match(html, /id="expansionPlaylistsBody"/);
+    assert.match(html, /id="expansionWarning"/);
   });
 });
