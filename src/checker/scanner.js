@@ -1,0 +1,491 @@
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { loadDocDirectory } from '../parsers/index.js';
+import { parseIptvM3u } from '../parsers/m3uParser.js';
+import { groupParsedEntries } from '../grouping/channelGrouper.js';
+import { HostLimiter } from './hostLimiter.js';
+import { probeHttpStages } from './httpStages.js';
+import { verifyStage4Playable } from './playbackStage.js';
+
+function yieldEventLoop() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function getHostnameSafe(urlStr) {
+  try {
+    return new URL(urlStr).hostname.toLowerCase();
+  } catch {
+    return 'invalid';
+  }
+}
+
+function parseStoredHeaders(headersJson) {
+  if (!headersJson) return null;
+  try {
+    const parsed = JSON.parse(headersJson);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Two-phase verification scanner with:
+ *   - Batched SQLite writes + event-loop yields (DatabaseSync discipline)
+ *   - Split HTTP (Stages 1-3) and Playback (Stage 4) worker pools
+ *   - Bounded remote IPTV M3U expansion with depth/size/channel/time caps
+ *   - Idempotent end-of-scan evaluation & circuit breaker
+ *   - Throughput & event-loop p99 delay telemetry
+ */
+export class SourceScanner {
+  constructor(repo, config, ssrfOptions = {}) {
+    this.repo = repo;
+    this.config = config;
+    this.ssrfOptions = ssrfOptions;
+    this.hostLimiter = new HostLimiter(config);
+
+    this.inFlightPromise = null;
+    this.liveProgress = {
+      running: false,
+      scanId: null,
+      phase: 'idle',
+      totalQueued: 0,
+      httpCompleted: 0,
+      playbackQueued: 0,
+      playbackCompleted: 0,
+      playableFound: 0,
+      startedAt: null,
+      lastResult: null
+    };
+  }
+
+  getLiveProgress() {
+    return { ...this.liveProgress };
+  }
+
+  async runScan({ trigger = 'manual', includeRecentlyDead = false } = {}) {
+    if (this.inFlightPromise) {
+      return this.inFlightPromise;
+    }
+
+    this.inFlightPromise = this._executeScan({ trigger, includeRecentlyDead })
+      .finally(() => {
+        this.inFlightPromise = null;
+      });
+
+    return this.inFlightPromise;
+  }
+
+  async _upsertInBatches(groupedEntries) {
+    const batchSize = this.config.dbBatchSize;
+    const savedAll = [];
+    for (let i = 0; i < groupedEntries.length; i += batchSize) {
+      const slice = groupedEntries.slice(i, i + batchSize);
+      const saved = this.repo.upsertChannelsAndSourcesBatch(slice);
+      savedAll.push(...saved);
+      if (i + batchSize < groupedEntries.length) {
+        await yieldEventLoop();
+      }
+    }
+    return savedAll;
+  }
+
+  async _executeScan({ trigger, includeRecentlyDead }) {
+    const startedMs = Date.now();
+    const startedIso = new Date(startedMs).toISOString();
+    const elMonitor = monitorEventLoopDelay({ resolution: 10 });
+    elMonitor.enable();
+
+    this.liveProgress = {
+      running: true,
+      scanId: null,
+      phase: 'parsing_doc',
+      totalQueued: 0,
+      httpCompleted: 0,
+      playbackQueued: 0,
+      playbackCompleted: 0,
+      playableFound: 0,
+      startedAt: startedIso,
+      lastResult: this.liveProgress.lastResult
+    };
+
+    let scanId = null;
+
+    try {
+      // 1. Parse doc/ directory
+      const docResult = await loadDocDirectory(this.config.docDir);
+      const groupedLocal = groupParsedEntries(docResult.entries, {
+        groupingMode: this.config.groupingMode,
+        idPrefix: this.config.idPrefix
+      }).map((e) => ({ ...e, originType: 'local_doc', parentSourceId: null }));
+
+      const savedLocal = await this._upsertInBatches(groupedLocal);
+      const seenLocalSourceIds = savedLocal.map((s) => s.sourceId);
+
+      // Build queue of sources to test (respecting dead recheck window for scheduled scans)
+      const candidates = this.repo.getSourcesForScan({
+        includeRecentlyDead: includeRecentlyDead || trigger === 'manual' || trigger === 'watcher',
+        deadRecheckHours: this.config.deadRecheckHours,
+        nowIso: startedIso
+      });
+
+      scanId = this.repo.createScan({
+        trigger,
+        totalUrls: candidates.length,
+        httpConcurrency: this.config.httpConcurrency,
+        playbackConcurrency: this.config.playbackConcurrency,
+        startedAt: startedIso
+      });
+
+      this.liveProgress.scanId = scanId;
+      this.liveProgress.phase = 'verifying';
+      this.liveProgress.totalQueued = candidates.length;
+
+      // Queues & state for two-tier verification + bounded remote M3U expansion
+      const httpQueue = candidates.map((s) => ({
+        id: s.id,
+        url: s.url,
+        headers: parseStoredHeaders(s.headers_json),
+        depth: s.origin_type === 'remote_m3u' ? 1 : 0,
+        parentSourceId: s.parent_source_id ?? null
+      }));
+      const visitedUrls = new Set(httpQueue.map((item) => item.url));
+      // Playlists are collected during the probe phase, then expanded round-robin once
+      // the full playlist set for this round is known.
+      const pendingPlaylists = [];
+      const sourceIdByUrl = new Map(candidates.map((s) => [s.url, s.id]));
+
+      const playbackQueue = [];
+      const pendingDbBatch = [];
+      const completedRemoteParentMap = new Map(); // parentSourceId -> Set(childSourceIds)
+      let remoteExpansionComplete = true;
+      let totalRemoteChannelsExtracted = 0;
+
+      const flushObservations = async (force = false) => {
+        if (pendingDbBatch.length === 0) return;
+        if (!force && pendingDbBatch.length < this.config.dbBatchSize) return;
+        const batch = pendingDbBatch.splice(0, pendingDbBatch.length);
+        this.repo.recordScanResultsBatch(scanId, batch, { promotePassing: true });
+        await yieldEventLoop();
+      };
+
+      const recordObservation = async (obs) => {
+        pendingDbBatch.push(obs);
+        if (obs.stage === 'playable') {
+          this.liveProgress.playableFound += 1;
+        }
+        await flushObservations(false);
+      };
+
+      // ---- Tier 1: HTTP Probe Pool (Stages 1-3 + Bounded Remote M3U Expansion) ----
+      let httpCursor = 0;
+      const runHttpWorker = async () => {
+        while (true) {
+          const idx = httpCursor;
+          if (idx >= httpQueue.length) break;
+          httpCursor += 1;
+          const item = httpQueue[idx];
+
+          let probe;
+          try {
+            probe = await probeHttpStages(item, this.config, this.hostLimiter, this.ssrfOptions);
+          } catch (err) {
+            // One malformed source must never abort the whole scan.
+            this.liveProgress.httpCompleted += 1;
+            await recordObservation({
+              sourceId: item.id,
+              stage: 'dead',
+              sourceType: 'unknown',
+              latencyMs: null,
+              error: `Probe error: ${err.message}`,
+              checkedAt: new Date().toISOString()
+            });
+            continue;
+          }
+          this.liveProgress.httpCompleted += 1;
+
+          // Handle remote IPTV M3U expansion with strict resource limits
+          if (probe.sourceType === 'iptv_playlist') {
+            await recordObservation({
+              sourceId: item.id,
+              stage: probe.stage,
+              sourceType: 'iptv_playlist',
+              latencyMs: probe.latencyMs,
+              error: probe.truncated ? 'Remote playlist truncated at max byte limit' : null,
+              checkedAt: new Date().toISOString()
+            });
+
+            if (this.config.expandRemoteM3u) {
+              if (item.depth >= this.config.remoteM3uMaxDepth) {
+                remoteExpansionComplete = false;
+              } else {
+                // Parse now, but defer extraction so all discovered playlists can share
+                // the global budget fairly. Read one extra entry to distinguish a playlist
+                // that exactly fills its quota from one that has more.
+                const perPlaylistLimit = Math.min(
+                  this.config.remoteM3uMaxChannelsPerPlaylist ?? this.config.remoteM3uMaxChannels,
+                  this.config.remoteM3uMaxChannels
+                );
+                const parsedEntries = parseIptvM3u(probe.playlistText || '', {
+                  sourceFile: item.url,
+                  maxEntries: perPlaylistLimit + 1
+                });
+                const exceededPerPlaylistCap = parsedEntries.length > perPlaylistLimit;
+                if (probe.truncated || exceededPerPlaylistCap) {
+                  remoteExpansionComplete = false;
+                }
+                pendingPlaylists.push({
+                  item,
+                  entries: exceededPerPlaylistCap
+                    ? parsedEntries.slice(0, perPlaylistLimit)
+                    : parsedEntries,
+                  truncated: probe.truncated,
+                  exceededPerPlaylistCap
+                });
+              }
+            }
+            continue;
+          }
+
+          // If this source passed Stage 3 (valid_media), queue for Stage 4 playback decode
+          if (probe.stage === 'valid_media' && probe.sampleTarget) {
+            playbackQueue.push({ item, probe });
+            this.liveProgress.playbackQueued += 1;
+            continue;
+          }
+
+          // Stopped at dead / reachable / valid_playlist
+          await recordObservation({
+            sourceId: item.id,
+            stage: probe.stage,
+            sourceType: probe.sourceType,
+            latencyMs: probe.latencyMs,
+            error: probe.error || null,
+            checkedAt: new Date().toISOString()
+          });
+        }
+      };
+
+      const runHttpPool = async () => {
+        const remaining = httpQueue.length - httpCursor;
+        if (remaining <= 0) return;
+        const workers = Array.from(
+          { length: Math.min(this.config.httpConcurrency, remaining) },
+          () => runHttpWorker()
+        );
+        await Promise.all(workers);
+      };
+
+      await runHttpPool();
+
+      // ---- Tier 1b: Round-robin remote M3U expansion ----
+      // Every discovered playlist gets a turn before any playlist gets a second one.
+      // Selected children are probed before the next round so nested playlists are included.
+      const expansionStartedMs = Date.now();
+      while (pendingPlaylists.length > 0) {
+        const remainingCap = Math.max(0, this.config.remoteM3uMaxChannels - totalRemoteChannelsExtracted);
+        if (remainingCap === 0) {
+          remoteExpansionComplete = false;
+          break;
+        }
+        if ((Date.now() - expansionStartedMs) >= this.config.remoteM3uMaxTotalMs) {
+          remoteExpansionComplete = false;
+          break;
+        }
+
+        const playlists = pendingPlaylists.splice(0, pendingPlaylists.length);
+        const perPlaylistLimit = Math.min(
+          this.config.remoteM3uMaxChannelsPerPlaylist ?? this.config.remoteM3uMaxChannels,
+          this.config.remoteM3uMaxChannels
+        );
+        const selected = [];
+        const selectedUrls = new Set();
+        const positions = new Map(playlists.map((p) => [p.item.id, 0]));
+        const takenCount = new Map();
+
+        while (selected.length < remainingCap) {
+          let progressed = false;
+          for (const playlist of playlists) {
+            if (selected.length >= remainingCap) break;
+            if ((takenCount.get(playlist.item.id) || 0) >= perPlaylistLimit) continue;
+
+            let pos = positions.get(playlist.item.id) || 0;
+            let picked = false;
+            while (pos < playlist.entries.length) {
+              const entry = playlist.entries[pos];
+              pos += 1;
+              if (visitedUrls.has(entry.url) || selectedUrls.has(entry.url)) continue;
+              selected.push({
+                entry,
+                parentId: playlist.item.id,
+                parentDepth: playlist.item.depth
+              });
+              selectedUrls.add(entry.url);
+              takenCount.set(playlist.item.id, (takenCount.get(playlist.item.id) || 0) + 1);
+              picked = true;
+              break;
+            }
+            positions.set(playlist.item.id, pos);
+            if (picked) progressed = true;
+          }
+          if (!progressed) break;
+        }
+
+        const groupedChildren = groupParsedEntries(
+          selected.map(({ entry }) => entry),
+          { groupingMode: this.config.groupingMode, idPrefix: this.config.idPrefix }
+        ).map((c, idx) => ({
+          ...c,
+          originType: 'remote_m3u',
+          parentSourceId: selected[idx].parentId
+        }));
+
+        const savedChildren = await this._upsertInBatches(groupedChildren);
+        totalRemoteChannelsExtracted += savedChildren.length;
+
+        const selectedIdByUrl = new Map();
+        for (let i = 0; i < savedChildren.length; i += 1) {
+          selectedIdByUrl.set(selected[i].entry.url, savedChildren[i].sourceId);
+          sourceIdByUrl.set(selected[i].entry.url, savedChildren[i].sourceId);
+        }
+
+        // Register only fully-accounted playlists for absence/deactivation. A playlist
+        // cut by budget, per-playlist quota, or truncation keeps its existing children present.
+        for (const playlist of playlists) {
+          const seen = new Set();
+          let allAccounted = true;
+          for (const entry of playlist.entries) {
+            const id = selectedIdByUrl.get(entry.url) ?? sourceIdByUrl.get(entry.url);
+            if (id == null) {
+              allAccounted = false;
+            } else {
+              seen.add(id);
+            }
+          }
+          if (!allAccounted || playlist.truncated || playlist.exceededPerPlaylistCap) {
+            remoteExpansionComplete = false;
+          } else {
+            completedRemoteParentMap.set(playlist.item.id, seen);
+          }
+        }
+
+        for (let i = 0; i < savedChildren.length; i += 1) {
+          const sc = savedChildren[i];
+          if (!visitedUrls.has(sc.url)) {
+            visitedUrls.add(sc.url);
+            httpQueue.push({
+              id: sc.sourceId,
+              url: sc.url,
+              headers: selected[i].entry.headers || null,
+              depth: selected[i].parentDepth + 1,
+              parentSourceId: selected[i].parentId
+            });
+            this.liveProgress.totalQueued += 1;
+          }
+        }
+
+        if (selected.length === 0) break;
+        await runHttpPool();
+      }
+
+      // ---- Tier 2: Stage 4 Playback Verification Pool (ffprobe + bounded ffmpeg) ----
+      this.liveProgress.phase = 'playback_verify';
+      let pbCursor = 0;
+      const runPlaybackWorker = async () => {
+        while (true) {
+          const idx = pbCursor;
+          if (idx >= playbackQueue.length) break;
+          pbCursor += 1;
+          const { item, probe } = playbackQueue[idx];
+          const host = getHostnameSafe(probe.finalUrl || item.url);
+
+          const pb = await this.hostLimiter.withPlaybackSlot(host, () =>
+            verifyStage4Playable(probe.sampleTarget, this.config, this.ssrfOptions)
+          );
+          this.liveProgress.playbackCompleted += 1;
+
+          if (pb.playable) {
+            await recordObservation({
+              sourceId: item.id,
+              stage: 'playable',
+              sourceType: probe.sourceType,
+              latencyMs: probe.latencyMs,
+              resolution: pb.resolution,
+              videoCodec: pb.videoCodec,
+              audioCodec: pb.audioCodec,
+              error: null,
+              checkedAt: pb.verifiedAt
+            });
+          } else {
+            // Reached Stage 3 (valid_media) but failed Stage 4 decode
+            await recordObservation({
+              sourceId: item.id,
+              stage: 'valid_media',
+              sourceType: probe.sourceType,
+              latencyMs: probe.latencyMs,
+              error: pb.error || 'Stage 4 playback verification failed',
+              checkedAt: new Date().toISOString()
+            });
+          }
+        }
+      };
+
+      if (playbackQueue.length > 0) {
+        const pbWorkers = Array.from(
+          { length: Math.min(this.config.playbackConcurrency, playbackQueue.length) },
+          () => runPlaybackWorker()
+        );
+        await Promise.all(pbWorkers);
+      }
+
+      // Flush remaining staged observations + host telemetry
+      await flushObservations(true);
+      const hostStats = this.hostLimiter.drainStats();
+      if (hostStats.length > 0) {
+        this.repo.recordHostStatsBatch(hostStats);
+      }
+
+      // ---- Phase B: Logically Transactional End-of-Scan Evaluation ----
+      this.liveProgress.phase = 'evaluating';
+      elMonitor.disable();
+
+      const elapsedSec = Math.max(0.001, (Date.now() - startedMs) / 1000);
+      const linksPerSec = Number((this.liveProgress.httpCompleted / elapsedSec).toFixed(2));
+      const elDelayP99Ms = Number((elMonitor.percentile(99) / 1e6).toFixed(2));
+
+      const finalResult = this.repo.finalizeScan(scanId, {
+        docSnapshotComplete: docResult.snapshotComplete,
+        remoteExpansionComplete,
+        seenLocalSourceIds,
+        completedRemoteParentMap,
+        totalUrls: this.liveProgress.totalQueued,
+        linksPerSec,
+        elDelayP99Ms,
+        notes: docResult.fileErrors.length > 0
+          ? `Doc parse errors: ${docResult.fileErrors.map((e) => `${e.file}: ${e.error}`).join('; ')}`
+          : null
+      });
+
+      const summary = {
+        scanId,
+        ...finalResult,
+        linksPerSec,
+        elDelayP99Ms,
+        docSnapshotComplete: docResult.snapshotComplete,
+        remoteExpansionComplete
+      };
+
+      this.liveProgress.running = false;
+      this.liveProgress.phase = 'idle';
+      this.liveProgress.lastResult = summary;
+      return summary;
+    } catch (err) {
+      elMonitor.disable();
+      if (scanId !== null) {
+        this.repo.failScan(scanId, `Unexpected scan error: ${err.message}`);
+      }
+      this.liveProgress.running = false;
+      this.liveProgress.phase = 'failed';
+      throw err;
+    }
+  }
+}

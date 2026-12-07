@@ -1,0 +1,11 @@
+node_modules/
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.DS_Store
+
+# IPTV source lists and credentials (keep the format guide)
+doc/*
+!doc/README.md

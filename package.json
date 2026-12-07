@@ -1,0 +1,21 @@
+{
+  "name": "stremio-doc-iptv-addon",
+  "version": "1.0.0",
+  "description": "Self-hosted Stremio IPTV addon that ingests, validates (4-stage), and serves links from a local doc/ folder",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "acceptance": "node scripts/acceptance-fixture.js",
+    "test": "node --test test/*.test.js",
+    "test:phase1": "node --test test/ssrf.test.js test/database.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "mammoth": "^1.9.0",
+    "undici": "^7.10.0"
+  }
+}

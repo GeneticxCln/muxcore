@@ -1,0 +1,123 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+function parseBool(value, defaultValue) {
+  if (value === undefined || value === null || value === '') return defaultValue;
+  return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
+}
+
+function parseIntClamped(value, defaultValue, min, max) {
+  const n = Number.parseInt(value, 10);
+  if (!Number.isFinite(n)) return defaultValue;
+  return Math.max(min, Math.min(max, n));
+}
+
+function parseFloatClamped(value, defaultValue, min, max) {
+  const n = Number.parseFloat(value);
+  if (!Number.isFinite(n)) return defaultValue;
+  return Math.max(min, Math.min(max, n));
+}
+
+function parseList(value) {
+  if (!value) return [];
+  return String(value)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function loadConfig(env = process.env) {
+  const docDir = path.resolve(ROOT_DIR, env.DOC_DIR || 'doc');
+  const dataDir = path.resolve(ROOT_DIR, env.DATA_DIR || 'data');
+  // Preserve the SQLite in-memory sentinel; resolving it would create a literal ':memory:' file on disk.
+  const dbPath = !env.DB_PATH
+    ? path.join(dataDir, 'addon.sqlite')
+    : env.DB_PATH === ':memory:'
+      ? ':memory:'
+      : path.resolve(ROOT_DIR, env.DB_PATH);
+
+  const groupingModeRaw = (env.GROUPING_MODE || 'tvg-id').trim().toLowerCase();
+  const groupingMode = ['tvg-id', 'none', 'fuzzy-name'].includes(groupingModeRaw)
+    ? groupingModeRaw
+    : 'tvg-id';
+
+  const removedPolicyRaw = (env.REMOVED_FROM_DOC_POLICY || 'grace').trim().toLowerCase();
+  const removedFromDocPolicy = ['grace', 'immediate'].includes(removedPolicyRaw)
+    ? removedPolicyRaw
+    : 'grace';
+
+  const minServeStageRaw = (env.MIN_SERVE_STAGE || 'playable').trim().toLowerCase();
+  const minServeStage = ['playable', 'valid_media'].includes(minServeStageRaw)
+    ? minServeStageRaw
+    : 'playable';
+
+  return {
+    rootDir: ROOT_DIR,
+    docDir,
+    dataDir,
+    dbPath,
+
+    // Server & Security
+    host: env.HOST || '127.0.0.1',
+    port: parseIntClamped(env.PORT, 7000, 1, 65535),
+    adminToken: env.ADMIN_TOKEN || '',
+    allowPrivateHosts: parseBool(env.ALLOW_PRIVATE_HOSTS, false),
+    trustedPrivateCidrs: parseList(env.TRUSTED_PRIVATE_CIDRS),
+
+    // Grouping & Stremio
+    addonId: env.ADDON_ID || 'local.doc.iptv.addon',
+    addonName: env.ADDON_NAME || 'Doc M3U IPTV',
+    addonVersion: '1.0.0',
+    idPrefix: env.ID_PREFIX || 'docsrc_',
+    groupingMode,
+    catalogPageSize: parseIntClamped(env.CATALOG_PAGE_SIZE, 100, 10, 200),
+    minServeStage,
+
+    // Concurrency & Politeness (conservative defaults)
+    httpConcurrency: parseIntClamped(env.HTTP_CONCURRENCY, 10, 1, 50),
+    httpPerHost: parseIntClamped(env.HTTP_PER_HOST, 2, 1, 10),
+    playbackConcurrency: parseIntClamped(env.PLAYBACK_CONCURRENCY, 3, 1, 10),
+    playbackPerHost: parseIntClamped(env.PLAYBACK_PER_HOST, 1, 1, 3),
+    hostProbeSpacingMs: parseIntClamped(env.HOST_PROBE_SPACING_MS, 500, 0, 10000),
+    dbBatchSize: parseIntClamped(env.DB_BATCH_SIZE, 35, 1, 200),
+
+    // HTTP & Stage 1-3 Timeouts / Limits
+    httpTimeoutMs: parseIntClamped(env.HTTP_TIMEOUT_MS, 5000, 500, 30000),
+    maxRedirects: parseIntClamped(env.MAX_REDIRECTS, 5, 0, 10),
+    mediaSniffBytes: parseIntClamped(env.MEDIA_SNIFF_BYTES, 16384, 2048, 262144),
+    defaultUserAgent: env.DEFAULT_USER_AGENT || 'VLC/3.0.20 LibVLC/3.0.20',
+
+    // Remote IPTV M3U Expansion Limits
+    expandRemoteM3u: parseBool(env.EXPAND_REMOTE_M3U, true),
+    remoteM3uMaxBytes: parseIntClamped(env.REMOTE_M3U_MAX_BYTES, 512 * 1024, 4096, 10 * 1024 * 1024),
+    remoteM3uMaxChannels: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS, 1000, 1, 50000),
+    remoteM3uMaxChannelsPerPlaylist: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST, 100, 1, 50000),
+    remoteM3uMaxDepth: parseIntClamped(env.REMOTE_M3U_MAX_DEPTH, 3, 1, 10),
+    remoteM3uMaxTotalMs: parseIntClamped(env.REMOTE_M3U_MAX_TOTAL_MS, 15000, 1000, 120000),
+
+    // Stage 4 Playback Verification Limits
+    playbackSampleMaxBytes: parseIntClamped(env.PLAYBACK_SAMPLE_MAX_BYTES, 2 * 1024 * 1024, 65536, 16 * 1024 * 1024),
+    playbackSampleFetchMs: parseIntClamped(env.PLAYBACK_SAMPLE_FETCH_MS, 5000, 500, 30000),
+    playbackTimeoutMs: parseIntClamped(env.PLAYBACK_TIMEOUT_MS, 8000, 1000, 30000),
+    playbackDecodeSeconds: parseFloatClamped(env.PLAYBACK_DECODE_SECONDS, 1.0, 0.2, 5.0),
+    ffprobePath: env.FFPROBE_PATH || 'ffprobe',
+    ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
+
+    // Two-Phase Scan & Grace Period
+    maxConsecutiveFails: parseIntClamped(env.MAX_CONSECUTIVE_FAILS, 2, 1, 20),
+    graceWindowMinutes: parseIntClamped(env.GRACE_WINDOW_MINUTES, 120, 0, 10080),
+    circuitBreakerFailureRatio: parseFloatClamped(env.CIRCUIT_BREAKER_FAILURE_RATIO, 0.75, 0.1, 1.0),
+    circuitBreakerMinActive: parseIntClamped(env.CIRCUIT_BREAKER_MIN_ACTIVE, 4, 1, 1000),
+    removedFromDocPolicy,
+
+    // Scheduling & Watching
+    scanIntervalMinutes: parseIntClamped(env.SCAN_INTERVAL_MINUTES, 60, 0, 1440),
+    deadRecheckHours: parseIntClamped(env.DEAD_RECHECK_HOURS, 12, 0, 168),
+    watchDocDir: parseBool(env.WATCH_DOC_DIR, true),
+    watchDebounceMs: parseIntClamped(env.WATCH_DEBOUNCE_MS, 2000, 200, 30000)
+  };
+}

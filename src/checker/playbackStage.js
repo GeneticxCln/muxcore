@@ -1,0 +1,261 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { safeHttpRequest } from '../security/ssrf.js';
+import { readBoundedBody } from './httpStages.js';
+
+const activeChildren = new Set();
+
+/**
+ * Terminates all in-flight ffprobe/ffmpeg child processes cleanly (e.g. on process shutdown).
+ */
+export function killAllPlaybackChildren() {
+  for (const child of activeChildren) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Ignore already exited child
+    }
+  }
+  activeChildren.clear();
+}
+
+function runBoundedProcess(command, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let finished = false;
+    let timedOut = false;
+    let killEscalationTimer = null;
+
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    activeChildren.add(child);
+
+    const finalize = (result) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeoutTimer);
+      if (killEscalationTimer) clearTimeout(killEscalationTimer);
+      activeChildren.delete(child);
+      resolve(result);
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore
+      }
+      killEscalationTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }, 1000);
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length < 256 * 1024) stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 64 * 1024) stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      finalize({
+        ok: false,
+        exitCode: null,
+        signal: null,
+        timedOut,
+        stdout,
+        stderr: err.message
+      });
+    });
+
+    child.on('close', (code, signal) => {
+      finalize({
+        ok: !timedOut && code === 0 && !signal,
+        exitCode: code,
+        signal,
+        timedOut,
+        stdout,
+        stderr: stderr.trim()
+      });
+    });
+  });
+}
+
+function formatResolution(height) {
+  if (!Number.isFinite(height) || height <= 0) return null;
+  if (height >= 2100) return '2160p';
+  if (height >= 1400) return '1440p';
+  if (height >= 1000) return '1080p';
+  if (height >= 700) return '720p';
+  if (height >= 540) return '576p';
+  if (height >= 450) return '480p';
+  return `${height}p`;
+}
+
+/**
+ * Fetches a bounded media sample through our SSRF-validated, DNS-pinned HTTP client.
+ * Neither ffprobe nor ffmpeg ever opens a network socket or performs DNS resolution.
+ */
+async function downloadBoundedSample(sampleTarget, config, ssrfOptions) {
+  const ssrfOpts = {
+    allowPrivateHosts: config.allowPrivateHosts,
+    trustedPrivateCidrs: config.trustedPrivateCidrs,
+    maxRedirects: config.maxRedirects,
+    ...ssrfOptions
+  };
+
+  const maxBytes = config.playbackSampleMaxBytes;
+  const timeoutMs = config.playbackSampleFetchMs;
+  const headers = sampleTarget.headers || {};
+
+  if (sampleTarget.kind === 'direct') {
+    const res = await safeHttpRequest(sampleTarget.url, { headers, timeoutMs }, ssrfOpts);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      res.body.on('error', () => {});
+      res.body.destroy();
+      throw new Error(`Sample fetch HTTP ${res.statusCode}`);
+    }
+    const { buffer } = await readBoundedBody(res.body, { maxBytes, timeoutMs });
+    if (buffer.length === 0) throw new Error('Empty sample payload');
+    return buffer;
+  }
+
+  // HLS: fetch optional init map + first 1-2 segments (strictly bounded)
+  const urls = [];
+  if (sampleTarget.initUrl) urls.push(sampleTarget.initUrl);
+  urls.push(...(sampleTarget.segmentUrls || []).slice(0, 2));
+
+  const chunks = [];
+  let totalBytes = 0;
+
+  for (const url of urls) {
+    const remaining = maxBytes - totalBytes;
+    if (remaining <= 0) break;
+
+    const res = await safeHttpRequest(url, { headers, timeoutMs }, ssrfOpts);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      res.body.on('error', () => {});
+      res.body.destroy();
+      if (totalBytes === 0) throw new Error(`HLS sample segment HTTP ${res.statusCode}`);
+      break;
+    }
+
+    const { buffer } = await readBoundedBody(res.body, { maxBytes: remaining, timeoutMs });
+    if (buffer.length > 0) {
+      chunks.push(buffer);
+      totalBytes += buffer.length;
+    }
+  }
+
+  if (totalBytes === 0) throw new Error('HLS sample contained zero bytes');
+  return Buffer.concat(chunks, totalBytes);
+}
+
+/**
+ * Stage 4: Point-in-time playable verification.
+ * Strictly defines `playable` as ALL four conditions succeeding:
+ *   1. ffprobe exits with code 0.
+ *   2. At least one valid video or audio media stream is detected.
+ *   3. ffmpeg successfully decodes the bounded local sample to null with exit code 0.
+ *   4. No timeout or abnormal process termination occurs.
+ *
+ * Enforces `-protocol_whitelist file,pipe` on both ffprobe and ffmpeg so subprocesses
+ * can NEVER perform outbound network connections or unvalidated DNS lookups.
+ */
+export async function verifyStage4Playable(sampleTarget, config, ssrfOptions = {}) {
+  let tmpDir = null;
+  try {
+    const sampleBuffer = await downloadBoundedSample(sampleTarget, config, ssrfOptions);
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stremio-stage4-'));
+    const samplePath = path.join(tmpDir, 'sample.bin');
+    await fs.writeFile(samplePath, sampleBuffer);
+
+    // 1 & 2. Run ffprobe strictly on local file
+    const probeRes = await runBoundedProcess(
+      config.ffprobePath,
+      [
+        '-v', 'error',
+        '-protocol_whitelist', 'file,pipe',
+        '-show_streams',
+        '-show_format',
+        '-of', 'json',
+        samplePath
+      ],
+      config.playbackTimeoutMs
+    );
+
+    if (!probeRes.ok) {
+      return {
+        playable: false,
+        error: probeRes.timedOut
+          ? 'ffprobe timed out'
+          : `ffprobe failed (code=${probeRes.exitCode}, signal=${probeRes.signal}): ${probeRes.stderr || 'unknown error'}`
+      };
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(probeRes.stdout || '{}');
+    } catch {
+      return { playable: false, error: 'ffprobe returned invalid JSON' };
+    }
+
+    const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+    const videoStream = streams.find((s) => s.codec_type === 'video' && s.codec_name);
+    const audioStream = streams.find((s) => s.codec_type === 'audio' && s.codec_name);
+
+    if (!videoStream && !audioStream) {
+      return { playable: false, error: 'ffprobe detected no decodable video or audio streams' };
+    }
+
+    // 3 & 4. Run bounded ffmpeg decode check strictly on local file
+    const decodeRes = await runBoundedProcess(
+      config.ffmpegPath,
+      [
+        '-v', 'error',
+        '-xerror',
+        '-protocol_whitelist', 'file,pipe',
+        '-i', samplePath,
+        '-t', String(config.playbackDecodeSeconds),
+        '-f', 'null',
+        '-'
+      ],
+      config.playbackTimeoutMs
+    );
+
+    if (!decodeRes.ok) {
+      return {
+        playable: false,
+        error: decodeRes.timedOut
+          ? 'ffmpeg decode timed out'
+          : `ffmpeg decode failed (code=${decodeRes.exitCode}, signal=${decodeRes.signal}): ${decodeRes.stderr || 'decode error'}`
+      };
+    }
+
+    return {
+      playable: true,
+      resolution: videoStream ? formatResolution(videoStream.height) : null,
+      videoCodec: videoStream?.codec_name || null,
+      audioCodec: audioStream?.codec_name || null,
+      verifiedAt: new Date().toISOString()
+    };
+  } catch (err) {
+    return {
+      playable: false,
+      error: `Stage 4 failed: ${err.message}`
+    };
+  } finally {
+    if (tmpDir) {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}

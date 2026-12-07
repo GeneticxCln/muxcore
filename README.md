@@ -1,0 +1,68 @@
+# Stremio `doc/` M3U IPTV Addon
+
+A self-hosted Stremio IPTV addon that ingests links from a local `doc/` folder (`.m3u`, `.m3u8`, `.txt`, `.md`, `.csv`, `.docx`), validates every link through an **SSRF-protected 4-stage pipeline** up to point-in-time `ffprobe` + bounded `ffmpeg` decode, persists channels and verification history in **SQLite (`node:sqlite`, WAL mode)**, preserves last-known-good sources across provider outages, and exposes a Stremio TV addon + localhost telemetry dashboard.
+
+## Requirements
+
+- **Node.js** `>= 22.5` (tested on Node v26 with built-in `node:sqlite`)
+- **`ffprobe`** and **`ffmpeg`** on `PATH` (for Stage 4 playback verification)
+
+## Quick Start
+
+```bash
+npm install
+# Drop your link file(s) into doc/ (e.g. doc/channels.m3u, doc/links.txt, or doc/list.docx)
+npm start
+```
+
+- **Stremio Manifest URL:** `http://127.0.0.1:7000/manifest.json`
+- **Local Telemetry Dashboard:** `http://127.0.0.1:7000/`
+
+## How Verification Works
+
+1. **SSRF & DNS Pinning Boundary:** Every outbound fetch permits only `http:`/`https:`, blocks loopback/RFC1918/link-local/CGNAT/cloud metadata IPs (including IPv4-mapped IPv6), manually revalidates every redirect hop, and pins the validated IP on outbound sockets. Stage 4 downloads a bounded sample through this exact Node client and runs `ffprobe`/`ffmpeg` strictly on the local sample with `-protocol_whitelist file,pipe` so subprocesses can never open network sockets or resolve DNS independently.
+2. **4-Stage Progression** (orthogonal to `source_type`: `direct_media | hls | iptv_playlist`):
+   - `reachable`: 2xx non-HTML response.
+   - `valid_playlist`: Explicitly separates **IPTV M3U** (optionally expanded with independent byte/channel/depth/time limits, never served as a playable stream itself), **HLS master**, and **HLS media** playlists.
+   - `valid_media`: Multi-packet 188-byte MPEG-TS `0x47` sync check (≥3 consecutive packets) or combined container magic + `Content-Type` validation.
+   - `playable`: `ffprobe` exits `0` with ≥1 video/audio stream **and** `ffmpeg` decodes the bounded sample cleanly with exit `0` and no timeout/signal. Timestamped as point-in-time verification (`playable_verified_at`).
+3. **Two-Phase Logically Transactional Scans:** Observations batch-write to `scan_results` (`UNIQUE(scan_id, source_id)`) without deactivating active sources mid-scan. Phase B atomically transitions `running -> evaluating -> committed | degraded_preserved` (with a circuit breaker protecting last-known-good channels on widespread outages and startup recovery marking crashed scans as `interrupted`).
+
+## Key Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `HOST` / `PORT` | `127.0.0.1` / `7000` | Server bind address (keep `127.0.0.1` unless protected with `ADMIN_TOKEN`) |
+| `ADMIN_TOKEN` | *(empty)* | Required `Bearer` / `X-Admin-Token` for `POST /api/refresh` |
+| `TRUSTED_PRIVATE_CIDRS` | *(empty)* | Comma-separated opt-in CIDRs for trusted LAN IPTV tuners (e.g. `192.168.1.0/24`) |
+| `GROUPING_MODE` | `tvg-id` | `tvg-id` (safe default; exact name fallback), `none` (1:1), or `fuzzy-name` (opt-in) |
+| `HTTP_CONCURRENCY` / `HTTP_PER_HOST` | `10` / `2` | Conservative Stage 1–3 concurrency limits |
+| `PLAYBACK_CONCURRENCY` / `PLAYBACK_PER_HOST` | `3` / `1` | Stage 4 subprocess & single-connection provider caps |
+| `EXPAND_REMOTE_M3U` | `true` | Round-robin expand remote IPTV M3U playlists (capped at `512 KB`, `1000` channels total, depth `3`, `15s`) |
+| `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` | `100` | Hard per-playlist ceiling within the round-robin allocation (also bounded by `REMOTE_M3U_MAX_CHANNELS`) |
+| `REMOVED_FROM_DOC_POLICY` | `grace` | `grace` (keep active within grace window) or `immediate` |
+| `MAX_CONSECUTIVE_FAILS` / `GRACE_WINDOW_MINUTES` | `2` / `120` | Deactivation grace thresholds |
+
+## Tests
+
+```bash
+npm test
+```
+
+## Final Acceptance Checklist (Actual Stremio Desktop Client)
+
+Run the self-contained local acceptance harness (generates temporary FFmpeg 720p HLS, 360p MPEG-TS, >100-channel catalog, grouped mirrors, duplicate names, broken links, and header-gated fixtures without touching your real `doc/` or `data/`):
+
+```bash
+npm run acceptance
+```
+
+Automated endpoint tests are only the baseline. Before considering deployment complete, test with the actual **Stremio Desktop** client pointed at `http://127.0.0.1:7000/manifest.json`:
+
+- [ ] **Addon installation:** Installs cleanly from manifest URL without schema or CORS errors.
+- [ ] **Catalog browsing (>100 channels):** TV catalog loads with `square` logos, genre dropdown filters accurately (and behaves cleanly when empty), duplicate channel names render distinct items, and scrolling past 100 items paginates cleanly.
+- [ ] **Search:** Global search returns matching channels across pages.
+- [ ] **Channel metadata:** Detail view shows title, logo, genre, and point-in-time verification summary (including channels retained during grace period after removal from `doc/`).
+- [ ] **Stream selection:** Grouped channels display each source's preserved original `raw_name`, resolution, and latency.
+- [ ] **Playback:** Both HLS (`.m3u8`) and direct MPEG-TS (`.ts`) streams play cleanly.
+- [ ] **Custom HTTP headers (observed client test):** Test a header-gated fixture returning `behaviorHints.proxyHeaders` + `notWebReady: true` to observe whether your Stremio Desktop client forwards the required headers. If it does not, decide explicitly whether an opt-in local stream proxy is needed rather than adding one silently.

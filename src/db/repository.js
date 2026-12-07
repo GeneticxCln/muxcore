@@ -1,0 +1,837 @@
+const STAGE_RANK = {
+  dead: 0,
+  reachable: 1,
+  valid_playlist: 2,
+  valid_media: 3,
+  playable: 4
+};
+
+export function meetsServeThreshold(stage, minServeStage = 'playable') {
+  return (STAGE_RANK[stage] ?? 0) >= (STAGE_RANK[minServeStage] ?? 4);
+}
+
+function parseResolutionHeight(res) {
+  if (!res) return 0;
+  const match = String(res).match(/(\d{3,4})p/i) || String(res).match(/x(\d{3,4})/i);
+  return match ? Number.parseInt(match[1], 10) : 0;
+}
+
+function minutesBetween(olderIso, newerIso) {
+  if (!olderIso) return Number.POSITIVE_INFINITY;
+  const diffMs = Date.parse(newerIso) - Date.parse(olderIso);
+  if (!Number.isFinite(diffMs)) return Number.POSITIVE_INFINITY;
+  return diffMs / 60000;
+}
+
+/**
+ * Repository wrapping synchronous node:sqlite calls in micro-short transactions
+ * and indexed, bounded queries to protect Node's event loop.
+ */
+export class AddonRepository {
+  constructor(db, config) {
+    this.db = db;
+    this.config = config;
+    this._prepareStatements();
+  }
+
+  _prepareStatements() {
+    this.stmts = {
+      upsertChannel: this.db.prepare(`
+        INSERT INTO channels (id, canonical_key, display_name, group_name, logo_url, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          display_name = CASE
+            WHEN channels.display_name = '' OR channels.display_name = 'Untitled Channel' THEN excluded.display_name
+            ELSE channels.display_name
+          END,
+          group_name = CASE WHEN channels.group_name = '' OR channels.group_name = 'General' THEN excluded.group_name ELSE channels.group_name END,
+          logo_url = COALESCE(NULLIF(channels.logo_url, ''), NULLIF(excluded.logo_url, '')),
+          updated_at = excluded.updated_at
+      `),
+
+      upsertSource: this.db.prepare(`
+        INSERT INTO sources (
+          channel_id, url, origin_type, parent_source_id, source_file,
+          raw_name, raw_group, raw_tvg_id, raw_tvg_name, raw_logo, headers_json,
+          present_in_doc, missing_since, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)
+        ON CONFLICT(url) DO UPDATE SET
+          channel_id = excluded.channel_id,
+          origin_type = excluded.origin_type,
+          parent_source_id = COALESCE(excluded.parent_source_id, sources.parent_source_id),
+          source_file = COALESCE(excluded.source_file, sources.source_file),
+          raw_name = excluded.raw_name,
+          raw_group = COALESCE(excluded.raw_group, sources.raw_group),
+          raw_tvg_id = COALESCE(excluded.raw_tvg_id, sources.raw_tvg_id),
+          raw_tvg_name = COALESCE(excluded.raw_tvg_name, sources.raw_tvg_name),
+          raw_logo = COALESCE(excluded.raw_logo, sources.raw_logo),
+          headers_json = COALESCE(excluded.headers_json, sources.headers_json),
+          present_in_doc = 1,
+          missing_since = NULL,
+          updated_at = excluded.updated_at
+        RETURNING id
+      `),
+
+      getSourceByUrl: this.db.prepare(`SELECT * FROM sources WHERE url = ?`),
+      getSourceById: this.db.prepare(`SELECT * FROM sources WHERE id = ?`),
+
+      createScan: this.db.prepare(`
+        INSERT INTO scans (
+          trigger, started_at, status, total_urls, http_concurrency, playback_concurrency
+        ) VALUES (?, ?, 'running', ?, ?, ?)
+        RETURNING id
+      `),
+
+      getScanById: this.db.prepare(`SELECT * FROM scans WHERE id = ?`),
+
+      upsertScanResult: this.db.prepare(`
+        INSERT INTO scan_results (
+          scan_id, source_id, observed_stage, observed_source_type,
+          latency_ms, resolution, video_codec, audio_codec, error, checked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(scan_id, source_id) DO UPDATE SET
+          observed_stage = excluded.observed_stage,
+          observed_source_type = excluded.observed_source_type,
+          latency_ms = excluded.latency_ms,
+          resolution = excluded.resolution,
+          video_codec = excluded.video_codec,
+          audio_codec = excluded.audio_codec,
+          error = excluded.error,
+          checked_at = excluded.checked_at
+      `),
+
+      // Safe mid-scan promotion ONLY: promote newly/re-verified playable streams without ever deactivating anything.
+      promotePassingSource: this.db.prepare(`
+        UPDATE sources
+        SET stage = ?,
+            source_type = ?,
+            is_active = 1,
+            latency_ms = ?,
+            resolution = COALESCE(?, resolution),
+            video_codec = COALESCE(?, video_codec),
+            audio_codec = COALESCE(?, audio_codec),
+            consecutive_failures = 0,
+            last_error = NULL,
+            last_checked_at = ?,
+            playable_verified_at = CASE WHEN ? = 'playable' THEN ? ELSE playable_verified_at END,
+            updated_at = ?
+        WHERE id = ?
+      `),
+
+      markScanEvaluating: this.db.prepare(`
+        UPDATE scans SET status = 'evaluating' WHERE id = ? AND status = 'running'
+      `),
+
+      markScanFailed: this.db.prepare(`
+        UPDATE scans
+        SET status = 'failed',
+            finished_at = ?,
+            notes = ?
+        WHERE id = ? AND status IN ('running', 'evaluating')
+      `),
+
+      getScanResultsForScan: this.db.prepare(`
+        SELECT sr.*, s.is_active AS prev_is_active, s.consecutive_failures AS prev_failures,
+               s.playable_verified_at AS prev_playable_verified_at, s.present_in_doc AS prev_present_in_doc
+        FROM scan_results sr
+        JOIN sources s ON s.id = sr.source_id
+        WHERE sr.scan_id = ?
+      `),
+
+      updateSourceOnPass: this.db.prepare(`
+        UPDATE sources
+        SET stage = ?,
+            source_type = ?,
+            is_active = 1,
+            latency_ms = ?,
+            resolution = COALESCE(?, resolution),
+            video_codec = COALESCE(?, video_codec),
+            audio_codec = COALESCE(?, audio_codec),
+            consecutive_failures = 0,
+            last_error = NULL,
+            last_checked_at = ?,
+            playable_verified_at = CASE WHEN ? = 'playable' THEN ? ELSE playable_verified_at END,
+            updated_at = ?
+        WHERE id = ?
+      `),
+
+      updateSourceAsPlaylist: this.db.prepare(`
+        UPDATE sources
+        SET stage = ?,
+            source_type = 'iptv_playlist',
+            is_active = 0,
+            latency_ms = ?,
+            last_error = ?,
+            last_checked_at = ?,
+            updated_at = ?
+        WHERE id = ?
+      `),
+
+      updateSourceOnFail: this.db.prepare(`
+        UPDATE sources
+        SET stage = ?,
+            source_type = CASE WHEN ? != 'unknown' THEN ? ELSE source_type END,
+            is_active = ?,
+            latency_ms = COALESCE(?, latency_ms),
+            consecutive_failures = ?,
+            last_error = ?,
+            last_checked_at = ?,
+            updated_at = ?
+        WHERE id = ?
+      `),
+
+      updateScanFinal: this.db.prepare(`
+        UPDATE scans
+        SET status = ?,
+            finished_at = ?,
+            doc_snapshot_complete = ?,
+            remote_expansion_complete = ?,
+            total_urls = ?,
+            tested_urls = ?,
+            reachable_count = ?,
+            playlist_count = ?,
+            media_count = ?,
+            playable_count = ?,
+            iptv_playlist_count = ?,
+            dead_count = ?,
+            deactivated_count = ?,
+            links_per_sec = ?,
+            el_delay_p99_ms = ?,
+            notes = ?
+        WHERE id = ?
+      `),
+
+      upsertHostStat: this.db.prepare(`
+        INSERT INTO host_stats (
+          hostname, total_requests, success_count, timeouts,
+          rate_limited_429, conn_resets, ssrf_blocked, avg_latency_ms, backoff_until, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(hostname) DO UPDATE SET
+          total_requests = host_stats.total_requests + excluded.total_requests,
+          success_count = host_stats.success_count + excluded.success_count,
+          timeouts = host_stats.timeouts + excluded.timeouts,
+          rate_limited_429 = host_stats.rate_limited_429 + excluded.rate_limited_429,
+          conn_resets = host_stats.conn_resets + excluded.conn_resets,
+          ssrf_blocked = host_stats.ssrf_blocked + excluded.ssrf_blocked,
+          avg_latency_ms = CASE
+            WHEN excluded.avg_latency_ms IS NULL THEN host_stats.avg_latency_ms
+            WHEN host_stats.avg_latency_ms IS NULL THEN excluded.avg_latency_ms
+            ELSE ROUND((host_stats.avg_latency_ms * 0.7) + (excluded.avg_latency_ms * 0.3), 1)
+          END,
+          backoff_until = COALESCE(excluded.backoff_until, host_stats.backoff_until),
+          updated_at = excluded.updated_at
+      `)
+    };
+  }
+
+  runInTransaction(fn) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Ignore secondary rollback errors
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Batch upsert parsed channels & sources in a single short transaction.
+   * Returns array of { sourceId, channelId, url }.
+   */
+  upsertChannelsAndSourcesBatch(entries, nowIso = new Date().toISOString()) {
+    if (!entries || entries.length === 0) return [];
+    return this.runInTransaction(() => {
+      const saved = [];
+      for (const item of entries) {
+        this.stmts.upsertChannel.run(
+          item.channelId,
+          item.canonicalKey,
+          item.displayName,
+          item.groupName || 'General',
+          item.logoUrl || null,
+          nowIso,
+          nowIso
+        );
+        const row = this.stmts.upsertSource.get(
+          item.channelId,
+          item.url,
+          item.originType || 'local_doc',
+          item.parentSourceId ?? null,
+          item.sourceFile || null,
+          item.rawName,
+          item.rawGroup || null,
+          item.rawTvgId || null,
+          item.rawTvgName || null,
+          item.rawLogo || null,
+          item.headers ? JSON.stringify(item.headers) : null,
+          nowIso,
+          nowIso
+        );
+        saved.push({ sourceId: row.id, channelId: item.channelId, url: item.url });
+      }
+      return saved;
+    });
+  }
+
+  createScan({ trigger = 'manual', totalUrls = 0, httpConcurrency, playbackConcurrency, startedAt = new Date().toISOString() }) {
+    const row = this.stmts.createScan.get(
+      trigger,
+      startedAt,
+      totalUrls,
+      httpConcurrency ?? this.config.httpConcurrency,
+      playbackConcurrency ?? this.config.playbackConcurrency
+    );
+    return row.id;
+  }
+
+  /**
+   * Phase A: Batch write probe observations into scan_results.
+   * Never deactivates any source mid-scan; optionally promotes passing streams immediately.
+   */
+  recordScanResultsBatch(scanId, observations, { promotePassing = true } = {}) {
+    if (!observations || observations.length === 0) return;
+    const minStage = this.config.minServeStage;
+
+    this.runInTransaction(() => {
+      for (const obs of observations) {
+        const checkedAt = obs.checkedAt || new Date().toISOString();
+        this.stmts.upsertScanResult.run(
+          scanId,
+          obs.sourceId,
+          obs.stage,
+          obs.sourceType || 'unknown',
+          obs.latencyMs ?? null,
+          obs.resolution || null,
+          obs.videoCodec || null,
+          obs.audioCodec || null,
+          obs.error || null,
+          checkedAt
+        );
+
+        if (
+          promotePassing &&
+          obs.sourceType !== 'iptv_playlist' &&
+          meetsServeThreshold(obs.stage, minStage)
+        ) {
+          this.stmts.promotePassingSource.run(
+            obs.stage,
+            obs.sourceType || 'direct_media',
+            obs.latencyMs ?? null,
+            obs.resolution || null,
+            obs.videoCodec || null,
+            obs.audioCodec || null,
+            checkedAt,
+            obs.stage,
+            checkedAt,
+            checkedAt,
+            obs.sourceId
+          );
+        }
+      }
+    });
+  }
+
+  recordHostStatsBatch(statsEntries, nowIso = new Date().toISOString()) {
+    if (!statsEntries || statsEntries.length === 0) return;
+    this.runInTransaction(() => {
+      for (const s of statsEntries) {
+        this.stmts.upsertHostStat.run(
+          s.hostname,
+          s.totalRequests || 0,
+          s.successCount || 0,
+          s.timeouts || 0,
+          s.rateLimited429 || 0,
+          s.connResets || 0,
+          s.ssrfBlocked || 0,
+          s.avgLatencyMs ?? null,
+          s.backoffUntil || null,
+          nowIso
+        );
+      }
+    });
+  }
+
+  failScan(scanId, reason, nowIso = new Date().toISOString()) {
+    this.stmts.markScanFailed.run(nowIso, reason, scanId);
+  }
+
+  /**
+   * Phase B: Idempotent, logically transactional scan evaluation & commit.
+   * Moves `running -> evaluating`, then in ONE atomic SQLite transaction
+   * evaluates circuit breaker, applies presence/failure/grace decisions, and
+   * marks scan `committed` or `degraded_preserved`.
+   */
+  finalizeScan(scanId, options = {}) {
+    const nowIso = options.nowIso || new Date().toISOString();
+    const docSnapshotComplete = Boolean(options.docSnapshotComplete);
+    const remoteExpansionComplete = options.remoteExpansionComplete ?? true;
+    const seenLocalSourceIds = new Set(options.seenLocalSourceIds || []);
+    const completedRemoteParentMap = options.completedRemoteParentMap || new Map(); // parentId -> Set(childSourceIds)
+    const minServeStage = this.config.minServeStage;
+    const maxFails = this.config.maxConsecutiveFails;
+    const graceMin = this.config.graceWindowMinutes;
+    const cbRatio = this.config.circuitBreakerFailureRatio;
+    const cbMinActive = this.config.circuitBreakerMinActive;
+
+    // Transition running -> evaluating. If already evaluating/committed/etc., do not double-apply.
+    const claimed = this.stmts.markScanEvaluating.run(scanId);
+    if (claimed.changes === 0) {
+      const existing = this.stmts.getScanById.get(scanId);
+      return { alreadyFinalized: true, status: existing?.status || 'missing' };
+    }
+
+    return this.runInTransaction(() => {
+      const staged = this.stmts.getScanResultsForScan.all(scanId);
+
+      // Compute funnel counts and circuit-breaker metrics from staged observations
+      let reachableCount = 0;
+      let playlistCount = 0;
+      let mediaCount = 0;
+      let playableCount = 0;
+      let iptvPlaylistCount = 0;
+      let deadCount = 0;
+
+      let previouslyActiveTested = 0;
+      let previouslyActiveFailed = 0;
+
+      for (const row of staged) {
+        if (row.observed_source_type === 'iptv_playlist') {
+          iptvPlaylistCount += 1;
+        }
+        const rank = STAGE_RANK[row.observed_stage] ?? 0;
+        if (rank >= 1) reachableCount += 1;
+        if (rank >= 2) playlistCount += 1;
+        if (rank >= 3) mediaCount += 1;
+        if (rank >= 4) playableCount += 1;
+        if (rank === 0) deadCount += 1;
+
+        if (row.prev_is_active === 1 && row.observed_source_type !== 'iptv_playlist') {
+          previouslyActiveTested += 1;
+          if (!meetsServeThreshold(row.observed_stage, minServeStage)) {
+            previouslyActiveFailed += 1;
+          }
+        }
+      }
+
+      const failureRatio = previouslyActiveTested > 0
+        ? previouslyActiveFailed / previouslyActiveTested
+        : 0;
+
+      const circuitTripped =
+        Boolean(options.forceDegraded) ||
+        (previouslyActiveTested >= cbMinActive && failureRatio >= cbRatio);
+
+      if (circuitTripped) {
+        const note = options.notes ||
+          `Circuit breaker preserved last-known-good catalog (${previouslyActiveFailed}/${previouslyActiveTested} previously active sources failed, ratio=${failureRatio.toFixed(2)}).`;
+        this.stmts.updateScanFinal.run(
+          'degraded_preserved',
+          nowIso,
+          docSnapshotComplete ? 1 : 0,
+          remoteExpansionComplete ? 1 : 0,
+          options.totalUrls ?? staged.length,
+          staged.length,
+          reachableCount,
+          playlistCount,
+          mediaCount,
+          playableCount,
+          iptvPlaylistCount,
+          deadCount,
+          0,
+          options.linksPerSec ?? null,
+          options.elDelayP99Ms ?? null,
+          note,
+          scanId
+        );
+        return {
+          alreadyFinalized: false,
+          status: 'degraded_preserved',
+          circuitTripped: true,
+          deactivatedCount: 0,
+          counts: {
+            tested: staged.length,
+            reachableCount,
+            playlistCount,
+            mediaCount,
+            playableCount,
+            iptvPlaylistCount,
+            deadCount
+          }
+        };
+      }
+
+      // Healthy scan: first update present_in_doc ONLY for complete snapshots
+      if (docSnapshotComplete) {
+        const allLocal = this.db
+          .prepare(`SELECT id, present_in_doc, missing_since FROM sources WHERE origin_type = 'local_doc'`)
+          .all();
+        const markPresentStmt = this.db.prepare(
+          `UPDATE sources SET present_in_doc = 1, missing_since = NULL, updated_at = ? WHERE id = ?`
+        );
+        const markMissingStmt = this.db.prepare(
+          `UPDATE sources SET present_in_doc = 0, missing_since = COALESCE(missing_since, ?), updated_at = ? WHERE id = ?`
+        );
+        for (const s of allLocal) {
+          if (seenLocalSourceIds.has(s.id)) {
+            if (s.present_in_doc === 0) markPresentStmt.run(nowIso, s.id);
+          } else {
+            markMissingStmt.run(nowIso, nowIso, s.id);
+          }
+        }
+      }
+
+      // Update present_in_doc ONLY for remote playlists whose expansion completed cleanly
+      if (completedRemoteParentMap.size > 0) {
+        const getChildrenStmt = this.db.prepare(
+          `SELECT id, present_in_doc FROM sources WHERE origin_type = 'remote_m3u' AND parent_source_id = ?`
+        );
+        const markPresentStmt = this.db.prepare(
+          `UPDATE sources SET present_in_doc = 1, missing_since = NULL, updated_at = ? WHERE id = ?`
+        );
+        const markMissingStmt = this.db.prepare(
+          `UPDATE sources SET present_in_doc = 0, missing_since = COALESCE(missing_since, ?), updated_at = ? WHERE id = ?`
+        );
+        for (const [parentId, seenChildIds] of completedRemoteParentMap.entries()) {
+          const children = getChildrenStmt.all(parentId);
+          for (const child of children) {
+            if (seenChildIds.has(child.id)) {
+              if (child.present_in_doc === 0) markPresentStmt.run(nowIso, child.id);
+            } else {
+              markMissingStmt.run(nowIso, nowIso, child.id);
+            }
+          }
+        }
+      }
+
+      // Apply staged verification results
+      let deactivatedCount = 0;
+      const testedIds = new Set();
+
+      for (const row of staged) {
+        testedIds.add(row.source_id);
+
+        if (row.observed_source_type === 'iptv_playlist') {
+          this.stmts.updateSourceAsPlaylist.run(
+            row.observed_stage,
+            row.latency_ms ?? null,
+            row.error || null,
+            row.checked_at,
+            nowIso,
+            row.source_id
+          );
+          if (row.prev_is_active === 1) deactivatedCount += 1;
+          continue;
+        }
+
+        if (meetsServeThreshold(row.observed_stage, minServeStage)) {
+          this.stmts.updateSourceOnPass.run(
+            row.observed_stage,
+            row.observed_source_type || 'direct_media',
+            row.latency_ms ?? null,
+            row.resolution || null,
+            row.video_codec || null,
+            row.audio_codec || null,
+            row.checked_at,
+            row.observed_stage,
+            row.checked_at,
+            nowIso,
+            row.source_id
+          );
+        } else {
+          const nextFailures = (row.prev_failures || 0) + 1;
+          let nextActive = 0;
+
+          if (row.prev_is_active === 1) {
+            const minsSincePlayable = minutesBetween(row.prev_playable_verified_at, nowIso);
+            const exceededFails = nextFailures >= maxFails;
+            const exceededGrace = minsSincePlayable >= graceMin;
+            // Preserve last-known-good until BOTH fail count AND grace window are exceeded
+            if (exceededFails && exceededGrace) {
+              nextActive = 0;
+              deactivatedCount += 1;
+            } else {
+              nextActive = 1;
+            }
+          }
+
+          this.stmts.updateSourceOnFail.run(
+            row.observed_stage,
+            row.observed_source_type || 'unknown',
+            row.observed_source_type || 'unknown',
+            nextActive,
+            row.latency_ms ?? null,
+            nextFailures,
+            row.error || null,
+            row.checked_at,
+            nowIso,
+            row.source_id
+          );
+        }
+      }
+
+      // Evaluate sources absent from doc/ (orthogonal to stage; governed by REMOVED_FROM_DOC_POLICY)
+      const missingActive = this.db
+        .prepare(`SELECT id, missing_since FROM sources WHERE present_in_doc = 0 AND is_active = 1`)
+        .all();
+      const deactivateMissingStmt = this.db.prepare(
+        `UPDATE sources SET is_active = 0, updated_at = ? WHERE id = ?`
+      );
+      for (const s of missingActive) {
+        if (this.config.removedFromDocPolicy === 'immediate') {
+          deactivateMissingStmt.run(nowIso, s.id);
+          deactivatedCount += 1;
+        } else {
+          const minsMissing = minutesBetween(s.missing_since, nowIso);
+          if (minsMissing >= graceMin) {
+            deactivateMissingStmt.run(nowIso, s.id);
+            deactivatedCount += 1;
+          }
+        }
+      }
+
+      this.stmts.updateScanFinal.run(
+        'committed',
+        nowIso,
+        docSnapshotComplete ? 1 : 0,
+        remoteExpansionComplete ? 1 : 0,
+        options.totalUrls ?? staged.length,
+        staged.length,
+        reachableCount,
+        playlistCount,
+        mediaCount,
+        playableCount,
+        iptvPlaylistCount,
+        deadCount,
+        deactivatedCount,
+        options.linksPerSec ?? null,
+        options.elDelayP99Ms ?? null,
+        options.notes || null,
+        scanId
+      );
+
+      return {
+        alreadyFinalized: false,
+        status: 'committed',
+        circuitTripped: false,
+        deactivatedCount,
+        counts: {
+          tested: staged.length,
+          reachableCount,
+          playlistCount,
+          mediaCount,
+          playableCount,
+          iptvPlaylistCount,
+          deadCount
+        }
+      };
+    });
+  }
+
+  // ---- Stremio Protocol Read Queries (Indexed & Bounded) ----
+
+  getActiveGenres() {
+    return this.db
+      .prepare(`
+        SELECT DISTINCT c.group_name
+        FROM channels c
+        WHERE EXISTS (
+          SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1
+        )
+        ORDER BY c.group_name COLLATE NOCASE ASC
+      `)
+      .all()
+      .map((r) => r.group_name);
+  }
+
+  queryActiveCatalog({ genre = null, search = null, skip = 0, limit = 100 } = {}) {
+    const safeSkip = Math.max(0, Number.parseInt(skip, 10) || 0);
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 100));
+
+    const where = [
+      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1)`
+    ];
+    const params = [];
+
+    if (genre) {
+      where.push(`c.group_name = ?`);
+      params.push(genre);
+    }
+
+    if (search) {
+      const pattern = `%${search.toLowerCase()}%`;
+      where.push(`(LOWER(c.display_name) LIKE ? OR LOWER(c.group_name) LIKE ?)`);
+      params.push(pattern, pattern);
+    }
+
+    const sql = `
+      SELECT c.id, c.display_name, c.group_name, c.logo_url
+      FROM channels c
+      WHERE ${where.join(' AND ')}
+      ORDER BY c.display_name COLLATE NOCASE ASC, c.id ASC
+      LIMIT ? OFFSET ?
+    `;
+    params.push(safeLimit, safeSkip);
+    return this.db.prepare(sql).all(...params);
+  }
+
+  getChannelMeta(channelId) {
+    const channel = this.db
+      .prepare(`SELECT * FROM channels WHERE id = ?`)
+      .get(channelId);
+    if (!channel) return null;
+
+    const sources = this.getActiveStreamsForChannel(channelId);
+    if (sources.length === 0) return null;
+
+    return { channel, sources };
+  }
+
+  getActiveStreamsForChannel(channelId) {
+    const rows = this.db
+      .prepare(`
+        SELECT id, url, raw_name, raw_group, headers_json, source_type, stage,
+               latency_ms, resolution, video_codec, audio_codec,
+               consecutive_failures, playable_verified_at, present_in_doc
+        FROM sources
+        WHERE channel_id = ? AND is_active = 1
+      `)
+      .all(channelId);
+
+    // Deterministic ranking: freshly verified playable -> higher resolution -> lowest latency -> id
+    return rows.sort((a, b) => {
+      const aFresh = a.consecutive_failures === 0 && a.stage === 'playable' ? 0 : 1;
+      const bFresh = b.consecutive_failures === 0 && b.stage === 'playable' ? 0 : 1;
+      if (aFresh !== bFresh) return aFresh - bFresh;
+
+      const stageDiff = (STAGE_RANK[b.stage] ?? 0) - (STAGE_RANK[a.stage] ?? 0);
+      if (stageDiff !== 0) return stageDiff;
+
+      const resDiff = parseResolutionHeight(b.resolution) - parseResolutionHeight(a.resolution);
+      if (resDiff !== 0) return resDiff;
+
+      const latA = a.latency_ms ?? Number.MAX_SAFE_INTEGER;
+      const latB = b.latency_ms ?? Number.MAX_SAFE_INTEGER;
+      if (latA !== latB) return latA - latB;
+
+      return a.id - b.id;
+    });
+  }
+
+  // ---- Scanner & Dashboard Bounded Queries ----
+
+  getSourcesForScan({ includeRecentlyDead = false, deadRecheckHours = 12, nowIso = new Date().toISOString() } = {}) {
+    const all = this.db
+      .prepare(`
+        SELECT id, channel_id, url, origin_type, parent_source_id, raw_name, headers_json,
+               source_type, stage, is_active, present_in_doc, last_checked_at, playable_verified_at
+        FROM sources
+        WHERE present_in_doc = 1
+        ORDER BY is_active DESC, last_checked_at ASC NULLS FIRST, id ASC
+      `)
+      .all();
+
+    if (includeRecentlyDead || deadRecheckHours <= 0) return all;
+
+    const cutoffMs = Date.parse(nowIso) - (deadRecheckHours * 3600 * 1000);
+    return all.filter((s) => {
+      if (s.is_active === 1 || !s.last_checked_at) return true;
+      if (s.stage !== 'dead') return true;
+      const checkedMs = Date.parse(s.last_checked_at);
+      return !Number.isFinite(checkedMs) || checkedMs <= cutoffMs;
+    });
+  }
+
+  getSummaryCounts() {
+    const sourcesRow = this.db.prepare(`
+      SELECT
+        COUNT(*) AS total_sources,
+        SUM(CASE WHEN present_in_doc = 1 THEN 1 ELSE 0 END) AS present_sources,
+        SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_sources,
+        SUM(CASE WHEN stage = 'playable' THEN 1 ELSE 0 END) AS playable_sources,
+        SUM(CASE WHEN stage = 'valid_media' THEN 1 ELSE 0 END) AS valid_media_sources,
+        SUM(CASE WHEN stage = 'valid_playlist' THEN 1 ELSE 0 END) AS valid_playlist_sources,
+        SUM(CASE WHEN stage = 'reachable' THEN 1 ELSE 0 END) AS reachable_sources,
+        SUM(CASE WHEN stage = 'dead' THEN 1 ELSE 0 END) AS dead_sources,
+        SUM(CASE WHEN source_type = 'iptv_playlist' THEN 1 ELSE 0 END) AS iptv_playlists
+      FROM sources
+    `).get();
+
+    const channelsRow = this.db.prepare(`
+      SELECT COUNT(*) AS active_channels
+      FROM channels c
+      WHERE EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1)
+    `).get();
+
+    return {
+      ...sourcesRow,
+      active_channels: channelsRow.active_channels
+    };
+  }
+
+  getRecentScans(limit = 15) {
+    const safeLimit = Math.max(1, Math.min(50, Number.parseInt(limit, 10) || 15));
+    return this.db
+      .prepare(`SELECT * FROM scans ORDER BY id DESC LIMIT ?`)
+      .all(safeLimit);
+  }
+
+  getHostStats(limit = 30) {
+    const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 30));
+    return this.db
+      .prepare(`
+        SELECT * FROM host_stats
+        ORDER BY (timeouts + rate_limited_429 + conn_resets + ssrf_blocked) DESC, total_requests DESC
+        LIMIT ?
+      `)
+      .all(safeLimit);
+  }
+
+  querySourcesPaginated({ stage = null, activeOnly = false, search = null, page = 1, pageSize = 50 } = {}) {
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const safeSize = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 50));
+    const offset = (safePage - 1) * safeSize;
+
+    const where = [];
+    const params = [];
+
+    if (stage) {
+      where.push(`s.stage = ?`);
+      params.push(stage);
+    }
+    if (activeOnly) {
+      where.push(`s.is_active = 1`);
+    }
+    if (search) {
+      const p = `%${search.toLowerCase()}%`;
+      where.push(`(LOWER(s.raw_name) LIKE ? OR LOWER(s.url) LIKE ? OR LOWER(COALESCE(s.raw_group, '')) LIKE ?)`);
+      params.push(p, p, p);
+    }
+
+    const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS count FROM sources s ${whereClause}`)
+      .get(...params).count;
+
+    const items = this.db
+      .prepare(`
+        SELECT s.id, s.channel_id, s.url, s.origin_type, s.source_file,
+               s.raw_name, s.raw_group, s.source_type, s.stage, s.is_active,
+               s.present_in_doc, s.latency_ms, s.resolution, s.video_codec,
+               s.audio_codec, s.consecutive_failures, s.last_error,
+               s.last_checked_at, s.playable_verified_at
+        FROM sources s
+        ${whereClause}
+        ORDER BY s.is_active DESC, s.latency_ms ASC NULLS LAST, s.id ASC
+        LIMIT ? OFFSET ?
+      `)
+      .all(...params, safeSize, offset);
+
+    return { items, total, page: safePage, pageSize: safeSize };
+  }
+}
