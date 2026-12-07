@@ -93,6 +93,7 @@ export function loadConfig(env = process.env) {
 
     // Remote IPTV M3U Expansion Limits
     expandRemoteM3u: parseBool(env.EXPAND_REMOTE_M3U, true),
+    xtreamJsonApi: parseBool(env.XTREAM_JSON_API, false),
     remoteM3uMaxBytes: parseIntClamped(env.REMOTE_M3U_MAX_BYTES, 512 * 1024, 4096, 10 * 1024 * 1024),
     remoteM3uMaxChannels: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS, 1000, 1, 50000),
     remoteM3uMaxChannelsPerPlaylist: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST, 0, 0, 50000),

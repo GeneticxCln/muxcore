@@ -11,6 +11,7 @@ describe('Dashboard route-scoped CORS & control endpoint security', () => {
   let db;
   let server;
   let baseUrl;
+  let repo;
   let scanTriggeredCount = 0;
 
   before(async () => {
@@ -19,7 +20,7 @@ describe('Dashboard route-scoped CORS & control endpoint security', () => {
       ADMIN_TOKEN: 'super-secret-token'
     });
     db = openDatabase(':memory:');
-    const repo = new AddonRepository(db, config);
+    repo = new AddonRepository(db, config);
     const fakeScanner = {
       getLiveProgress: () => ({ running: false, phase: 'idle' }),
       runScan: async () => {
@@ -85,5 +86,39 @@ describe('Dashboard route-scoped CORS & control endpoint security', () => {
     });
     assert.equal(ok.status, 202);
     assert.equal(scanTriggeredCount, 1);
+  });
+
+  it('reports provider hosts with per-host active channel and stream counts', async () => {
+    repo.upsertChannelsAndSourcesBatch([
+      {
+        channelId: 'docsrc_pa1', canonicalKey: 'pa1', displayName: 'Provider A One', groupName: 'News', logoUrl: null,
+        url: 'https://provider-a.example/one.ts', originType: 'local_doc', parentSourceId: null, sourceFile: 'doc/test.txt',
+        rawName: 'Provider A One', rawGroup: 'News', rawTvgId: 'pa1', rawTvgName: 'Provider A One', rawLogo: null, headers: null
+      },
+      {
+        channelId: 'docsrc_pa2', canonicalKey: 'pa2', displayName: 'Provider A Two', groupName: 'News', logoUrl: null,
+        url: 'https://provider-a.example/two.ts', originType: 'local_doc', parentSourceId: null, sourceFile: 'doc/test.txt',
+        rawName: 'Provider A Two', rawGroup: 'News', rawTvgId: 'pa2', rawTvgName: 'Provider A Two', rawLogo: null, headers: null
+      },
+      {
+        channelId: 'docsrc_pb1', canonicalKey: 'pb1', displayName: 'Provider B One', groupName: 'Sports', logoUrl: null,
+        url: 'https://provider-b.example/one.ts', originType: 'local_doc', parentSourceId: null, sourceFile: 'doc/test.txt',
+        rawName: 'Provider B One', rawGroup: 'Sports', rawTvgId: 'pb1', rawTvgName: 'Provider B One', rawLogo: null, headers: null
+      }
+    ]);
+    db.prepare(`UPDATE sources SET is_active = 1, stage = 'playable'`).run();
+
+    const statusRes = await fetch(`${baseUrl}/api/status`);
+    const data = await statusRes.json();
+    assert.deepEqual(data.providerBreakdown, [
+      { hostname: 'provider-a.example', activeChannels: 2, activeStreams: 2 },
+      { hostname: 'provider-b.example', activeChannels: 1, activeStreams: 1 }
+    ]);
+    assert.equal(data.counts.active_channels, 3);
+    assert.equal(data.counts.active_sources, 3);
+
+    const html = await (await fetch(`${baseUrl}/`)).text();
+    assert.match(html, /Providers by Active Channels/);
+    assert.match(html, /id="providersBody"/);
   });
 });

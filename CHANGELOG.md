@@ -11,7 +11,9 @@ All notable changes to this project.
 - Bounded adaptive playlist parsing to roughly twice the fair share (estimated from known/likely playlist URLs), so docs with many large playlists do not retain every entry in memory.
 - Automated acceptance assertions for catalog pagination, genres, search, grouped mirrors, proxy headers, nested remote playlists, and CORS; the harness remains running for manual Stremio verification.
 - CI mode for the acceptance harness (`npm run acceptance:ci` or `--ci`) exits with status `0` on success and `1` on failure.
-- Regression tests for UTF-16 doc ingestion, IPv4-compatible/translated IPv6 SSRF bypasses, malformed channel IDs, extension-less playlists, oversized playlists, per-playlist ceilings, adaptive ceilings, parse bounds, nested playlists, round-robin fairness, and partial-expansion deactivation safety.
+- Optional Xtream Codes JSON API ingestion (`XTREAM_JSON_API=true`): credentialed `get.php` / `player_api.php` sources are enumerated through `get_live_streams` and `get_live_categories`, with M3U fallback and the same round-robin/budget limits.
+- Dashboard provider breakdown: active stream hosts with distinct active channel and stream counts, plus an Active Providers KPI.
+- Regression tests for UTF-16 doc ingestion, IPv4-compatible/translated IPv6 SSRF bypasses, malformed channel IDs, extension-less playlists, oversized playlists, per-playlist ceilings, adaptive ceilings, parse bounds, nested playlists, round-robin fairness, partial-expansion deactivation safety, Xtream JSON ingestion, and dashboard provider aggregation.
 - Graceful partial expansion of playlists truncated at the byte cap, with the scan reported as `remoteExpansionComplete=false`.
 
 ### Fixed

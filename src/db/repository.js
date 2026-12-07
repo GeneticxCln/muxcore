@@ -774,6 +774,38 @@ export class AddonRepository {
     };
   }
 
+  getProviderBreakdown() {
+    const rows = this.db
+      .prepare(`SELECT url, channel_id FROM sources WHERE is_active = 1`)
+      .all();
+    const byHost = new Map();
+
+    for (const row of rows) {
+      let hostname = 'invalid';
+      try {
+        hostname = new URL(row.url).host.toLowerCase();
+      } catch {
+        // Keep malformed URLs visible in the breakdown instead of hiding active sources.
+      }
+      const entry = byHost.get(hostname) || { hostname, channelIds: new Set(), activeStreams: 0 };
+      entry.channelIds.add(row.channel_id);
+      entry.activeStreams += 1;
+      byHost.set(hostname, entry);
+    }
+
+    return Array.from(byHost.values())
+      .map(({ hostname, channelIds, activeStreams }) => ({
+        hostname,
+        activeChannels: channelIds.size,
+        activeStreams
+      }))
+      .sort((a, b) =>
+        b.activeChannels - a.activeChannels ||
+        b.activeStreams - a.activeStreams ||
+        a.hostname.localeCompare(b.hostname)
+      );
+  }
+
   getRecentScans(limit = 15) {
     const safeLimit = Math.max(1, Math.min(50, Number.parseInt(limit, 10) || 15));
     return this.db

@@ -42,6 +42,7 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
   let tmpRoot;
   let realTsBuffer;
   let corruptTsBuffer;
+  let xtreamPlaylistFetches = 0;
   let server;
   let baseUrl;
 
@@ -202,6 +203,44 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
         }).join('\n');
         res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
         res.end(`#EXTM3U\n${entries}\n`);
+        return;
+      }
+
+      if (p === '/xtream/player_api.php') {
+        if (urlObj.searchParams.get('username') !== 'test' || urlObj.searchParams.get('password') !== 'secret') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ user_info: { auth: 0 } }));
+          return;
+        }
+        const action = urlObj.searchParams.get('action');
+        if (action === 'get_live_categories') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify([{ category_id: '1', category_name: 'News' }]));
+          return;
+        }
+        if (action === 'get_live_streams') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify([
+            { num: 1, name: 'Xtream One', stream_type: 'live', stream_id: 101, stream_icon: 'https://logo.example/one.png', epg_channel_id: 'xtream.one', category_id: '1', direct_source: '' },
+            { num: 2, name: 'Xtream Two', stream_type: 'live', stream_id: 102, stream_icon: '', epg_channel_id: '0', category_id: '999', direct_source: '' }
+          ]));
+          return;
+        }
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+
+      if (p === '/xtream/get.php') {
+        xtreamPlaylistFetches += 1;
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.end('M3U path should not be used');
+        return;
+      }
+
+      if (p === '/live/test/secret/101.ts') {
+        res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+        res.end(realTsBuffer);
         return;
       }
 
@@ -657,6 +696,67 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
     assert.equal(child.origin_type, 'remote_m3u');
     assert.equal(child.stage, 'playable');
     assert.equal(child.is_active, 1);
+    db.close();
+  });
+
+  it('enumerates Xtream player_api.php live channels when JSON ingestion is enabled', async () => {
+    const docDir = path.join(tmpRoot, 'doc-xtream');
+    await fs.mkdir(docDir, { recursive: true });
+    const playlistUrl = `${baseUrl}/xtream/get.php?username=test&password=secret&type=m3u_plus&output=ts`;
+    await fs.writeFile(
+      path.join(docDir, 'xtream.m3u'),
+      [
+        '#EXTM3U',
+        '#EXTINF:-1 group-title="Providers",Xtream Portal',
+        playlistUrl
+      ].join('\n')
+    );
+
+    const config = loadConfig({
+      DOC_DIR: docDir,
+      DB_PATH: ':memory:',
+      TRUSTED_PRIVATE_CIDRS: '127.0.0.1/32',
+      HTTP_CONCURRENCY: '4',
+      HTTP_PER_HOST: '4',
+      PLAYBACK_CONCURRENCY: '2',
+      PLAYBACK_PER_HOST: '2',
+      HOST_PROBE_SPACING_MS: '0',
+      XTREAM_JSON_API: 'true',
+      REMOTE_M3U_MAX_CHANNELS: '10'
+    });
+    const db = openDatabase(':memory:');
+    const repo = new AddonRepository(db, config);
+    const scanner = new SourceScanner(repo, config);
+
+    const summary = await scanner.runScan({ trigger: 'manual' });
+    assert.equal(summary.status, 'committed');
+    assert.equal(summary.remoteExpansionComplete, true);
+    assert.equal(xtreamPlaylistFetches, 0, 'API ingestion should not fetch the M3U playlist');
+
+    const parent = db.prepare(`SELECT * FROM sources WHERE url = ?`).get(playlistUrl);
+    assert.ok(parent);
+    assert.equal(parent.source_type, 'iptv_playlist');
+    assert.equal(parent.stage, 'valid_playlist');
+    assert.equal(parent.is_active, 0);
+
+    const one = db.prepare(`SELECT * FROM sources WHERE url = ?`).get(`${baseUrl}/live/test/secret/101.ts`);
+    assert.ok(one);
+    assert.equal(one.origin_type, 'remote_m3u');
+    assert.equal(one.parent_source_id, parent.id);
+    assert.equal(one.raw_name, 'Xtream One');
+    assert.equal(one.raw_group, 'News');
+    assert.equal(one.raw_tvg_id, 'xtream.one');
+    assert.equal(one.raw_logo, 'https://logo.example/one.png');
+    assert.equal(one.stage, 'playable');
+    assert.equal(one.is_active, 1);
+
+    const two = db.prepare(`SELECT * FROM sources WHERE url = ?`).get(`${baseUrl}/live/test/secret/102.ts`);
+    assert.ok(two);
+    assert.equal(two.raw_name, 'Xtream Two');
+    assert.equal(two.raw_group, 'Xtream');
+    assert.equal(two.raw_tvg_id, null);
+    assert.equal(two.stage, 'dead');
+    assert.equal(two.is_active, 0);
     db.close();
   });
 

@@ -94,6 +94,20 @@ function renderDashboardHtml(config) {
     </section>
 
     <section class="card">
+      <h2 style="margin:0 0 10px;font-size:1rem;">Providers by Active Channels</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Provider Host</th><th>Active Channels</th><th>Active Streams</th>
+            </tr>
+          </thead>
+          <tbody id="providersBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
       <h2 style="margin:0 0 10px;font-size:1rem;">Host Telemetry (Top 30)</h2>
       <div class="table-wrap">
         <table>
@@ -168,7 +182,8 @@ function renderDashboardHtml(config) {
       document.getElementById('configSummary').textContent =
         'Mode: ' + data.config.groupingMode +
         ' • HTTP: ' + data.config.httpConcurrency + ' (' + data.config.httpPerHost + '/host)' +
-        ' • Stage 4: ' + data.config.playbackConcurrency + ' (' + data.config.playbackPerHost + '/host)';
+        ' • Stage 4: ' + data.config.playbackConcurrency + ' (' + data.config.playbackPerHost + '/host)' +
+        ' • Xtream API: ' + (data.config.xtreamJsonApi ? 'on' : 'off');
 
       const kpis = [
         ['Active Channels', c.active_channels || 0, 'ok'],
@@ -178,7 +193,8 @@ function renderDashboardHtml(config) {
         ['Stage 2 Playlist', c.valid_playlist_sources || 0, 'warn'],
         ['Stage 1 Reachable', c.reachable_sources || 0, ''],
         ['Dead', c.dead_sources || 0, 'bad'],
-        ['IPTV Playlists', c.iptv_playlists || 0, '']
+        ['IPTV Playlists', c.iptv_playlists || 0, ''],
+        ['Active Providers', (data.providerBreakdown || []).length, '']
       ];
       document.getElementById('kpiGrid').innerHTML = kpis.map(([label, val, cls]) =>
         '<div class="card"><div class="kpi-label">' + esc(label) + '</div><div class="kpi-val ' + cls + '">' + esc(val) + '</div></div>'
@@ -200,6 +216,14 @@ function renderDashboardHtml(config) {
           '<td style="max-width:260px;color:var(--muted);">' + esc(s.notes || '') + '</td>' +
         '</tr>'
       ).join('') || '<tr><td colspan="12" style="color:var(--muted);">No scans yet</td></tr>';
+
+      document.getElementById('providersBody').innerHTML = (data.providerBreakdown || []).map((p) =>
+        '<tr>' +
+          '<td>' + esc(p.hostname) + '</td>' +
+          '<td>' + esc(p.activeChannels) + '</td>' +
+          '<td>' + esc(p.activeStreams) + '</td>' +
+        '</tr>'
+      ).join('') || '<tr><td colspan="3" style="color:var(--muted);">No active providers</td></tr>';
 
       document.getElementById('hostsBody').innerHTML = (data.hostStats || []).map((h) =>
         '<tr>' +
@@ -336,6 +360,7 @@ export function createDashboardRouter({ repo, scanner, config }) {
       counts: repo.getSummaryCounts(),
       progress: scanner ? scanner.getLiveProgress() : { running: false, phase: 'idle' },
       recentScans: repo.getRecentScans(15),
+      providerBreakdown: repo.getProviderBreakdown(),
       hostStats: repo.getHostStats(30),
       config: {
         groupingMode: config.groupingMode,
@@ -345,6 +370,7 @@ export function createDashboardRouter({ repo, scanner, config }) {
         playbackConcurrency: config.playbackConcurrency,
         playbackPerHost: config.playbackPerHost,
         expandRemoteM3u: config.expandRemoteM3u,
+        xtreamJsonApi: config.xtreamJsonApi,
         removedFromDocPolicy: config.removedFromDocPolicy
       }
     });

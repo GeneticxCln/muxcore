@@ -5,6 +5,7 @@ import { groupParsedEntries } from '../grouping/channelGrouper.js';
 import { HostLimiter } from './hostLimiter.js';
 import { probeHttpStages } from './httpStages.js';
 import { verifyStage4Playable } from './playbackStage.js';
+import { fetchXtreamLiveEntries, isXtreamApiSourceUrl } from './xtreamApi.js';
 
 function yieldEventLoop() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -23,7 +24,7 @@ function isLikelyIptvPlaylistUrl(urlStr) {
     const u = new URL(urlStr);
     const p = u.pathname.toLowerCase();
     if (p.endsWith('.m3u')) return true;
-    if (p.includes('get.php')) return true;
+    if (p.includes('get.php') || p.includes('player_api.php')) return true;
     // .m3u8 is excluded here because it is commonly an HLS media playlist.
     return (u.searchParams.get('type') || '').toLowerCase().includes('m3u');
   } catch {
@@ -220,6 +221,50 @@ export class SourceScanner {
           if (idx >= httpQueue.length) break;
           httpCursor += 1;
           const item = httpQueue[idx];
+
+          // Opt-in Xtream JSON API ingestion. The API is attempted before the
+          // normal playlist probe; any failure falls back to the M3U path below.
+          if (this.config.xtreamJsonApi && isXtreamApiSourceUrl(item.url)) {
+            const parseLimit = Math.min(getPlaylistCeiling(), adaptiveParseLimit);
+            try {
+              const xtream = await fetchXtreamLiveEntries(
+                item,
+                this.config,
+                this.hostLimiter,
+                this.ssrfOptions,
+                { maxEntries: parseLimit + 1 }
+              );
+              if (xtream.entries.length > 0) {
+                this.liveProgress.httpCompleted += 1;
+                const exceededPerPlaylistCap = xtream.total > parseLimit;
+                await recordObservation({
+                  sourceId: item.id,
+                  stage: 'valid_playlist',
+                  sourceType: 'iptv_playlist',
+                  latencyMs: null,
+                  error: xtream.truncated ? 'Xtream API response truncated at max byte limit' : null,
+                  checkedAt: new Date().toISOString()
+                });
+
+                if (this.config.expandRemoteM3u) {
+                  if (item.depth >= this.config.remoteM3uMaxDepth) {
+                    remoteExpansionComplete = false;
+                  } else {
+                    if (exceededPerPlaylistCap || xtream.truncated) remoteExpansionComplete = false;
+                    pendingPlaylists.push({
+                      item,
+                      entries: xtream.entries.slice(0, parseLimit),
+                      truncated: xtream.truncated,
+                      exceededPerPlaylistCap
+                    });
+                  }
+                }
+                continue;
+              }
+            } catch {
+              // The API is optional; fall through to the normal playlist probe.
+            }
+          }
 
           let probe;
           try {
