@@ -197,7 +197,8 @@ export class AddonRepository {
             deactivated_count = ?,
             links_per_sec = ?,
             el_delay_p99_ms = ?,
-            notes = ?
+            notes = ?,
+            expansion_diagnostics = ?
         WHERE id = ?
       `),
 
@@ -371,6 +372,9 @@ export class AddonRepository {
     const nowIso = options.nowIso || new Date().toISOString();
     const docSnapshotComplete = Boolean(options.docSnapshotComplete);
     const remoteExpansionComplete = options.remoteExpansionComplete ?? true;
+    const expansionDiagnosticsJson = options.expansionDiagnostics
+      ? JSON.stringify(options.expansionDiagnostics)
+      : null;
     const seenLocalSourceIds = new Set(options.seenLocalSourceIds || []);
     const completedRemoteParentMap = options.completedRemoteParentMap || new Map(); // parentId -> Set(childSourceIds)
     const minServeStage = this.config.minServeStage;
@@ -447,6 +451,7 @@ export class AddonRepository {
           options.linksPerSec ?? null,
           options.elDelayP99Ms ?? null,
           note,
+          expansionDiagnosticsJson,
           scanId
         );
         return {
@@ -612,6 +617,7 @@ export class AddonRepository {
         options.linksPerSec ?? null,
         options.elDelayP99Ms ?? null,
         options.notes || null,
+        expansionDiagnosticsJson,
         scanId
       );
 

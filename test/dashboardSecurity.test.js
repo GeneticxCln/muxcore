@@ -108,6 +108,28 @@ describe('Dashboard route-scoped CORS & control endpoint security', () => {
     ]);
     db.prepare(`UPDATE sources SET is_active = 1, stage = 'playable'`).run();
 
+    const diagnostics = {
+      enabled: true,
+      budget: 5000,
+      perPlaylistParseLimit: 104,
+      playlistsDiscovered: 3,
+      uniqueEntriesDiscovered: 1500,
+      entriesSelected: 900,
+      entriesExtracted: 900,
+      notSelected: 600,
+      cappedPlaylists: 2,
+      truncatedPlaylists: 1,
+      depthLimitedPlaylists: 0,
+      budgetExhausted: true,
+      timeLimitReached: false,
+      complete: false
+    };
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO scans (trigger, started_at, finished_at, status, expansion_diagnostics)
+       VALUES (?, ?, ?, 'committed', ?)`
+    ).run('startup', nowIso, nowIso, JSON.stringify(diagnostics));
+
     const statusRes = await fetch(`${baseUrl}/api/status`);
     const data = await statusRes.json();
     assert.deepEqual(data.providerBreakdown, [
@@ -116,9 +138,12 @@ describe('Dashboard route-scoped CORS & control endpoint security', () => {
     ]);
     assert.equal(data.counts.active_channels, 3);
     assert.equal(data.counts.active_sources, 3);
+    assert.deepEqual(JSON.parse(data.recentScans[0].expansion_diagnostics), diagnostics);
 
     const html = await (await fetch(`${baseUrl}/`)).text();
     assert.match(html, /Providers by Active Channels/);
     assert.match(html, /id="providersBody"/);
+    assert.match(html, /Expansion Diagnostics \(Latest Scan\)/);
+    assert.match(html, /id="expansionBody"/);
   });
 });

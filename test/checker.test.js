@@ -508,6 +508,21 @@ describe('4-stage verification engine, MPEG-TS sync & 500-link scanner stress te
       .prepare(`SELECT COUNT(*) AS count FROM sources WHERE origin_type = 'remote_m3u' AND stage = 'playable'`)
       .get().count;
     assert.equal(playable, 6);
+
+    assert.equal(summary.expansionDiagnostics.budget, 6);
+    assert.equal(summary.expansionDiagnostics.playlistsDiscovered, 3);
+    assert.equal(summary.expansionDiagnostics.uniqueEntriesDiscovered, 15);
+    assert.equal(summary.expansionDiagnostics.entriesSelected, 6);
+    assert.equal(summary.expansionDiagnostics.entriesExtracted, 6);
+    assert.equal(summary.expansionDiagnostics.notSelected, 9);
+    assert.equal(summary.expansionDiagnostics.cappedPlaylists, 3);
+    assert.equal(summary.expansionDiagnostics.complete, false);
+
+    const scanRow = db.prepare(`SELECT expansion_diagnostics FROM scans ORDER BY id DESC LIMIT 1`).get();
+    const persisted = JSON.parse(scanRow.expansion_diagnostics);
+    assert.equal(persisted.budget, 6);
+    assert.equal(persisted.uniqueEntriesDiscovered, 15);
+    assert.equal(persisted.entriesExtracted, 6);
     db.close();
   });
 

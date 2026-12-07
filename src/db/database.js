@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS scans (
   el_delay_p99_ms REAL,
   http_concurrency INTEGER,
   playback_concurrency INTEGER,
-  notes TEXT
+  notes TEXT,
+  expansion_diagnostics TEXT
 );
 
 CREATE TABLE IF NOT EXISTS scan_results (
@@ -129,6 +130,12 @@ export function openDatabase(dbPath) {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
+
+  // Additive migration for databases created before expansion diagnostics existed.
+  const scanColumns = db.prepare('PRAGMA table_info(scans)').all();
+  if (!scanColumns.some((column) => column.name === 'expansion_diagnostics')) {
+    db.exec('ALTER TABLE scans ADD COLUMN expansion_diagnostics TEXT');
+  }
 
   return db;
 }

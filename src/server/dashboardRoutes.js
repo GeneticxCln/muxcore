@@ -94,6 +94,22 @@ function renderDashboardHtml(config) {
     </section>
 
     <section class="card">
+      <h2 style="margin:0 0 10px;font-size:1rem;">Expansion Diagnostics (Latest Scan)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Budget</th><th>Unique Entries Seen</th><th>Extracted</th><th>Not Selected</th>
+              <th>Capped Playlists</th><th>Truncated Playlists</th><th>Complete</th>
+            </tr>
+          </thead>
+          <tbody id="expansionBody"></tbody>
+        </table>
+      </div>
+      <div id="expansionSummary" style="margin-top:10px;color:var(--muted);font-size:0.85rem;"></div>
+    </section>
+
+    <section class="card">
       <h2 style="margin:0 0 10px;font-size:1rem;">Providers by Active Channels</h2>
       <div class="table-wrap">
         <table>
@@ -216,6 +232,31 @@ function renderDashboardHtml(config) {
           '<td style="max-width:260px;color:var(--muted);">' + esc(s.notes || '') + '</td>' +
         '</tr>'
       ).join('') || '<tr><td colspan="12" style="color:var(--muted);">No scans yet</td></tr>';
+
+      const latestScan = (data.recentScans || [])[0];
+      let expansion = null;
+      try {
+        expansion = latestScan?.expansion_diagnostics ? JSON.parse(latestScan.expansion_diagnostics) : null;
+      } catch {
+        expansion = null;
+      }
+      document.getElementById('expansionBody').innerHTML = expansion
+        ? '<tr>' + [
+            expansion.budget,
+            expansion.uniqueEntriesDiscovered,
+            expansion.entriesExtracted,
+            expansion.notSelected,
+            expansion.cappedPlaylists,
+            expansion.truncatedPlaylists,
+            expansion.complete == null ? '-' : expansion.complete ? 'yes' : 'no'
+          ].map((value) => '<td>' + esc(value ?? '-') + '</td>').join('') + '</tr>'
+        : '<tr><td colspan="7" style="color:var(--muted);">No expansion diagnostics for the latest scan</td></tr>';
+      document.getElementById('expansionSummary').textContent = expansion
+        ? 'Per-playlist parse limit: ' + (expansion.perPlaylistParseLimit ?? '-') +
+          ' • Playlists discovered: ' + (expansion.playlistsDiscovered ?? '-') +
+          ' • Budget exhausted: ' + (expansion.budgetExhausted ? 'yes' : 'no') +
+          ' • Time limit reached: ' + (expansion.timeLimitReached ? 'yes' : 'no')
+        : '';
 
       document.getElementById('providersBody').innerHTML = (data.providerBreakdown || []).map((p) =>
         '<tr>' +

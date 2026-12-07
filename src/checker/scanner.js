@@ -197,6 +197,33 @@ export class SourceScanner {
       let remoteExpansionComplete = true;
       let totalRemoteChannelsExtracted = 0;
 
+      // Diagnostics for the latest expansion: how many distinct child URLs were
+      // actually seen versus how many the configured budget allowed us to keep.
+      const expansionSeenUrls = new Set();
+      const expansionDiagnostics = {
+        enabled: this.config.expandRemoteM3u,
+        budget: this.config.remoteM3uMaxChannels,
+        perPlaylistParseLimit: adaptiveParseLimit,
+        playlistsDiscovered: 0,
+        uniqueEntriesDiscovered: 0,
+        entriesSelected: 0,
+        entriesExtracted: 0,
+        notSelected: 0,
+        cappedPlaylists: 0,
+        truncatedPlaylists: 0,
+        depthLimitedPlaylists: 0,
+        budgetExhausted: false,
+        timeLimitReached: false,
+        complete: null
+      };
+      const registerExpansionPlaylist = ({ item, entries, seenEntries, truncated, exceededPerPlaylistCap }) => {
+        expansionDiagnostics.playlistsDiscovered += 1;
+        if (truncated) expansionDiagnostics.truncatedPlaylists += 1;
+        if (exceededPerPlaylistCap) expansionDiagnostics.cappedPlaylists += 1;
+        for (const entry of seenEntries || entries) expansionSeenUrls.add(entry.url);
+        pendingPlaylists.push({ item, entries, truncated, exceededPerPlaylistCap });
+      };
+
       const flushObservations = async (force = false) => {
         if (pendingDbBatch.length === 0) return;
         if (!force && pendingDbBatch.length < this.config.dbBatchSize) return;
@@ -249,11 +276,13 @@ export class SourceScanner {
                 if (this.config.expandRemoteM3u) {
                   if (item.depth >= this.config.remoteM3uMaxDepth) {
                     remoteExpansionComplete = false;
+                    expansionDiagnostics.depthLimitedPlaylists += 1;
                   } else {
                     if (exceededPerPlaylistCap || xtream.truncated) remoteExpansionComplete = false;
-                    pendingPlaylists.push({
+                    registerExpansionPlaylist({
                       item,
                       entries: xtream.entries.slice(0, parseLimit),
+                      seenEntries: xtream.entries,
                       truncated: xtream.truncated,
                       exceededPerPlaylistCap
                     });
@@ -298,6 +327,7 @@ export class SourceScanner {
             if (this.config.expandRemoteM3u) {
               if (item.depth >= this.config.remoteM3uMaxDepth) {
                 remoteExpansionComplete = false;
+                expansionDiagnostics.depthLimitedPlaylists += 1;
               } else {
                 // Parse now, but defer extraction so all discovered playlists can share
                 // the global budget fairly. Read one extra entry to distinguish a playlist
@@ -312,11 +342,12 @@ export class SourceScanner {
                 if (probe.truncated || exceededPerPlaylistCap) {
                   remoteExpansionComplete = false;
                 }
-                pendingPlaylists.push({
+                registerExpansionPlaylist({
                   item,
                   entries: exceededPerPlaylistCap
                     ? parsedEntries.slice(0, parseLimit)
                     : parsedEntries,
+                  seenEntries: parsedEntries,
                   truncated: probe.truncated,
                   exceededPerPlaylistCap
                 });
@@ -364,10 +395,12 @@ export class SourceScanner {
         const remainingCap = Math.max(0, this.config.remoteM3uMaxChannels - totalRemoteChannelsExtracted);
         if (remainingCap === 0) {
           remoteExpansionComplete = false;
+          expansionDiagnostics.budgetExhausted = true;
           break;
         }
         if ((Date.now() - expansionStartedMs) >= this.config.remoteM3uMaxTotalMs) {
           remoteExpansionComplete = false;
+          expansionDiagnostics.timeLimitReached = true;
           break;
         }
 
@@ -406,6 +439,8 @@ export class SourceScanner {
           if (!progressed) break;
         }
 
+        expansionDiagnostics.entriesSelected += selected.length;
+
         const groupedChildren = groupParsedEntries(
           selected.map(({ entry }) => entry),
           { groupingMode: this.config.groupingMode, idPrefix: this.config.idPrefix }
@@ -417,6 +452,7 @@ export class SourceScanner {
 
         const savedChildren = await this._upsertInBatches(groupedChildren);
         totalRemoteChannelsExtracted += savedChildren.length;
+        expansionDiagnostics.entriesExtracted = totalRemoteChannelsExtracted;
 
         const selectedIdByUrl = new Map();
         for (let i = 0; i < savedChildren.length; i += 1) {
@@ -462,6 +498,14 @@ export class SourceScanner {
         if (selected.length === 0) break;
         await runHttpPool();
       }
+
+      expansionDiagnostics.uniqueEntriesDiscovered = expansionSeenUrls.size;
+      expansionDiagnostics.entriesExtracted = totalRemoteChannelsExtracted;
+      expansionDiagnostics.notSelected = Math.max(
+        0,
+        expansionDiagnostics.uniqueEntriesDiscovered - totalRemoteChannelsExtracted
+      );
+      expansionDiagnostics.complete = this.config.expandRemoteM3u ? remoteExpansionComplete : null;
 
       // ---- Tier 2: Stage 4 Playback Verification Pool (ffprobe + bounded ffmpeg) ----
       this.liveProgress.phase = 'playback_verify';
@@ -533,6 +577,7 @@ export class SourceScanner {
         remoteExpansionComplete,
         seenLocalSourceIds,
         completedRemoteParentMap,
+        expansionDiagnostics,
         totalUrls: this.liveProgress.totalQueued,
         linksPerSec,
         elDelayP99Ms,
@@ -547,7 +592,8 @@ export class SourceScanner {
         linksPerSec,
         elDelayP99Ms,
         docSnapshotComplete: docResult.snapshotComplete,
-        remoteExpansionComplete
+        remoteExpansionComplete,
+        expansionDiagnostics
       };
 
       this.liveProgress.running = false;

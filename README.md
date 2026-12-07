@@ -22,6 +22,8 @@ npm start
 
 The dashboard shows the verification funnel, recent scans, host telemetry, and a per-provider breakdown. **Providers by Active Channels** lists every stream host with its distinct active channel count and active stream count, plus an Active Providers KPI. Per-host counts can add up to more than the global channel count when a channel has mirrors on several hosts.
 
+**Expansion Diagnostics** summarizes the latest scan's remote-playlist expansion: the configured channel budget, distinct child URLs actually seen, how many were extracted, how many were skipped, capped/truncated playlist counts, and whether expansion completed.
+
 ![Telemetry dashboard showing the Providers by Active Channels table](docs/dashboard.png)
 
 ## How Verification Works

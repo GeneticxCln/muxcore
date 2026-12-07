@@ -474,6 +474,21 @@ async function runAcceptanceAssertions({ addonPort, getHeaderGateStats, getXtrea
       topProvider ? `${topProvider.hostname}: ${topProvider.activeChannels}/${topProvider.activeStreams}` : 'missing'
     );
 
+    const latestScan = status?.recentScans?.[0];
+    let expansion = null;
+    try {
+      expansion = latestScan?.expansion_diagnostics ? JSON.parse(latestScan.expansion_diagnostics) : null;
+    } catch {
+      expansion = null;
+    }
+    check(
+      'scan diagnostics compare unique entries with the expansion budget',
+      expansion?.budget === 8 && expansion.uniqueEntriesDiscovered === 8 && expansion.complete === true,
+      expansion
+        ? `budget=${expansion.budget} seen=${expansion.uniqueEntriesDiscovered} extracted=${expansion.entriesExtracted} complete=${expansion.complete}`
+        : 'missing'
+    );
+
     const dashboard = await fetch(`${base}/`, { signal: AbortSignal.timeout(5000) });
     const stremioManifest = await fetch(`${base}/manifest.json`, {
       headers: { Origin: 'https://stremio.example' },
