@@ -462,6 +462,11 @@ async function runAcceptanceAssertions({ addonPort, getHeaderGateStats, getXtrea
     );
 
     const status = (await fetchJson(`${base}/api/status`)).json;
+    check(
+      'Xtream JSON API is enabled by default',
+      status?.config?.xtreamJsonApi === true,
+      `xtreamJsonApi=${status?.config?.xtreamJsonApi}`
+    );
     const topProvider = status?.providerBreakdown?.[0];
     check(
       'dashboard provider breakdown matches the active catalog',
@@ -558,7 +563,6 @@ async function main() {
     PLAYBACK_CONCURRENCY: '4',
     PLAYBACK_PER_HOST: '4',
     REMOTE_M3U_MAX_CHANNELS: '8',
-    XTREAM_JSON_API: 'true',
     HOST_PROBE_SPACING_MS: '0',
     SCAN_INTERVAL_MINUTES: '0',
     WATCH_DOC_DIR: 'true'

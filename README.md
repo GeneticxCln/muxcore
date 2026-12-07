@@ -16,7 +16,13 @@ npm start
 ```
 
 - **Stremio Manifest URL:** `http://127.0.0.1:7000/manifest.json`
-- **Local Telemetry Dashboard:** `http://127.0.0.1:7000/` (includes an active-provider host breakdown)
+- **Local Telemetry Dashboard:** `http://127.0.0.1:7000/`
+
+## Dashboard
+
+The dashboard shows the verification funnel, recent scans, host telemetry, and a per-provider breakdown. **Providers by Active Channels** lists every stream host with its distinct active channel count and active stream count, plus an Active Providers KPI. Per-host counts can add up to more than the global channel count when a channel has mirrors on several hosts.
+
+![Telemetry dashboard showing the Providers by Active Channels table](docs/dashboard.png)
 
 ## How Verification Works
 
@@ -39,14 +45,14 @@ npm start
 | `HTTP_CONCURRENCY` / `HTTP_PER_HOST` | `10` / `2` | Conservative Stage 1–3 concurrency limits |
 | `PLAYBACK_CONCURRENCY` / `PLAYBACK_PER_HOST` | `3` / `1` | Stage 4 subprocess & single-connection provider caps |
 | `EXPAND_REMOTE_M3U` | `true` | Round-robin expand remote IPTV M3U playlists (capped at `512 KB`, `1000` channels total, depth `3`, `15s`; parsing bounded to ~2× fair share) |
-| `XTREAM_JSON_API` | `false` | Opt in to Xtream `player_api.php` JSON ingestion for credentialed `get.php` / `player_api.php` sources; falls back to the M3U playlist when the API fails |
+| `XTREAM_JSON_API` | `true` | Xtream `player_api.php` JSON ingestion for credentialed `get.php` / `player_api.php` sources (set `false` to disable); falls back to the M3U playlist when the API fails |
 | `REMOTE_M3U_MAX_CHANNELS_PER_PLAYLIST` | `0` | `0` = adaptive round-robin fair share (small playlist sets can use the full budget); positive = hard per-playlist ceiling |
 | `REMOVED_FROM_DOC_POLICY` | `grace` | `grace` (keep active within grace window) or `immediate` |
 | `MAX_CONSECUTIVE_FAILS` / `GRACE_WINDOW_MINUTES` | `2` / `120` | Deactivation grace thresholds |
 
 > Remote playlist parsing is bounded to roughly twice the fair share (estimated from known/likely playlist URLs), so a doc with many large playlists does not retain every entry in memory.
 
-> With `XTREAM_JSON_API=true`, Xtream sources are enumerated via `get_live_streams` and `get_live_categories`; stream URLs use `direct_source` when present or the standard `/live/<user>/<pass>/<id>.<ts|m3u8>` path. The JSON API is attempted first and the existing M3U expansion remains the fallback.
+> Xtream sources are enumerated via `get_live_streams` and `get_live_categories`; stream URLs use `direct_source` when present or the standard `/live/<user>/<pass>/<id>.<ts|m3u8>` path. The JSON API is enabled by default (`XTREAM_JSON_API=false` disables it) and the existing M3U expansion remains the fallback.
 
 ## Tests
 
