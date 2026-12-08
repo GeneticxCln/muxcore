@@ -214,6 +214,35 @@ export interface TelemetryChartsResponse {
   };
 }
 
+export interface UpdaterTick {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseTag: string | null;
+  checking: boolean;
+  updating: boolean;
+  progress: string | null;
+  restartRequired: boolean;
+}
+
+export interface UpdaterStatus extends UpdaterTick {
+  repo: string;
+  releaseName: string | null;
+  releaseNotes: string;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  assets: Array<{ name: string; size: number; downloadUrl: string }>;
+  lastCheckedAt: string | null;
+  appliedVersion: string | null;
+  error: string | null;
+  logs: string[];
+  settings: {
+    autoUpdateEnabled: boolean;
+    autoUpdateInstall: boolean;
+    autoUpdateIntervalHours: number;
+  };
+}
+
 export interface SseTickPayload {
   ts: number;
   progress: ScanProgress;
@@ -234,6 +263,7 @@ export interface SseTickPayload {
     exitCode: number | null;
     tail: string[];
   };
+  updater?: UpdaterTick | null;
   health: HealthReport | null;
 }
 

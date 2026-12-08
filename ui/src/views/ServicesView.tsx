@@ -109,8 +109,8 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
         {(data?.services || []).map((svc) => (
           <div
             key={svc.unit}
-            className={`rounded-xl border p-4 transition ${
-              selectedUnit === svc.unit ? 'border-sky-500/45 bg-[#090a0d]' : 'border-zinc-900 bg-[#090a0d]'
+            className={`oled-card rounded-xl p-4 transition ${
+              selectedUnit === svc.unit ? '!border-sky-500/45' : ''
             }`}
           >
             <div className="flex items-start justify-between gap-2 mb-2">
@@ -164,7 +164,7 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
 
       {/* Health Checks + Public Tunnel */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-7 rounded-xl border border-zinc-900 bg-[#090a0d] p-4 space-y-3">
+        <section className="xl:col-span-7 oled-card rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-emerald-400" />
@@ -199,7 +199,7 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
           </div>
         </section>
 
-        <section className="xl:col-span-5 rounded-xl border border-zinc-900 bg-[#090a0d] p-4 space-y-3">
+        <section className="xl:col-span-5 oled-card rounded-xl p-4 space-y-3">
           <h2 className="text-sm font-semibold text-zinc-100">Public HTTPS Tunnel</h2>
           {data?.tunnel ? (
             <div className="space-y-3">
@@ -247,7 +247,7 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
       </section>
 
       {/* Activity Feed */}
-      <section className="rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+      <section className="oled-card rounded-xl p-4">
         <h2 className="text-sm font-semibold text-zinc-100 mb-3">Persistent Control Center Activity Log</h2>
         <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
           {activity.map((a, i) => (

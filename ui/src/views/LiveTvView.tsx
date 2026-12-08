@@ -45,6 +45,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [includeHidden, setIncludeHidden] = useState(false);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
@@ -166,12 +167,13 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     }
   };
 
+  const visibleItems = favoritesOnly ? items.filter((c) => Boolean(c.is_favorite)) : items;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <div className="space-y-4">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-zinc-900 bg-[#090a0d] p-3">
+      <div className="oled-card flex flex-wrap items-center gap-2.5 rounded-xl p-3">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -197,6 +199,18 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             </option>
           ))}
         </select>
+
+        <button
+          onClick={() => setFavoritesOnly((v) => !v)}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+            favoritesOnly
+              ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+              : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
+          Favorites
+        </button>
 
         <button
           onClick={() => {
@@ -231,20 +245,28 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             <div key={i} className="h-36 rounded-xl border border-zinc-900 bg-[#090a0d] animate-pulse" />
           ))}
         </div>
-      ) : items.length === 0 ? (
-        <div className="rounded-xl border border-zinc-900 bg-[#090a0d] py-16 text-center">
+      ) : visibleItems.length === 0 ? (
+        <div className="oled-card rounded-xl py-16 text-center">
           <Tv className="w-8 h-8 text-zinc-700 mx-auto mb-2" />
-          <div className="text-sm text-zinc-400">No matching Live TV channels</div>
+          <div className="text-sm text-zinc-400">
+            {favoritesOnly ? 'No favorite channels on this page — click ★ on any channel to pin it' : 'No matching Live TV channels'}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
-          {items.map((ch) => {
+          {visibleItems.map((ch) => {
             const displayName = cleanDisplayName(ch.name);
             const showLogo = Boolean(ch.logo && !brokenLogos[ch.id]);
+            const resBadgeClass =
+              ch.best_resolution && /2160|4k|3840/i.test(ch.best_resolution)
+                ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
+                : ch.best_resolution && /1080/i.test(ch.best_resolution)
+                  ? 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                  : 'bg-emerald-500/12 border-emerald-500/25 text-emerald-300';
             return (
               <div
                 key={ch.id}
-                className="flex flex-col justify-between rounded-xl border border-zinc-900 bg-[#090a0d] p-3.5 hover:border-zinc-700 transition min-w-0 overflow-hidden"
+                className="oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-3.5 min-w-0 overflow-hidden"
               >
                 <div className="flex items-start gap-3 min-w-0">
                   {showLogo ? (
@@ -283,7 +305,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                     <div className="text-[11px] text-zinc-500 truncate mt-0.5">{ch.genre || 'General'}</div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-2">
                       {ch.best_resolution && (
-                        <span className="rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-mono text-sky-300">
+                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-mono ${resBadgeClass}`}>
                           {ch.best_resolution}
                         </span>
                       )}

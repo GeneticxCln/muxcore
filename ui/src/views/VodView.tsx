@@ -108,7 +108,7 @@ export function VodView({ onPreview, onToast }: VodViewProps) {
   return (
     <div className="space-y-4">
       {/* Sub-tabs + Search */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-zinc-900 bg-[#090a0d] p-3">
+      <div className="oled-card flex flex-wrap items-center gap-2.5 rounded-xl p-3">
         <div className="flex items-center gap-1 rounded-lg bg-black p-1 border border-zinc-900">
           {tabs.map((t) => (
             <button
@@ -173,7 +173,7 @@ export function VodView({ onPreview, onToast }: VodViewProps) {
           {items.map((item) => (
             <div
               key={item.id}
-              className="group flex flex-col rounded-xl border border-zinc-900 bg-[#090a0d] overflow-hidden hover:border-sky-500/40 transition"
+              className="oled-card oled-card-interactive group flex flex-col rounded-xl overflow-hidden"
             >
               <div className="relative aspect-[2/3] w-full bg-zinc-950 overflow-hidden">
                 {item.poster ? (

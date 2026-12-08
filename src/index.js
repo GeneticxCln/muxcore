@@ -14,6 +14,7 @@ import { createDashboardRouter } from './server/dashboardRoutes.js';
 import { createApp } from './server/index.js';
 import { regenerateDoc } from './docRegenerator.js';
 import { generateWorkingDocsFromDb } from './docCleaner.js';
+import { AutoUpdater } from './updater.js';
 
 export function startAddonServer(env = process.env) {
   const config = loadConfig(env);
@@ -98,7 +99,16 @@ export function startAddonServer(env = process.env) {
   };
 
   const epg = config.enableEpg ? new EpgService(config) : null;
-  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod, epg });
+  const updater = new AutoUpdater({
+    config,
+    logActivity: (msg, level) => {
+      try { repo.appendActivity(msg, level); } catch { /* ignore */ }
+    }
+  });
+  if (config.dbPath !== ':memory:') {
+    updater.startScheduler();
+  }
+  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod, epg, updater });
   const app = createApp({ repo, config, scanner, dashboardRouter, vod, epg });
 
   const server = http.createServer(app);
@@ -226,6 +236,7 @@ export function startAddonServer(env = process.env) {
       console.log(`[shutdown] Received ${signal}, shutting down cleanly...`);
       clearTimeout(watchTimer);
       if (intervalTimer) clearInterval(intervalTimer);
+      updater.stopScheduler();
       if (watcher) watcher.close();
       if (vodWatcher) vodWatcher.close();
       scanner.abort?.();

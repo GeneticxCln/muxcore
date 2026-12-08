@@ -57,6 +57,15 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
       'Filtered / Hidden': '#fb923c'
     };
 
+    const terminalNames = new Set([
+      'Dead / Timeout',
+      'IPTV Playlists',
+      'Non-Media',
+      'Failed Stage 4',
+      'Active Served',
+      'Filtered / Hidden'
+    ]);
+
     return {
       tooltip: { trigger: 'item' as const, triggerOn: 'mousemove' as const },
       series: [
@@ -64,15 +73,19 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
           type: 'sankey' as const,
           emphasis: { focus: 'adjacency' as const },
           nodeAlign: 'justify' as const,
-          left: 14,
-          right: 165,
+          left: 16,
+          right: 24,
           top: 16,
           bottom: 16,
           nodeWidth: 16,
           nodeGap: 14,
           label: { color: '#e4e4e7', fontSize: 11.5 },
-          lineStyle: { color: 'gradient' as const, curveness: 0.45, opacity: 0.45 },
-          data: [...usedNames].map((name) => ({ name, itemStyle: { color: colorMap[name] || '#38bdf8' } })),
+          lineStyle: { color: 'gradient' as const, curveness: 0.45, opacity: 0.48 },
+          data: [...usedNames].map((name) => ({
+            name,
+            itemStyle: { color: colorMap[name] || '#38bdf8' },
+            ...(terminalNames.has(name) ? { label: { position: 'left' as const, color: '#f4f4f5', distance: 8 } } : {})
+          })),
           links
         }
       ]
@@ -327,7 +340,7 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
   return (
     <div className="space-y-5">
       {/* Row 1: Sankey Funnel */}
-      <section className="rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+      <section className="oled-card rounded-xl p-4">
         <div className="flex items-center justify-between mb-2">
           <div>
             <h2 className="text-sm font-semibold text-zinc-100">4-Stage Stream Verification Sankey Flow</h2>
@@ -339,19 +352,19 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
 
       {/* Row 2: Scan History + Quality + Codecs */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-1">Scan History & Throughput</h2>
           <p className="text-xs text-zinc-500 mb-2">Playable channels vs. verification speed (URLs/sec) over recent runs</p>
           <EChart option={scanHistoryOption} height={260} />
         </section>
 
-        <section className="xl:col-span-3 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-3 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-1">Resolution Breakdown</h2>
           <p className="text-xs text-zinc-500 mb-2">Active stream video tiers</p>
           <EChart option={qualityOption} height={260} />
         </section>
 
-        <section className="xl:col-span-3 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-3 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-1">Protocols & Codecs</h2>
           <p className="text-xs text-zinc-500 mb-2">Inner: Protocol · Outer: Codec</p>
           <EChart option={codecOption} height={260} />
@@ -360,13 +373,13 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
 
       {/* Row 3: VOD Portal Speeds + Host Reliability */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-1">VOD Portal Throughput Benchmark</h2>
           <p className="text-xs text-zinc-500 mb-2">Measured download throughput (KB/s) per configured Xtream portal</p>
           <EChart option={portalOption} height={270} />
         </section>
 
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-1">Live TV Host Reliability</h2>
           <p className="text-xs text-zinc-500 mb-2">HTTP probe success rate (%) across active source hosts</p>
           <EChart option={hostOption} height={270} />
@@ -375,12 +388,12 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
 
       {/* Row 4: Top Genres + Error Breakdown */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-2">Top Live TV Categories</h2>
           <EChart option={liveGenresOption} height={260} />
         </section>
 
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-2">Top VOD Movie Genres</h2>
           <EChart option={movieGenresOption} height={260} />
         </section>

@@ -107,7 +107,7 @@ export function PortalsView({ sseTick, onToast, onRefreshGlobal }: PortalsViewPr
   return (
     <div className="space-y-5">
       {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+      <div className="oled-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
         <div>
           <h2 className="text-sm font-semibold text-zinc-100">Xtream VOD Import & Cache Control</h2>
           <p className="text-xs text-zinc-500">
@@ -141,7 +141,7 @@ export function PortalsView({ sseTick, onToast, onRefreshGlobal }: PortalsViewPr
       </div>
 
       {/* Add Portal Form */}
-      <form onSubmit={handleAdd} className="rounded-xl border border-zinc-900 bg-[#090a0d] p-4 space-y-3">
+      <form onSubmit={handleAdd} className="oled-card rounded-xl p-4 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Add Xtream VOD Portal</h3>
           <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer">
@@ -173,7 +173,7 @@ export function PortalsView({ sseTick, onToast, onRefreshGlobal }: PortalsViewPr
       </form>
 
       {/* Portal List */}
-      <div className="rounded-xl border border-zinc-900 bg-[#090a0d] overflow-x-auto">
+      <div className="oled-card rounded-xl overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="border-b border-zinc-900 text-[11px] uppercase tracking-wider text-zinc-500">

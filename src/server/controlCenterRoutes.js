@@ -38,7 +38,10 @@ const EDITABLE_SETTINGS_SCHEMA = {
   scanIntervalMinutes: { type: 'int', min: 0, max: 1440, envKey: 'SCAN_INTERVAL_MINUTES', label: 'Auto Scan Interval (min)' },
   smartStartupScan: { type: 'bool', envKey: 'SMART_STARTUP_SCAN', label: 'Smart Startup Scan Skip' },
   autoRegenerateDoc: { type: 'bool', envKey: 'AUTO_REGENERATE_DOC', label: 'Auto Flatten doc/tv.txt' },
-  autoGenerateWorkingDocs: { type: 'bool', envKey: 'AUTO_GENERATE_WORKING_DOCS', label: 'Auto Generate doc/working/*' }
+  autoGenerateWorkingDocs: { type: 'bool', envKey: 'AUTO_GENERATE_WORKING_DOCS', label: 'Auto Generate doc/working/*' },
+  autoUpdateEnabled: { type: 'bool', envKey: 'AUTO_UPDATE_ENABLED', label: 'Check GitHub Releases Automatically' },
+  autoUpdateInstall: { type: 'bool', envKey: 'AUTO_UPDATE_INSTALL', label: 'Auto-Install New Releases (SHA-256 Verified)' },
+  autoUpdateIntervalHours: { type: 'int', min: 1, max: 168, envKey: 'AUTO_UPDATE_INTERVAL_HOURS', label: 'Update Check Interval (hours)' }
 };
 
 function readSettingsFile(dataDir) {
@@ -131,6 +134,7 @@ export function createControlCenterRouter({
   scanner,
   config,
   vod = null,
+  updater = null,
   apiReadGuard,
   controlGuard,
   logActivity,
@@ -177,6 +181,7 @@ export function createControlCenterRouter({
             exitCode: vodImportJob.exitCode,
             tail: vodImportJob.logs.slice(-12)
           },
+          updater: updater?.getCompactTick?.() || null,
           health: readHealth ? readHealth() : null
         };
         res.write(`event: tick\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -188,7 +193,12 @@ export function createControlCenterRouter({
     sendSnapshot();
     let timer = null;
     const schedule = () => {
-      const busy = Boolean(scanner?.getLiveProgress?.()?.running || vodImportJob.running || getDocCleanJob?.()?.running);
+      const busy = Boolean(
+        scanner?.getLiveProgress?.()?.running ||
+        vodImportJob.running ||
+        getDocCleanJob?.()?.running ||
+        updater?.state?.updating
+      );
       timer = setTimeout(() => {
         sendSnapshot();
         schedule();
@@ -363,6 +373,16 @@ export function createControlCenterRouter({
         vod.includeLanguages = config.vodIncludeLanguages;
         vod.excludeLanguages = config.vodExcludeLanguages;
         vod.reload();
+      }
+      // Reschedule background auto-updater if updater settings changed
+      if (
+        updater &&
+        (updatedKeys.includes('autoUpdateEnabled') ||
+          updatedKeys.includes('autoUpdateInstall') ||
+          updatedKeys.includes('autoUpdateIntervalHours'))
+      ) {
+        if (config.autoUpdateEnabled) updater.startScheduler?.();
+        else updater.stopScheduler?.();
       }
       logActivity(`Updated runtime settings: ${updatedKeys.join(', ')}`, 'ok');
     }
@@ -717,6 +737,42 @@ export function createControlCenterRouter({
     } catch (err) {
       res.status(500).json({ error: `Could not launch ${player}: ${err.message}` });
     }
+  });
+
+  // ---- 8. GITHUB RELEASES AUTO-UPDATER ----
+  router.get('/api/updater/status', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!updater) {
+      res.status(503).json({ error: 'Auto-updater unavailable' });
+      return;
+    }
+    res.json(updater.getStatus());
+  });
+
+  router.post('/api/updater/check', controlGuard, async (req, res) => {
+    if (!updater) {
+      res.status(503).json({ error: 'Auto-updater unavailable' });
+      return;
+    }
+    const allowAutoInstall = req.body?.allowAutoInstall !== false;
+    const status = await updater.checkForUpdates({ allowAutoInstall });
+    res.json(status);
+  });
+
+  router.post('/api/updater/apply', controlGuard, (req, res) => {
+    if (!updater) {
+      res.status(503).json({ error: 'Auto-updater unavailable' });
+      return;
+    }
+    if (updater.state.updating) {
+      res.status(409).json({ error: 'Update already in progress', status: updater.getStatus() });
+      return;
+    }
+    const skipRestart = Boolean(req.body?.skipRestart);
+    updater.applyUpdate({ skipRestart }).catch((err) => {
+      console.error('[updater] Apply update failed:', err.message);
+    });
+    res.status(202).json({ ok: true, status: 'started', updater: updater.getStatus() });
   });
 
   return router;

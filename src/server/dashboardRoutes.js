@@ -14,6 +14,7 @@ import {
 } from '../docCleaner.js';
 import { renderDashboardHtml } from './dashboardHtml.js';
 import { createControlCenterRouter } from './controlCenterRoutes.js';
+import { AutoUpdater } from '../updater.js';
 
 function escapeAttr(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -218,7 +219,7 @@ const VOD_CATALOG_MAP = {
  * Localhost smart command-center dashboard and protected control routes.
  * Intentionally does NOT emit wildcard Access-Control-Allow-Origin headers.
  */
-export function createDashboardRouter({ repo, scanner, config, vod = null, epg = null }) {
+export function createDashboardRouter({ repo, scanner, config, vod = null, epg = null, updater = null }) {
   const router = express.Router();
   const controlGuard = requireControlAuth(config);
   const apiReadGuard = requireDashboardReadAuth(config);
@@ -851,12 +852,15 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     res.status(202).json({ status: 'started', job: { ...docCleanJob } });
   });
 
-  // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload)
+  const activeUpdater = updater || new AutoUpdater({ config, logActivity });
+
+  // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload, Updater)
   router.use(createControlCenterRouter({
     repo,
     scanner,
     config,
     vod,
+    updater: activeUpdater,
     apiReadGuard,
     controlGuard,
     logActivity,

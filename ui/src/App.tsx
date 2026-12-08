@@ -48,6 +48,9 @@ export function App() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [charts, setCharts] = useState<TelemetryChartsResponse | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    () => localStorage.getItem('doc_iptv_sidebar_collapsed') === '1'
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [sourceFilter, setSourceFilter] = useState<{ stage?: string; activeOnly?: boolean; errorFilter?: string } | undefined>();
@@ -239,13 +242,24 @@ export function App() {
     fetchGlobal();
   };
 
+  const toggleSidebarCollapse = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem('doc_iptv_sidebar_collapsed', next ? '1' : '0');
+      return next;
+    });
+  }, []);
+
   return (
     <div className="min-h-screen flex bg-black text-zinc-100 overflow-x-hidden">
       <Sidebar
         activeTab={activeTab}
         onSelect={navigate}
         status={status}
+        updater={tick?.updater || null}
         sseConnected={connected}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={toggleSidebarCollapse}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
         onToast={toast}
@@ -255,6 +269,8 @@ export function App() {
         <Topbar
           activeTab={activeTab}
           progress={tick?.progress || status?.progress || null}
+          updater={tick?.updater || null}
+          onNavigate={navigate}
           onOpenMobile={() => setMobileOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenTokenModal={() => setTokenModalOpen(true)}
@@ -262,7 +278,7 @@ export function App() {
           onAbortScan={abortScan}
         />
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1680px] w-full mx-auto">
+        <main key={activeTab} className="flex-1 p-4 lg:p-6 max-w-[1680px] w-full mx-auto animate-view-enter">
           {activeTab === 'overview' && (
             <OverviewView
               status={status}
@@ -291,7 +307,9 @@ export function App() {
           {activeTab === 'scans' && <ScansView status={status} />}
           {activeTab === 'services' && <ServicesView activity={status?.activity || []} onToast={toast} />}
           {activeTab === 'clients' && <ClientsView status={status} onToast={toast} />}
-          {activeTab === 'settings' && <SettingsView onToast={toast} onRefreshGlobal={fetchGlobal} />}
+          {activeTab === 'settings' && (
+            <SettingsView sseTick={tick} onToast={toast} onRefreshGlobal={fetchGlobal} />
+          )}
         </main>
       </div>
 

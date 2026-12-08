@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/GeneticxCln/stremio-doc-iptv-addon/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node.js-22.5%2B-10b981?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0_Native_Linux-38bdf8?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app)
-[![Tests](https://img.shields.io/badge/Tests-83_Passing-10b981?style=flat-square)](./test)
+[![Tests](https://img.shields.io/badge/Tests-86_Passing-10b981?style=flat-square)](./test)
 [![Packages](https://img.shields.io/badge/Packages-.deb_%7C_.rpm_%7C_.pkg.tar.zst_%7C_.tar.zst-a855f7?style=flat-square)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
 
 **A self-hosted IPTV & VOD media engine with a pure-OLED Web & Tauri 2 Desktop Control Center.**
@@ -20,7 +20,11 @@ Ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` files from `doc/`, veri
 
 ---
 
-## Highlights in v2.0.0
+## Highlights in v2.1.0
+
+- **GitHub Releases Auto-Updater (SHA-256 Verified)** — Polls GitHub Releases automatically on a configurable schedule, supports both public and private repos, verifies `SHA256SUMS.txt`, atomically updates the server + OLED UI + Kodi zip + local Tauri binary without touching `data/` or `doc/`, and restarts `stremio-doc-addon.service` cleanly (1-click or fully automatic).
+- **Refined Pure-OLED Control Center (Web + Tauri 2 Desktop)** — Collapsible desktop sidebar rail, elevated specular `.oled-card` surfaces, Favorites filter pill in Live TV, quick stage pills in Probe Lab, live settings search, and crisp terminal Sankey flow labels.
+- **Automated CI & Release Pipeline** — GitHub Actions CI (`node-and-ui` + `tauri-rust-check`) and tag-triggered release packaging (`.deb`, `.rpm`, Arch `.pkg.tar.zst`, `.tar.zst`, Kodi `.zip`, `SHA256SUMS.txt`).
 
 - **Pure-OLED Control Center (Web + Native Tauri 2 Desktop App)** — Built with React 19, TypeScript, Tailwind CSS v4, Apache ECharts, and `hls.js`. Available both at `http://127.0.0.1:7000/` and as a `5 MB` native Linux desktop app with system tray integration and auto-service startup.
 - **Interactive System Pipeline Topology & Analytics Studio** — Real-time pulsing topology diagram, 4-stage Verification **Sankey Flow**, Scan History & Throughput charts, Resolution & Dual-Ring Protocol/Codec Donuts, VOD Portal Throughput Benchmarks, and Host Reliability telemetry.
@@ -108,14 +112,14 @@ flowchart LR
 
 ### Option 1 — Native Linux Desktop App (GitHub Releases)
 
-Download the package for your distribution from [**Releases (v2.0.0)**](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/latest):
+Download the package for your distribution from [**Releases (latest)**](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/latest):
 
 | Distribution | Package | Install Command |
 | :--- | :--- | :--- |
-| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.0.0_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.0.0_amd64.deb` |
-| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.0.0-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.0.0-1.x86_64.rpm` |
-| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.0.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.0.0-1-x86_64.pkg.tar.zst` |
-| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.0.0-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.0.0-linux-x86_64.tar.zst` |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.1.0_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.1.0_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.1.0-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.1.0-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.1.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.1.0-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.1.0-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.1.0-linux-x86_64.tar.zst` |
 | **Kodi 20 / 21 Add-on** | `plugin.video.doc.iptv.zip` | Kodi → *Add-ons → Install from zip file* |
 
 > [!NOTE]
@@ -252,7 +256,7 @@ All key runtime knobs can be changed live in the **Settings Studio** tab (persis
 npm test
 ```
 
-Runs **17 test suites (83 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, and all Control Center API routes.
+Runs **18 test suites (86 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, SHA-256 verified Auto-Updater, and all Control Center API routes.
 
 ---
 

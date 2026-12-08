@@ -146,13 +146,13 @@ export function OverviewView({
             <button
               key={k.label}
               onClick={() => onNavigate(k.tab)}
-              className="group text-left rounded-xl border border-zinc-900 bg-[#090a0d] p-4 hover:border-zinc-700 transition cursor-pointer"
+              className="oled-card oled-card-interactive group text-left rounded-xl p-4 cursor-pointer"
             >
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-medium text-zinc-400">{k.label}</span>
                 <Icon className="w-4 h-4 text-zinc-600 group-hover:text-sky-400 transition" />
               </div>
-              <div className={`text-2xl font-bold tracking-tight font-mono ${k.accent}`}>{k.value}</div>
+              <div className={`text-2xl font-bold tracking-tight font-mono tabular-nums ${k.accent}`}>{k.value}</div>
               <div className="mt-1 text-[11px] text-zinc-500 truncate">{k.sub}</div>
             </button>
           );
@@ -160,7 +160,7 @@ export function OverviewView({
       </div>
 
       {/* Live Pipeline Topology */}
-      <section className="rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+      <section className="oled-card rounded-xl p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
             <h2 className="text-sm font-semibold text-zinc-100">Live System Pipeline Topology</h2>
@@ -179,7 +179,7 @@ export function OverviewView({
 
       {/* Insights + Verification Funnel */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-7 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-7 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-3">Smart Insights & Recommendations</h2>
           <div className="space-y-2.5">
             {(status?.insights || []).map((ins, i) => (
@@ -209,7 +209,7 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="xl:col-span-5 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-5 oled-card rounded-xl p-4">
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-sm font-semibold text-zinc-100">4-Stage Verification Funnel</h2>
             <span className="text-[11px] font-mono text-zinc-500">
@@ -222,7 +222,7 @@ export function OverviewView({
 
       {/* Top Failure Reasons + Recent Activity */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-zinc-100">Top Failure Reasons</h2>
             <span className="text-[11px] text-zinc-500">Click to inspect in Probe Lab</span>
@@ -247,7 +247,7 @@ export function OverviewView({
           )}
         </section>
 
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-zinc-100">Live Activity Feed</h2>
             <button

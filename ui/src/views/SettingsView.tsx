@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RotateCcw, Save } from 'lucide-react';
-import type { SettingsSchemaField } from '../types';
-import { apiFetch } from '../lib/api';
+import {
+  ArrowUpCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  ShieldCheck,
+  Terminal
+} from 'lucide-react';
+import type { SettingsSchemaField, SseTickPayload, UpdaterStatus } from '../types';
+import { apiFetch, fmtRelativeTime } from '../lib/api';
 
 interface SettingsViewProps {
+  sseTick: SseTickPayload | null;
   onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
   onRefreshGlobal: () => void;
 }
@@ -27,17 +41,31 @@ const GROUPS: Array<{ title: string; subtitle: string; keys: string[] }> = [
   {
     title: 'Scanner & Automation',
     subtitle: 'Concurrency, startup speedups, and automatic doc outputs',
-    keys: ['httpConcurrency', 'playbackConcurrency', 'scanIntervalMinutes', 'smartStartupScan', 'autoRegenerateDoc', 'autoGenerateWorkingDocs']
+    keys: [
+      'httpConcurrency',
+      'playbackConcurrency',
+      'scanIntervalMinutes',
+      'smartStartupScan',
+      'autoRegenerateDoc',
+      'autoGenerateWorkingDocs'
+    ]
   }
 ];
 
-export function SettingsView({ onToast, onRefreshGlobal }: SettingsViewProps) {
+export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsViewProps) {
   const [schema, setSchema] = useState<Record<string, SettingsSchemaField>>({});
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
+  const [filterText, setFilterText] = useState('');
 
-  const load = useCallback(async () => {
+  // Auto-Updater state
+  const [updater, setUpdater] = useState<UpdaterStatus | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+
+  const loadSettings = useCallback(async () => {
     try {
       const res = await apiFetch<{
         values: Record<string, unknown>;
@@ -51,26 +79,51 @@ export function SettingsView({ onToast, onRefreshGlobal }: SettingsViewProps) {
     }
   }, [onToast]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  const loadUpdater = useCallback(async () => {
+    try {
+      const res = await apiFetch<UpdaterStatus>('/api/updater/status');
+      setUpdater(res);
+    } catch {
+      // ignore if updater endpoint not reachable yet
+    }
+  }, []);
 
-  const handleSave = async () => {
+  useEffect(() => {
+    loadSettings();
+    loadUpdater();
+  }, [loadSettings, loadUpdater]);
+
+  // Refresh full updater status/logs when SSE ticks show progress or status change
+  useEffect(() => {
+    if (sseTick?.updater) {
+      loadUpdater();
+    }
+  }, [
+    sseTick?.updater?.updating,
+    sseTick?.updater?.checking,
+    sseTick?.updater?.progress,
+    sseTick?.updater?.latestVersion,
+    loadUpdater
+  ]);
+
+  const saveKeys = async (payload: Record<string, unknown>, customMsg?: string) => {
     setSaving(true);
     try {
       const res = await apiFetch<{ updatedKeys: string[]; values: Record<string, unknown> }>('/api/settings', {
         method: 'PUT',
-        json: draft
+        json: payload
       });
       setValues(res.values);
       setDraft(res.values);
       onToast(
-        res.updatedKeys.length
-          ? `Saved ${res.updatedKeys.length} setting(s) to data/settings.json & applied live`
-          : 'No changes to save',
+        customMsg ||
+          (res.updatedKeys.length
+            ? `Saved ${res.updatedKeys.length} setting(s) to data/settings.json & applied live`
+            : 'No changes to save'),
         'ok'
       );
       onRefreshGlobal();
+      loadUpdater();
     } catch (err) {
       onToast((err as Error).message, 'bad');
     } finally {
@@ -78,29 +131,276 @@ export function SettingsView({ onToast, onRefreshGlobal }: SettingsViewProps) {
     }
   };
 
+  const checkForUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await apiFetch<UpdaterStatus>('/api/updater/check', {
+        method: 'POST',
+        json: { allowAutoInstall: true }
+      });
+      setUpdater(res);
+      if (res.error) {
+        onToast(`Update check error: ${res.error}`, 'warn');
+      } else if (res.updateAvailable) {
+        onToast(`New release v${res.latestVersion} available!`, 'ok');
+      } else {
+        onToast(`You're on the latest version (v${res.currentVersion})`, 'ok');
+      }
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const applyUpdateNow = async () => {
+    setApplyingUpdate(true);
+    try {
+      await apiFetch('/api/updater/apply', { method: 'POST', json: {} });
+      onToast('Started SHA-256 verified update — service will restart automatically when complete', 'ok');
+      loadUpdater();
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
   const dirty = JSON.stringify(values) !== JSON.stringify(draft);
+  const q = filterText.trim().toLowerCase();
+  const isUpdating = Boolean(updater?.updating || sseTick?.updater?.updating || applyingUpdate);
+  const isChecking = Boolean(updater?.checking || checkingUpdate);
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-100">Runtime Settings Studio</h2>
-          <p className="text-xs text-zinc-500">
-            Changes apply immediately in-memory and persist to <code className="text-zinc-300">data/settings.json</code> across restarts
-          </p>
+      {/* Software Updates & Auto-Updater Hero Panel */}
+      <section className="oled-card rounded-xl p-5 space-y-4 border-sky-500/20">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
+                updater?.updateAvailable
+                  ? 'border-sky-400/40 bg-sky-500/15 text-sky-300'
+                  : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+              }`}
+            >
+              {updater?.updateAvailable ? (
+                <ArrowUpCircle className="w-6 h-6 animate-pulse" />
+              ) : (
+                <ShieldCheck className="w-6 h-6" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
+                <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
+                  Current: v{updater?.currentVersion || '2.1.0'}
+                </span>
+                {updater?.updateAvailable ? (
+                  <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
+                    New Release: v{updater.latestVersion}
+                  </span>
+                ) : updater?.lastCheckedAt ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-mono text-emerald-300">
+                    <CheckCircle2 className="w-3 h-3" /> Up to Date
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-xs text-zinc-400 mt-1">
+                Watches GitHub Releases (<code className="text-zinc-300">{updater?.repo || 'GeneticxCln/stremio-doc-iptv-addon'}</code>), verifies{' '}
+                <code className="text-zinc-300">SHA256SUMS.txt</code>, updates server + OLED UI + desktop binary, and restarts cleanly.
+              </p>
+              <div className="text-[11px] font-mono text-zinc-500 mt-1">
+                Last checked: {updater?.lastCheckedAt ? fmtRelativeTime(updater.lastCheckedAt) : 'Not checked yet'}
+                {updater?.publishedAt ? ` · Latest published ${fmtRelativeTime(updater.publishedAt)}` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              onClick={checkForUpdates}
+              disabled={isChecking || isUpdating}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50 transition cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
+              {isChecking ? 'Checking…' : 'Check for Updates'}
+            </button>
+
+            {updater?.updateAvailable && (
+              <button
+                onClick={applyUpdateNow}
+                disabled={isUpdating}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-emerald-500 px-4 py-2 text-xs font-bold text-black hover:opacity-95 disabled:opacity-50 transition cursor-pointer shadow-lg shadow-sky-500/20"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {isUpdating ? 'Installing…' : `Install v${updater.latestVersion} Now`}
+              </button>
+            )}
+
+            {updater?.releaseUrl && (
+              <a
+                href={updater.releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-black px-3 py-2 text-xs text-zinc-400 hover:text-sky-300 transition"
+              >
+                Release
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+        </div>
+
+        {/* Auto-Updater Policy Controls (instant-save toggles) */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-white/[0.06]">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-black/50 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-200">Check Automatically</div>
+              <div className="text-[10px] text-zinc-500">Poll GitHub Releases in background</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !draft.autoUpdateEnabled;
+                setDraft((p) => ({ ...p, autoUpdateEnabled: next }));
+                saveKeys({ autoUpdateEnabled: next }, `Automatic update checks ${next ? 'enabled' : 'disabled'}`);
+              }}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition cursor-pointer ${
+                draft.autoUpdateEnabled ? 'bg-emerald-500' : 'bg-zinc-800'
+              }`}
+            >
+              <span
+                className={`block h-4 w-4 rounded-full bg-black transition-transform ${
+                  draft.autoUpdateEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-black/50 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-200">Auto-Install Releases</div>
+              <div className="text-[10px] text-zinc-500">Download, SHA-256 verify &amp; restart</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !draft.autoUpdateInstall;
+                setDraft((p) => ({ ...p, autoUpdateInstall: next }));
+                saveKeys(
+                  { autoUpdateInstall: next },
+                  `Unattended auto-install ${next ? 'enabled' : 'disabled'}`
+                );
+              }}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition cursor-pointer ${
+                draft.autoUpdateInstall ? 'bg-sky-500' : 'bg-zinc-800'
+              }`}
+            >
+              <span
+                className={`block h-4 w-4 rounded-full bg-black transition-transform ${
+                  draft.autoUpdateInstall ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-black/50 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-200">Check Interval</div>
+              <div className="text-[10px] text-zinc-500">Hours between release checks</div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={168}
+                value={Number(draft.autoUpdateIntervalHours ?? 6)}
+                onChange={(e) => setDraft((p) => ({ ...p, autoUpdateIntervalHours: Number(e.target.value) }))}
+                onBlur={() => {
+                  const val = Number(draft.autoUpdateIntervalHours ?? 6);
+                  if (val !== values.autoUpdateIntervalHours) {
+                    saveKeys({ autoUpdateIntervalHours: val }, `Update check interval set to every ${val}h`);
+                  }
+                }}
+                className="w-16 rounded-md border border-white/[0.1] bg-black px-2 py-1 text-right font-mono text-xs text-zinc-100 outline-none focus:border-sky-500/60"
+              />
+              <span className="text-[11px] font-mono text-zinc-500">hrs</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Progress Banner */}
+        {(isUpdating || updater?.progress) && (
+          <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs font-mono text-sky-200 flex items-center gap-2">
+            {isUpdating && <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />}
+            <span>{sseTick?.updater?.progress || updater?.progress}</span>
+          </div>
+        )}
+
+        {updater?.error && (
+          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs font-mono text-rose-300">
+            {updater.error}
+          </div>
+        )}
+
+        {/* Release Notes Toggle + Live Updater Console */}
+        {updater?.releaseNotes && (
+          <div className="pt-1">
+            <button
+              onClick={() => setNotesOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            >
+              {notesOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              {updater.releaseName || `Release v${updater.latestVersion}`} Notes
+            </button>
+            {notesOpen && (
+              <pre className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-white/[0.06] bg-black/80 p-3 font-mono text-[11px] text-zinc-300 whitespace-pre-wrap">
+                {updater.releaseNotes}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {(updater?.logs || []).length > 0 && (
+          <div className="rounded-lg border border-white/[0.06] bg-black/80 p-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400 mb-1.5">
+              <Terminal className="w-3.5 h-3.5 text-sky-400" />
+              Updater Log
+            </div>
+            <pre className="max-h-36 overflow-y-auto font-mono text-[11px] leading-relaxed text-zinc-400 whitespace-pre-wrap">
+              {updater!.logs.slice(-15).join('\n')}
+            </pre>
+          </div>
+        )}
+      </section>
+
+      {/* Runtime Settings Filter & Save Bar */}
+      <div className="oled-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-3.5">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder="Filter runtime settings or ENV keys…"
+            className="w-full rounded-lg border border-white/[0.08] bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-sky-500/60"
+          />
         </div>
         <div className="flex items-center gap-2">
+          {dirty && (
+            <span className="text-xs font-medium text-amber-300 mr-1">Unsaved changes</span>
+          )}
           <button
             onClick={() => setDraft(values)}
             disabled={!dirty}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-black px-3 py-2 text-xs text-zinc-300 disabled:opacity-40 hover:bg-zinc-900 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-40 hover:bg-white/[0.05] cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" /> Reset
           </button>
           <button
-            onClick={handleSave}
+            onClick={() => saveKeys(draft)}
             disabled={saving || !dirty}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-black hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             {saving ? 'Saving…' : 'Save & Apply'}
@@ -108,84 +408,98 @@ export function SettingsView({ onToast, onRefreshGlobal }: SettingsViewProps) {
         </div>
       </div>
 
+      {/* Settings Groups */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-        {GROUPS.map((g) => (
-          <section key={g.title} className="rounded-xl border border-zinc-900 bg-[#090a0d] p-4 space-y-3">
-            <div className="border-b border-zinc-900 pb-2.5">
-              <h3 className="text-sm font-semibold text-zinc-100">{g.title}</h3>
-              <p className="text-xs text-zinc-500">{g.subtitle}</p>
-            </div>
-            <div className="space-y-3">
-              {g.keys.map((key) => {
-                const spec = schema[key];
-                if (!spec) return null;
-                const val = draft[key];
+        {GROUPS.map((g) => {
+          const matchingKeys = g.keys.filter((k) => {
+            const spec = schema[k];
+            if (!spec) return false;
+            if (!q) return true;
+            return (
+              spec.label.toLowerCase().includes(q) ||
+              spec.envKey.toLowerCase().includes(q) ||
+              g.title.toLowerCase().includes(q)
+            );
+          });
+          if (matchingKeys.length === 0) return null;
 
-                return (
-                  <div key={key} className="flex items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-zinc-200">{spec.label}</div>
-                      <div className="text-[10px] font-mono text-zinc-500">{spec.envKey}</div>
-                    </div>
+          return (
+            <section key={g.title} className="oled-card rounded-xl p-4 space-y-3">
+              <div className="border-b border-white/[0.06] pb-2.5">
+                <h3 className="text-sm font-semibold text-zinc-100">{g.title}</h3>
+                <p className="text-xs text-zinc-500">{g.subtitle}</p>
+              </div>
+              <div className="space-y-3">
+                {matchingKeys.map((key) => {
+                  const spec = schema[key];
+                  const val = draft[key];
 
-                    {spec.type === 'bool' ? (
-                      <button
-                        type="button"
-                        onClick={() => setDraft((prev) => ({ ...prev, [key]: !prev[key] }))}
-                        className={`relative h-6 w-11 shrink-0 rounded-full transition cursor-pointer ${
-                          val ? 'bg-emerald-500' : 'bg-zinc-800'
-                        }`}
-                      >
-                        <span
-                          className={`block h-4 w-4 rounded-full bg-black transition-transform ${
-                            val ? 'translate-x-6' : 'translate-x-1'
+                  return (
+                    <div key={key} className="flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-zinc-200">{spec.label}</div>
+                        <div className="text-[10px] font-mono text-zinc-500">{spec.envKey}</div>
+                      </div>
+
+                      {spec.type === 'bool' ? (
+                        <button
+                          type="button"
+                          onClick={() => setDraft((prev) => ({ ...prev, [key]: !prev[key] }))}
+                          className={`relative h-6 w-11 shrink-0 rounded-full transition cursor-pointer ${
+                            val ? 'bg-emerald-500' : 'bg-zinc-800'
                           }`}
+                        >
+                          <span
+                            className={`block h-4 w-4 rounded-full bg-black transition-transform ${
+                              val ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      ) : spec.type === 'int' ? (
+                        <input
+                          type="number"
+                          min={spec.min}
+                          max={spec.max}
+                          value={Number(val ?? 0)}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
+                          className="w-28 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-right font-mono tabular-nums text-xs text-zinc-100 outline-none focus:border-sky-500/60"
                         />
-                      </button>
-                    ) : spec.type === 'int' ? (
-                      <input
-                        type="number"
-                        min={spec.min}
-                        max={spec.max}
-                        value={Number(val ?? 0)}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
-                        className="w-28 rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 text-right font-mono text-xs text-zinc-100 outline-none focus:border-sky-500/60"
-                      />
-                    ) : spec.type === 'enum' ? (
-                      <select
-                        value={String(val ?? '')}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
-                        className="w-36 rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 font-mono text-xs text-zinc-100 outline-none"
-                      >
-                        {(spec.values || []).map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type="text"
-                        value={Array.isArray(val) ? val.join(', ') : String(val ?? '')}
-                        onChange={(e) =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            [key]: e.target.value
-                              .split(',')
-                              .map((s) => s.trim())
-                              .filter(Boolean)
-                          }))
-                        }
-                        placeholder="e.g. en, us, uk"
-                        className="w-44 rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ))}
+                      ) : spec.type === 'enum' ? (
+                        <select
+                          value={String(val ?? '')}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
+                          className="w-36 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 font-mono text-xs text-zinc-100 outline-none"
+                        >
+                          {(spec.values || []).map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={Array.isArray(val) ? val.join(', ') : String(val ?? '')}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              [key]: e.target.value
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                            }))
+                          }
+                          placeholder="e.g. en, us, uk"
+                          className="w-44 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
       </div>
     </div>
   );

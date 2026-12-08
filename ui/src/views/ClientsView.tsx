@@ -23,7 +23,7 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
     <div className="space-y-5">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Stremio */}
-        <section className="flex flex-col justify-between rounded-xl border border-zinc-900 bg-[#090a0d] p-5 space-y-4">
+        <section className="oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-5 space-y-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sky-400">
               <Zap className="w-5 h-5" />
@@ -64,7 +64,7 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
         </section>
 
         {/* Kodi 20/21 Native OLED Add-on */}
-        <section className="flex flex-col justify-between rounded-xl border border-zinc-900 bg-[#090a0d] p-5 space-y-4">
+        <section className="oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-5 space-y-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-emerald-400">
               <MonitorPlay className="w-5 h-5" />
@@ -98,7 +98,7 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
         </section>
 
         {/* IPTVnator / TiviMate / Xtream Codes */}
-        <section className="flex flex-col justify-between rounded-xl border border-zinc-900 bg-[#090a0d] p-5 space-y-4">
+        <section className="oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-5 space-y-4">
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-indigo-400">
               <Tv className="w-5 h-5" />

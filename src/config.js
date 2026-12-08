@@ -76,7 +76,7 @@ export function loadConfig(env = process.env) {
     // Grouping & Stremio
     addonId: env.ADDON_ID || 'local.doc.iptv.addon',
     addonName: env.ADDON_NAME || 'Doc M3U IPTV',
-    addonVersion: '2.0.0',
+    addonVersion: '2.1.0',
     idPrefix: env.ID_PREFIX || 'docsrc_',
     groupingMode,
     catalogPageSize: parseIntClamped(env.CATALOG_PAGE_SIZE, 100, 10, 200),
@@ -149,7 +149,13 @@ export function loadConfig(env = process.env) {
     autoRegenerateDoc: parseBool(env.AUTO_REGENERATE_DOC, true),
     autoGenerateWorkingDocs: parseBool(env.AUTO_GENERATE_WORKING_DOCS, true),
     smartStartupScan: parseBool(env.SMART_STARTUP_SCAN, true),
-    skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false)
+    skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false),
+
+    // Auto-Updater (GitHub Releases)
+    updateRepo: (env.UPDATE_REPO || 'GeneticxCln/stremio-doc-iptv-addon').trim(),
+    autoUpdateEnabled: parseBool(env.AUTO_UPDATE_ENABLED, true),
+    autoUpdateInstall: parseBool(env.AUTO_UPDATE_INSTALL, false),
+    autoUpdateIntervalHours: parseIntClamped(env.AUTO_UPDATE_INTERVAL_HOURS, 6, 1, 168)
   };
 
   // Merge user-saved Control Center overrides from data/settings.json (when not running in-memory tests)
@@ -164,7 +170,8 @@ export function loadConfig(env = process.env) {
             'xtreamPreferHls', 'enableEpg', 'enableStreamRelay', 'relayMaxConcurrent',
             'relayProxyHlsSegments', 'vodMinSpeedKbps', 'vodIncludeLanguages', 'vodExcludeLanguages',
             'groupingMode', 'httpConcurrency', 'playbackConcurrency', 'scanIntervalMinutes',
-            'smartStartupScan', 'autoRegenerateDoc', 'autoGenerateWorkingDocs'
+            'smartStartupScan', 'autoRegenerateDoc', 'autoGenerateWorkingDocs',
+            'autoUpdateEnabled', 'autoUpdateInstall', 'autoUpdateIntervalHours'
           ];
           for (const k of overrideKeys) {
             if (saved[k] !== undefined) cfg[k] = saved[k];

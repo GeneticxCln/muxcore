@@ -118,32 +118,39 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onToast }: So
   return (
     <div className="space-y-4">
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-zinc-900 bg-[#090a0d] p-3">
+      <div className="oled-card flex flex-wrap items-center gap-2.5 rounded-xl p-3">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter by channel name, host, or URL…"
-            className="w-full rounded-lg border border-zinc-800 bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-sky-500/60"
+            className="w-full rounded-lg border border-white/[0.08] bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-sky-500/60"
           />
         </div>
 
-        <select
-          value={stage}
-          onChange={(e) => {
-            setStage(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs text-zinc-200 outline-none"
-        >
-          <option value="">All Stages</option>
-          <option value="playable">playable</option>
-          <option value="valid_media">valid_media</option>
-          <option value="iptv_playlist">iptv_playlist</option>
-          <option value="dead">dead</option>
-          <option value="pending">pending</option>
-        </select>
+        <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-black p-0.5">
+          {[
+            { id: '', label: 'All' },
+            { id: 'playable', label: 'Playable' },
+            { id: 'valid_media', label: 'Valid Media' },
+            { id: 'iptv_playlist', label: 'Playlists' },
+            { id: 'dead', label: 'Dead' }
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              onClick={() => {
+                setStage(opt.id);
+                setPage(1);
+              }}
+              className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                stage === opt.id ? 'bg-sky-500 text-black' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
         <button
           onClick={() => {
@@ -178,7 +185,7 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onToast }: So
       </div>
 
       {/* Table */}
-      <div className="rounded-xl border border-zinc-900 bg-[#090a0d] overflow-x-auto">
+      <div className="oled-card rounded-xl overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="border-b border-zinc-900 text-[11px] uppercase tracking-wider text-zinc-500">
