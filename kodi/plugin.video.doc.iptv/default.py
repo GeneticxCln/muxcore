@@ -10,10 +10,15 @@ import xbmcgui
 import xbmcplugin
 
 ADDON = xbmcaddon.Addon()
-HANDLE = int(sys.argv[1])
+IS_PLUGIN = len(sys.argv) > 1 and sys.argv[1].lstrip('-').isdigit()
+HANDLE = int(sys.argv[1]) if IS_PLUGIN else -1
 BASE_PLUGIN_URL = sys.argv[0]
 ADDON_ICON = ADDON.getAddonInfo('icon')
 ADDON_FANART = ADDON.getAddonInfo('fanart')
+
+
+def use_oled_ui():
+    return (ADDON.getSetting('use_oled_ui') or 'true').lower() == 'true'
 
 
 def get_server_url():
@@ -168,6 +173,7 @@ def list_home():
         if nsfw_s > 0:
             add_dir(f'NSFW TV Shows ({nsfw_s:,})', build_plugin_url(action='vod_list', catalog='nsfw_series', page=1))
 
+    add_dir('Open Full-Screen OLED Interface', build_plugin_url(action='oled_ui'), plot='Launch the custom OLED sidebar app interface')
     add_dir('Add-on Settings', build_plugin_url(action='settings'), plot='Configure Server URL, ADMIN_TOKEN, and page size')
     xbmcplugin.endOfDirectory(HANDLE)
 
@@ -459,9 +465,20 @@ def prompt_search(heading):
 
 
 def router():
+    if not IS_PLUGIN:
+        from oled_ui import launch_oled_ui
+        launch_oled_ui()
+        return
+
     raw_qs = sys.argv[2][1:] if len(sys.argv) > 2 and sys.argv[2].startswith('?') else ''
     params = dict(urllib.parse.parse_qsl(raw_qs))
     action = params.get('action', '')
+
+    if action == 'oled_ui' or (not action and use_oled_ui()):
+        from oled_ui import launch_oled_ui
+        launch_oled_ui()
+        xbmcplugin.endOfDirectory(HANDLE, succeeded=False, cacheToDisc=False)
+        return
 
     if not action:
         list_home()

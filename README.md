@@ -177,12 +177,13 @@ This addon includes a **built-in loopback-guarded Xtream Codes API v2 server** s
 
 ### Native Kodi 20 / 21 Video Add-on (`plugin.video.doc.iptv.zip`)
 
-For **Kodi 20 (Nexus)** and **Kodi 21 (Omega)**, a lightweight zero-dependency native Kodi add-on is included right in `kodi/plugin.video.doc.iptv.zip` (and downloadable from the dashboard's **Tools & Export** tab at `http://127.0.0.1:7000/api/kodi-addon.zip`). Because it queries the server's paginated SQLite FTS5 API directly, browsing and searching 80k+ movies and 13k+ TV shows is instant with zero RAM lag:
+For **Kodi 20 (Nexus)** and **Kodi 21 (Omega)**, a custom **full-screen OLED Sidebar App UI** + classic directory add-on is included right in `kodi/plugin.video.doc.iptv.zip` (and downloadable from the dashboard's **Tools & Export** tab at `http://127.0.0.1:7000/api/kodi-addon.zip`). Because it queries the server's paginated SQLite FTS5 API directly, browsing and searching 80k+ movies and 13k+ TV shows is instant with zero RAM lag:
 
 1. In Kodi → **Settings** → **System** → **Add-ons** → enable **Unknown sources**.
 2. Go to **Add-ons** → **Install from zip file** → select `kodi/plugin.video.doc.iptv.zip`.
-3. Open **Video Add-ons → Doc M3U IPTV** — works out of the box on `http://127.0.0.1:7000` (or open **Add-on Settings** to point at your LAN PC IP + `ADMIN_TOKEN`, or toggle **Show NSFW Catalogs**).
-4. Rebuild the zip anytime after editing `kodi/plugin.video.doc.iptv/` with `npm run build:kodi`.
+3. Open **Video Add-ons → Doc M3U IPTV** — launches directly into the pure `#000000` OLED interface with left sidebar navigation (**Live TV**, **Movies**, **TV Shows**, **Search**, **Genres**, **NSFW**), a 4×3 poster grid, and a live right-hand Inspector pane with **Play**, **Live EPG / Mirror Picker**, and **★ Pin Favorite** controls.
+4. All `plugin://plugin.video.doc.iptv/?action=...` paths also work as native Kodi Home Screen widgets (Arctic Fuse 2, Nimbus, etc.), or toggle **Launch Custom Full-Screen OLED Interface** in Add-on Settings to use classic Kodi lists.
+5. Rebuild the zip anytime after editing `kodi/plugin.video.doc.iptv/` with `npm run build:kodi`.
 
 ---
 

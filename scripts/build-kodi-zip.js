@@ -21,8 +21,26 @@ if (!fs.existsSync(path.join(ADDON_DIR, 'addon.xml'))) {
   process.exit(1);
 }
 
-// Validate Python syntax before packaging
-execFileSync('python3', ['-m', 'py_compile', path.join(ADDON_DIR, 'default.py')], { stdio: 'inherit' });
+// Validate Python syntax and XML structure before packaging
+execFileSync(
+  'python3',
+  [
+    '-c',
+    `import os, py_compile, sys, xml.etree.ElementTree as ET
+addon_dir = sys.argv[1]
+for cur, dirs, files in os.walk(addon_dir):
+    dirs[:] = [d for d in dirs if d != '__pycache__']
+    for f in files:
+        p = os.path.join(cur, f)
+        if f.endswith('.py'):
+            py_compile.compile(p, doraise=True)
+        elif f.endswith('.xml'):
+            ET.parse(p)
+print('[build:kodi] Validated all .py and .xml files cleanly')`,
+    ADDON_DIR
+  ],
+  { stdio: 'inherit' }
+);
 
 // Remove __pycache__ before zipping
 const pycache = path.join(ADDON_DIR, '__pycache__');

@@ -1,0 +1,574 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<window>
+  <defaultcontrol always="true">201</defaultcontrol>
+  <backgroundcolor>FF000000</backgroundcolor>
+  <controls>
+    <!-- PURE OLED PITCH-BLACK CANVAS -->
+    <control type="image">
+      <left>0</left>
+      <top>0</top>
+      <width>1920</width>
+      <height>1080</height>
+      <texture>oled_black.png</texture>
+    </control>
+
+    <!-- LEFT SIDEBAR BACKGROUND & HAIRLINE BORDER -->
+    <control type="image">
+      <left>0</left>
+      <top>0</top>
+      <width>310</width>
+      <height>1080</height>
+      <texture>oled_sidebar.png</texture>
+    </control>
+    <control type="image">
+      <left>310</left>
+      <top>0</top>
+      <width>2</width>
+      <height>1080</height>
+      <texture>oled_border.png</texture>
+    </control>
+
+    <!-- BRAND HEADER -->
+    <control type="image">
+      <left>24</left>
+      <top>26</top>
+      <width>54</width>
+      <height>54</height>
+      <aspectratio>keep</aspectratio>
+      <texture>special://home/addons/plugin.video.doc.iptv/resources/icon.png</texture>
+    </control>
+    <control type="label">
+      <left>90</left>
+      <top>26</top>
+      <width>205</width>
+      <height>30</height>
+      <font>font14</font>
+      <textcolor>FFF3F5F9</textcolor>
+      <label>DOC M3U IPTV</label>
+    </control>
+    <control type="label" id="101">
+      <left>90</left>
+      <top>55</top>
+      <width>205</width>
+      <height>24</height>
+      <font>font10</font>
+      <textcolor>FF34D399</textcolor>
+      <label>Connecting...</label>
+    </control>
+    <control type="image">
+      <left>20</left>
+      <top>100</top>
+      <width>270</width>
+      <height>2</height>
+      <texture>oled_border.png</texture>
+    </control>
+
+    <!-- SIDEBAR SECTION LABEL: CATALOGS -->
+    <control type="label">
+      <left>28</left>
+      <top>120</top>
+      <width>254</width>
+      <height>24</height>
+      <font>font10</font>
+      <textcolor>FF64748B</textcolor>
+      <label>CATALOGS</label>
+    </control>
+
+    <!-- SIDEBAR BUTTONS -->
+    <control type="button" id="201">
+      <left>18</left>
+      <top>152</top>
+      <width>274</width>
+      <height>56</height>
+      <font>font13</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FFC4CBD9</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>Live TV</label>
+      <onup>208</onup>
+      <ondown>202</ondown>
+      <onright>500</onright>
+    </control>
+
+    <control type="button" id="202">
+      <left>18</left>
+      <top>216</top>
+      <width>274</width>
+      <height>56</height>
+      <font>font13</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FFC4CBD9</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>Movies</label>
+      <onup>201</onup>
+      <ondown>203</ondown>
+      <onright>500</onright>
+    </control>
+
+    <control type="button" id="203">
+      <left>18</left>
+      <top>280</top>
+      <width>274</width>
+      <height>56</height>
+      <font>font13</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FFC4CBD9</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>TV Shows</label>
+      <onup>202</onup>
+      <ondown>204</ondown>
+      <onright>500</onright>
+    </control>
+
+    <!-- SIDEBAR SECTION LABEL: DISCOVER -->
+    <control type="label">
+      <left>28</left>
+      <top>362</top>
+      <width>254</width>
+      <height>24</height>
+      <font>font10</font>
+      <textcolor>FF64748B</textcolor>
+      <label>DISCOVER &amp; FILTER</label>
+    </control>
+
+    <control type="button" id="204">
+      <left>18</left>
+      <top>394</top>
+      <width>274</width>
+      <height>56</height>
+      <font>font13</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FF38BDF8</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>Search Catalog...</label>
+      <onup>203</onup>
+      <ondown>205</ondown>
+      <onright>500</onright>
+    </control>
+
+    <control type="button" id="205">
+      <left>18</left>
+      <top>458</top>
+      <width>274</width>
+      <height>56</height>
+      <font>font13</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FFC4CBD9</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>Filter by Genre...</label>
+      <onup>204</onup>
+      <ondown>206</ondown>
+      <onright>500</onright>
+    </control>
+
+    <control type="button" id="206">
+      <left>18</left>
+      <top>522</top>
+      <width>274</width>
+      <height>56</height>
+      <font>font13</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FFA78BFA</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>NSFW Catalogs</label>
+      <onup>205</onup>
+      <ondown>207</ondown>
+      <onright>500</onright>
+    </control>
+
+    <!-- SIDEBAR BOTTOM: SYSTEM -->
+    <control type="image">
+      <left>20</left>
+      <top>916</top>
+      <width>270</width>
+      <height>2</height>
+      <texture>oled_border.png</texture>
+    </control>
+
+    <control type="button" id="207">
+      <left>18</left>
+      <top>934</top>
+      <width>274</width>
+      <height>54</height>
+      <font>font12</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FF94A3B8</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>Add-on Settings</label>
+      <onup>206</onup>
+      <ondown>208</ondown>
+      <onright>500</onright>
+    </control>
+
+    <control type="button" id="208">
+      <left>18</left>
+      <top>996</top>
+      <width>274</width>
+      <height>54</height>
+      <font>font12</font>
+      <align>left</align>
+      <aligny>center</aligny>
+      <textoffsetx>20</textoffsetx>
+      <textcolor>FFFB7185</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_focus.png</texturefocus>
+      <texturenofocus>oled_sidebar.png</texturenofocus>
+      <label>Close App</label>
+      <onup>207</onup>
+      <ondown>201</ondown>
+      <onright>500</onright>
+    </control>
+
+    <!-- TOP COMMAND BAR -->
+    <control type="image">
+      <left>312</left>
+      <top>0</top>
+      <width>1608</width>
+      <height>98</height>
+      <texture>oled_sidebar.png</texture>
+    </control>
+    <control type="image">
+      <left>312</left>
+      <top>98</top>
+      <width>1608</width>
+      <height>2</height>
+      <texture>oled_border.png</texture>
+    </control>
+
+    <control type="label" id="102">
+      <left>342</left>
+      <top>18</top>
+      <width>880</width>
+      <height>38</height>
+      <font>font14</font>
+      <textcolor>FFF3F5F9</textcolor>
+      <label>Live TV</label>
+    </control>
+    <control type="label" id="103">
+      <left>342</left>
+      <top>58</top>
+      <width>880</width>
+      <height>26</height>
+      <font>font12</font>
+      <textcolor>FF788296</textcolor>
+      <label>Loading catalog...</label>
+    </control>
+
+    <!-- TOP BAR PAGER & QUICK CONTROLS -->
+    <control type="button" id="301">
+      <left>1340</left>
+      <top>24</top>
+      <width>130</width>
+      <height>48</height>
+      <font>font12</font>
+      <align>center</align>
+      <aligny>center</aligny>
+      <textcolor>FFE2E8F0</textcolor>
+      <focusedcolor>FF000000</focusedcolor>
+      <texturefocus>oled_accent.png</texturefocus>
+      <texturenofocus>oled_card.png</texturenofocus>
+      <label>&lt; Prev</label>
+      <onleft>201</onleft>
+      <onright>302</onright>
+      <ondown>500</ondown>
+    </control>
+
+    <control type="button" id="302">
+      <left>1482</left>
+      <top>24</top>
+      <width>130</width>
+      <height>48</height>
+      <font>font12</font>
+      <align>center</align>
+      <aligny>center</aligny>
+      <textcolor>FFE2E8F0</textcolor>
+      <focusedcolor>FF000000</focusedcolor>
+      <texturefocus>oled_accent.png</texturefocus>
+      <texturenofocus>oled_card.png</texturenofocus>
+      <label>Next &gt;</label>
+      <onleft>301</onleft>
+      <onright>303</onright>
+      <ondown>500</ondown>
+    </control>
+
+    <control type="button" id="303">
+      <left>1624</left>
+      <top>24</top>
+      <width>130</width>
+      <height>48</height>
+      <font>font12</font>
+      <align>center</align>
+      <aligny>center</aligny>
+      <textcolor>FFE2E8F0</textcolor>
+      <focusedcolor>FF000000</focusedcolor>
+      <texturefocus>oled_accent.png</texturefocus>
+      <texturenofocus>oled_card.png</texturenofocus>
+      <label>Genres</label>
+      <onleft>302</onleft>
+      <onright>304</onright>
+      <ondown>500</ondown>
+    </control>
+
+    <control type="button" id="304">
+      <left>1766</left>
+      <top>24</top>
+      <width>130</width>
+      <height>48</height>
+      <font>font12</font>
+      <align>center</align>
+      <aligny>center</aligny>
+      <textcolor>FF38BDF8</textcolor>
+      <focusedcolor>FF000000</focusedcolor>
+      <texturefocus>oled_accent.png</texturefocus>
+      <texturenofocus>oled_card.png</texturenofocus>
+      <label>Search</label>
+      <onleft>303</onleft>
+      <ondown>601</ondown>
+    </control>
+
+    <!-- MAIN CONTENT GRID (4 COLUMNS x 3 ROWS) -->
+    <control type="panel" id="500">
+      <left>336</left>
+      <top>120</top>
+      <width>1128</width>
+      <height>936</height>
+      <orientation>vertical</orientation>
+      <onleft>201</onleft>
+      <onright>601</onright>
+      <onup>301</onup>
+      <preloaditems>2</preloaditems>
+      <itemlayout width="282" height="312">
+        <control type="image">
+          <left>8</left>
+          <top>8</top>
+          <width>266</width>
+          <height>296</height>
+          <texture>oled_border.png</texture>
+        </control>
+        <control type="image">
+          <left>10</left>
+          <top>10</top>
+          <width>262</width>
+          <height>292</height>
+          <texture>oled_surface.png</texture>
+        </control>
+        <control type="image">
+          <left>14</left>
+          <top>14</top>
+          <width>254</width>
+          <height>214</height>
+          <aspectratio>keep</aspectratio>
+          <texture>$INFO[ListItem.Thumb]</texture>
+        </control>
+        <control type="label">
+          <left>18</left>
+          <top>234</top>
+          <width>246</width>
+          <height>30</height>
+          <font>font12</font>
+          <textcolor>FFF3F5F9</textcolor>
+          <label>$INFO[ListItem.Label]</label>
+        </control>
+        <control type="label">
+          <left>18</left>
+          <top>266</top>
+          <width>246</width>
+          <height>24</height>
+          <font>font10</font>
+          <textcolor>FF788296</textcolor>
+          <label>$INFO[ListItem.Label2]</label>
+        </control>
+      </itemlayout>
+      <focusedlayout width="282" height="312">
+        <control type="image">
+          <left>6</left>
+          <top>6</top>
+          <width>270</width>
+          <height>300</height>
+          <texture>oled_accent.png</texture>
+        </control>
+        <control type="image">
+          <left>10</left>
+          <top>10</top>
+          <width>262</width>
+          <height>292</height>
+          <texture>oled_focus.png</texture>
+        </control>
+        <control type="image">
+          <left>14</left>
+          <top>14</top>
+          <width>254</width>
+          <height>214</height>
+          <aspectratio>keep</aspectratio>
+          <texture>$INFO[ListItem.Thumb]</texture>
+        </control>
+        <control type="label">
+          <left>18</left>
+          <top>234</top>
+          <width>246</width>
+          <height>30</height>
+          <font>font12</font>
+          <textcolor>FFFFFFFF</textcolor>
+          <scroll>true</scroll>
+          <label>$INFO[ListItem.Label]</label>
+        </control>
+        <control type="label">
+          <left>18</left>
+          <top>266</top>
+          <width>246</width>
+          <height>24</height>
+          <font>font10</font>
+          <textcolor>FF38BDF8</textcolor>
+          <label>$INFO[ListItem.Label2]</label>
+        </control>
+      </focusedlayout>
+    </control>
+
+    <!-- RIGHT INSPECTOR / DETAILS PANE -->
+    <control type="image">
+      <left>1484</left>
+      <top>126</top>
+      <width>412</width>
+      <height>924</height>
+      <texture>oled_border.png</texture>
+    </control>
+    <control type="image">
+      <left>1486</left>
+      <top>128</top>
+      <width>408</width>
+      <height>920</height>
+      <texture>oled_surface.png</texture>
+    </control>
+
+    <!-- INSPECTOR POSTER / CHANNEL LOGO -->
+    <control type="image">
+      <left>1510</left>
+      <top>150</top>
+      <width>360</width>
+      <height>320</height>
+      <texture>oled_black.png</texture>
+    </control>
+    <control type="image" id="401">
+      <left>1520</left>
+      <top>160</top>
+      <width>340</width>
+      <height>300</height>
+      <aspectratio>keep</aspectratio>
+      <texture>special://home/addons/plugin.video.doc.iptv/resources/icon.png</texture>
+    </control>
+
+    <!-- INSPECTOR TITLE, META & DESCRIPTION/EPG -->
+    <control type="label" id="402">
+      <left>1510</left>
+      <top>488</top>
+      <width>360</width>
+      <height>36</height>
+      <font>font14</font>
+      <textcolor>FFFFFFFF</textcolor>
+      <scroll>true</scroll>
+      <label>Select an item</label>
+    </control>
+    <control type="label" id="403">
+      <left>1510</left>
+      <top>528</top>
+      <width>360</width>
+      <height>28</height>
+      <font>font12</font>
+      <textcolor>FF38BDF8</textcolor>
+      <label></label>
+    </control>
+    <control type="textbox" id="404">
+      <left>1510</left>
+      <top>568</top>
+      <width>360</width>
+      <height>230</height>
+      <font>font12</font>
+      <textcolor>FFC4CBD9</textcolor>
+      <autoscroll delay="4000" time="3000" repeat="5000">true</autoscroll>
+      <label>Browse Live TV, Movies, or TV Shows using the OLED sidebar.</label>
+    </control>
+
+    <!-- INSPECTOR ACTION BUTTONS -->
+    <control type="button" id="601">
+      <left>1510</left>
+      <top>824</top>
+      <width>360</width>
+      <height>58</height>
+      <font>font13</font>
+      <align>center</align>
+      <aligny>center</aligny>
+      <textcolor>FF020810</textcolor>
+      <focusedcolor>FF020810</focusedcolor>
+      <texturefocus>oled_ok.png</texturefocus>
+      <texturenofocus>oled_accent.png</texturenofocus>
+      <label>Play</label>
+      <onleft>500</onleft>
+      <onup>304</onup>
+      <ondown>602</ondown>
+    </control>
+
+    <control type="button" id="602">
+      <left>1510</left>
+      <top>894</top>
+      <width>360</width>
+      <height>54</height>
+      <font>font12</font>
+      <align>center</align>
+      <aligny>center</aligny>
+      <textcolor>FFE2E8F0</textcolor>
+      <focusedcolor>FFFFFFFF</focusedcolor>
+      <texturefocus>oled_purple.png</texturefocus>
+      <texturenofocus>oled_card.png</texturenofocus>
+      <label>Live EPG / Mirrors</label>
+      <onleft>500</onleft>
+      <onup>601</onup>
+      <ondown>603</ondown>
+    </control>
+
+    <control type="button" id="603">
+      <left>1510</left>
+      <top>960</top>
+      <width>360</width>
+      <height>54</height>
+      <font>font12</font>
+      <align>center</align>
+      <aligny>center</aligny>
+      <textcolor>FFFBBF24</textcolor>
+      <focusedcolor>FF020810</focusedcolor>
+      <texturefocus>oled_gold.png</texturefocus>
+      <texturenofocus>oled_card.png</texturenofocus>
+      <label>Pin Favorite</label>
+      <onleft>500</onleft>
+      <onup>602</onup>
+      <ondown>601</ondown>
+    </control>
+  </controls>
+</window>

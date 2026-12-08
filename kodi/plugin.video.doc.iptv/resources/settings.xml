@@ -5,7 +5,8 @@
     <setting id="admin_token" type="text" option="hidden" label="Password / ADMIN_TOKEN (optional on localhost)" default=""/>
   </category>
   <category label="Catalog">
-    <setting id="page_size" type="slider" label="Items per page" default="60" range="20,10,100" option="int"/>
+    <setting id="use_oled_ui" type="bool" label="Launch Custom Full-Screen OLED Interface" default="true"/>
+    <setting id="page_size" type="slider" label="Items per page" default="48" range="24,12,96" option="int"/>
     <setting id="show_nsfw" type="bool" label="Show NSFW (18+) Movies &amp; TV Shows" default="false"/>
   </category>
 </settings>
