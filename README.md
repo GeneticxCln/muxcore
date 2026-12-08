@@ -10,8 +10,9 @@ Turn any local folder of raw IPTV playlists, spreadsheets, or link dumps into a 
 
 - **4-Stage Link Verification Before Stremio Sees Anything** — Every link passes SSRF-safe HTTP reachability → M3U/HLS playlist classification → binary media sniff → real local `ffprobe`/`ffmpeg` decode check. Dead links, HTML error pages, audio-only feeds, and low-res streams stay hidden.
 - **Scan Any Doc → Generate a Clean Working-Links Doc** — Drop a huge raw file (`.m3u`, `.m3u8`, `.txt`, `.md`, `.csv`, or `.docx`) into `doc/`, scan it from the **Tools & Export** tab or CLI (`npm run scan:doc`), and automatically generate a brand-new clean file in `doc/working/` containing **only verified working links** — without modifying your original file.
-- **OLED Dark-Mode Sidebar Dashboard** — True pitch-black `#000000` UI with 9 organized side tabs: Overview, Analytics, Live TV (with Live EPG lookup & mirror probing), Movies & TV Shows browser, Sources & Probe Lab, Providers & Telemetry, Scans & Expansion, Tools & Export, and Health & Activity.
-- **Smarter Playback Quality** — Prefers HLS (`.m3u8`) siblings on Xtream Live TV, enforces optional HD floor (`MIN_LIVE_HEIGHT=720`), filters audio-only channels (`REQUIRE_VIDEO_STREAM=true`), skips slow/dead VOD portals (`VOD_MIN_SPEED_KBPS=350`), groups backup mirrors per channel/movie, links IMDb IDs for OpenSubtitles/Cinemeta, and includes an opt-in signed HTTPS stream relay (`/play/:token`).
+- **OLED Dark-Mode Sidebar Dashboard** — True pitch-black `#000000` UI with 9 organized side tabs: Overview, Analytics, Live TV (with favorites pinning, 1-click group hiding, Live EPG lookup, Copy/VLC launch & mirror probing), Movies & TV Shows browser (SQLite FTS5 instant search), Sources & Probe Lab (masked credentials), Providers & Telemetry, Scans & Expansion, Tools & Export, and Health & Activity.
+- **Built-in Local Xtream Codes API Server (IPTVnator / TiviMate / Kodi)** — Connect any desktop or TV IPTV app to `http://127.0.0.1:7000` via Xtream Codes login (`local` / `local`) to access ALL verified Live TV channels, merged Movies, TV Shows, Live EPG, and auto-failover streams from one unified server.
+- **Smarter Playback Quality** — Verifies and prefers HLS (`.m3u8`) siblings on Xtream Live TV, enforces optional HD floor (`MIN_LIVE_HEIGHT=720`), auto-filters audio-only feeds, promo dividers, and VOD-in-LiveTV files, skips slow/dead VOD portals (`VOD_MIN_SPEED_KBPS=350`), groups backup mirrors per channel/movie, links IMDb IDs for OpenSubtitles/Cinemeta, and includes an opt-in HMAC-signed HTTPS stream relay (`/play/:token`) with HLS segment proxying and automatic mirror failover.
 - **Outage Protection & Crash Recovery** — Two-phase scan commits, a circuit breaker that preserves your last-known-good catalog during provider outages, and configurable grace windows.
 
 ---
@@ -156,6 +157,26 @@ On first start, the server boots immediately and begins verifying your `doc/` li
 
 ---
 
+### Use With IPTVnator, TiviMate, Kodi & Any Xtream Codes Player
+
+This addon includes a **built-in loopback-guarded Xtream Codes API v2 server** so apps like **IPTVnator** can load your entire verified Live TV + Movies + TV Shows + EPG library in one unified account (with automatic mirror failover):
+
+1. Open **IPTVnator** → click **+ Add Playlist** → **Add via Xtream Codes** (or **Xtream IPTV**).
+2. Fill in:
+   - **Server URL:** `http://127.0.0.1:7000`
+   - **Username:** `local`
+   - **Password:** `local` *(or your `ADMIN_TOKEN` if configured)*
+3. Click **Add** — IPTVnator immediately loads:
+   - **Live TV** — all verified HD channels with favorites pinned first, hidden groups excluded, and Live Now/Next EPG
+   - **Movies & Series** — all merged VOD movies and TV shows from your fast portals (seasons & episodes loaded on demand)
+   - **Auto-Failover Streams** — `/live/*`, `/movie/*`, and `/series/*` automatically fail over across backup mirrors when `ENABLE_STREAM_RELAY=true`
+
+> **Tip for IPTVnator:** In IPTVnator **Settings → Video Player**, choose **MPV** or **VLC** for smooth H.265/HEVC, AC3/EAC3, and MPEG-TS playback.
+>
+> **Prefer plain M3U (Live TV only)?** Use **Add via URL** with `http://127.0.0.1:7000/api/export/m3u?onePerChannel=1` or `http://127.0.0.1:7000/get.php?username=local&password=local`.
+
+---
+
 ### Step 6 (Optional) — Add Movies, TV Shows & NSFW Catalogs (Xtream VOD)
 
 If you have credentialed Xtream portals with Movies or TV Shows:
@@ -289,7 +310,9 @@ All settings are optional and work out of the box with safe defaults.
 | :--- | :--- | :--- |
 | `HOST` / `PORT` | `127.0.0.1` / `7000` | Bind address and port. Always set `ADMIN_TOKEN` if binding beyond loopback. |
 | `ADMIN_TOKEN` | *(empty)* | Token required (`X-Admin-Token`) for control endpoints (`POST /api/*`) and non-loopback dashboard access. |
-| `ENABLE_STREAM_RELAY` | `false` | Enables HMAC-signed SSRF-safe `/play/:token` relay so HTTP-only & header-protected streams play on Stremio Web/TV. |
+| `ENABLE_STREAM_RELAY` | `false` | Enables HMAC-signed SSRF-safe `/play/:token` relay (persistent `data/relay-secret`, HLS segment proxying & automatic mirror failover). |
+| `RELAY_MAX_CONCURRENT` | `8` | Max simultaneous relayed streams (protects `max_connections` on upstream Xtream accounts). |
+| `RELAY_PROXY_HLS_SEGMENTS` | `true` | Rewrites relayed HLS `.m3u8` segments through signed `/play/` tokens for HTTPS/header compatibility. |
 | `TRUSTED_PRIVATE_CIDRS` | *(empty)* | Comma-separated LAN CIDRs allowed for local tuners (e.g. `192.168.1.0/24`). |
 | `GROUPING_MODE` | `tvg-id` | Mirror grouping strategy: `tvg-id` (safe default), `none` (1:1), or `fuzzy-name`. |
 | `ENABLE_EPG` | `true` | Enables live Xtream Now/Next EPG on Live TV streams and dashboard cards. |
@@ -300,6 +323,8 @@ All settings are optional and work out of the box with safe defaults.
 | :--- | :--- | :--- |
 | `MIN_LIVE_HEIGHT` | `0` | Minimum Live TV video height in pixels (e.g. `720` to hide SD streams; set to `720` in the `systemd` unit). |
 | `REQUIRE_VIDEO_STREAM` | `true` | Excludes audio-only / radio feeds from Live TV catalogs. |
+| `FILTER_PROMO_DIVIDERS` | `true` | Excludes fake provider promo/divider loop entries (`###`, `===`, `---`, `/brand/intro/`) from Live TV. |
+| `FILTER_VOD_IN_LIVE_TV` | `true` | Excludes `.mp4`/`.mkv`/`.avi` VOD files mixed into Live TV playlists. |
 | `XTREAM_PREFER_HLS` | `true` | Surfaces `.m3u8` HLS sibling before raw `.ts` on Xtream Live TV for smoother playback. |
 | `HTTP_CONCURRENCY` / `HTTP_PER_HOST` | `10` / `2` | Parallel Stage 1–3 HTTP workers globally / per host. |
 | `PLAYBACK_CONCURRENCY` / `PLAYBACK_PER_HOST` | `3` / `1` | Parallel Stage 4 `ffprobe`/`ffmpeg` workers globally / per host. |
@@ -315,6 +340,8 @@ All settings are optional and work out of the box with safe defaults.
 | `VOD_INCLUDE_LANGUAGES` / `VOD_EXCLUDE_LANGUAGES` | *(empty)* | Comma-separated language prefix filters for VOD catalogs (e.g. `en,uk`). |
 | `AUTO_GENERATE_WORKING_DOCS` | `true` | Auto-generate `doc/working/<name>-working.m3u` per doc after each committed scan. |
 | `AUTO_REGENERATE_DOC` | `true` | Auto-flatten `doc/tv.txt` with verified playable streams after each committed scan. |
+| `SMART_STARTUP_SCAN` | `true` | Skips redundant full startup scans on restart when a recent committed scan is fresh and `doc/` is unchanged. |
+| `SCAN_RESULTS_KEEP_SCANS` | `20` | Automatically prunes `scan_results` older than the latest N scans to keep SQLite compact. |
 | `SCAN_INTERVAL_MINUTES` | `60` | Background re-verification interval (`0` disables scheduled scans). |
 
 ---

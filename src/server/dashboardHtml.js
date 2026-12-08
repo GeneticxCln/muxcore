@@ -19,6 +19,7 @@ function formatHostForUrl(host) {
 export function renderDashboardHtml(config) {
   const addonName = escapeHtml(config.addonName);
   const urlHost = formatHostForUrl(config.host);
+  const serverBaseHttp = escapeHtml(`http://${urlHost}:${config.port}`);
   const manifestHttp = escapeHtml(`http://${urlHost}:${config.port}/manifest.json`);
   const manifestStremio = escapeHtml(`stremio://${urlHost}:${config.port}/manifest.json`);
 
@@ -1723,6 +1724,36 @@ export function renderDashboardHtml(config) {
               </div>
               <div class="actions">
                 <button class="btn" id="downloadM3uBtn" type="button">Download .m3u</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Connect IPTVnator &amp; Xtream Codes Players</h2>
+                <div class="card-sub">Use your built-in local Xtream Codes API to load ALL verified Live TV channels, Movies, TV Shows, EPG, and auto-failover streams in IPTVnator, TiviMate, or Kodi</div>
+              </div>
+              <span class="chip ok"><span class="dot"></span>Loopback Xtream API Ready</span>
+            </div>
+            <div class="config-grid">
+              <div class="config-kv">
+                <div class="config-k">Server URL (Xtream Codes)</div>
+                <div class="config-v" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <code id="xtreamServerUrl">${serverBaseHttp}</code>
+                  <button class="btn secondary sm" data-copy-url="${serverBaseHttp}" type="button">Copy</button>
+                </div>
+              </div>
+              <div class="config-kv">
+                <div class="config-k">Username / Password</div>
+                <div class="config-v"><code>local</code> / <code>local</code> <span class="muted" style="font-size:0.72rem;font-weight:400;">(or ADMIN_TOKEN)</span></div>
+              </div>
+              <div class="config-kv">
+                <div class="config-k">Live TV M3U URL</div>
+                <div class="config-v" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <code style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${serverBaseHttp}/api/export/m3u?onePerChannel=1</code>
+                  <button class="btn secondary sm" data-copy-url="${serverBaseHttp}/api/export/m3u?onePerChannel=1" type="button">Copy</button>
+                </div>
               </div>
             </div>
           </div>

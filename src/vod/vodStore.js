@@ -709,6 +709,79 @@ export class VodStore {
     };
   }
 
+  /**
+   * Fast lightweight projection for local Xtream Codes API (`get_vod_streams`, `get_series`).
+   * Uses indexed SQLite columns directly without parsing 80k full JSON blobs.
+   */
+  listForXtream(kind, { category = null } = {}) {
+    if (this._useSqlite()) {
+      const db = this._sqliteDb;
+      const where = category ? `WHERE kind = ? AND group_name = ?` : `WHERE kind = ?`;
+      const params = category ? [kind, category] : [kind];
+      const rows = db.prepare(`
+        SELECT rowid AS num_id, id, name, group_name, is_adult, year, rating, imdb_id, poster,
+               json_extract(json_payload, '$.streamUrl') AS stream_url,
+               json_extract(json_payload, '$.description') AS description,
+               json_extract(json_payload, '$.cast') AS cast_names,
+               json_extract(json_payload, '$.director') AS director,
+               json_extract(json_payload, '$.background') AS background
+        FROM vod_items
+        ${where}
+        ORDER BY is_adult ASC, name COLLATE NOCASE ASC, rowid ASC
+      `).all(...params);
+      return rows.map((r) => ({
+        numId: Number(r.num_id),
+        id: r.id,
+        name: r.name,
+        group: r.group_name || (r.is_adult ? '18+ Adult' : 'General'),
+        isAdult: r.is_adult === 1,
+        year: r.year,
+        rating: r.rating,
+        imdbId: r.imdb_id,
+        poster: r.poster,
+        streamUrl: r.stream_url,
+        description: r.description || '',
+        cast: r.cast_names || '',
+        director: r.director || '',
+        background: r.background || null
+      }));
+    }
+
+    const idx = this._ensureIndex()[kind];
+    if (!idx) return [];
+    const combined = [...idx.regular.all, ...idx.adult.all];
+    const filtered = category ? combined.filter((i) => (i.group || (i.isAdult ? '18+ Adult' : 'General')) === category) : combined;
+    return filtered.map((item, i) => ({
+      numId: i + 1,
+      id: item.id,
+      name: item.name,
+      group: item.group || (item.isAdult ? '18+ Adult' : 'General'),
+      isAdult: Boolean(item.isAdult),
+      year: item.year || null,
+      rating: item.rating || null,
+      imdbId: item.imdbId || null,
+      poster: item.poster || null,
+      streamUrl: item.streamUrl || null,
+      description: item.description || '',
+      cast: item.cast || '',
+      director: item.director || '',
+      background: item.background || null
+    }));
+  }
+
+  getItemByNumId(kind, numId) {
+    const n = Number.parseInt(numId, 10);
+    if (!Number.isInteger(n) || n <= 0) return null;
+    if (this._useSqlite()) {
+      const row = this._sqliteDb.prepare(`SELECT json_payload FROM vod_items WHERE rowid = ? AND kind = ?`).get(n, kind);
+      return row ? JSON.parse(row.json_payload) : null;
+    }
+    const idx = this._ensureIndex()[kind];
+    if (!idx) return null;
+    const combined = [...idx.regular.all, ...idx.adult.all];
+    return combined[n - 1] || null;
+  }
+
   getMovie(id) {
     if (this._useSqlite()) {
       const row = this._sqliteDb.prepare(`SELECT json_payload FROM vod_items WHERE id = ? AND kind = 'movie'`).get(id);

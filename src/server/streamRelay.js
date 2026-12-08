@@ -205,45 +205,20 @@ function resolveCandidates(payload, { repo, vod }) {
 }
 
 /**
- * Opt-in, SSRF-protected, HMAC-signed stream relay with:
- *  - Persistent signing secret across restarts
- *  - Signed HLS segment & child playlist proxying (fixes HTTPS mixed-content & custom headers)
- *  - Automatic mirror failover on upstream 401/403/404/429/5xx or connect error
- *  - Concurrent stream limit to protect Xtream max_connections accounts
+ * Shared SSRF-safe stream relay handler with mirror auto-failover, HLS segment
+ * proxying, Range forwarding, and concurrent connection caps.
  */
-export function createStreamRelayRouter({ repo, vod, config, signer }) {
-  const router = express.Router();
+export function createRelayExecutor({ config, signer }) {
   const maxConcurrent = Math.max(1, Number(config.relayMaxConcurrent) || 8);
   let activeConnections = 0;
 
-  const cors = (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', '*');
-    res.setHeader('Access-Control-Allow-Private-Network', 'true');
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-    next();
-  };
-
-  router.options('/play/:token', cors);
-  router.get('/play/:token', cors, async (req, res) => {
-    const payload = signer.verify(req.params.token);
-    if (!payload) {
-      res.status(403).end('invalid relay token');
-      return;
-    }
-
-    const candidates = resolveCandidates(payload, { repo, vod });
-    if (candidates.length === 0) {
+  return async function executeRelay(req, res, candidates, { isSegment = false } = {}) {
+    if (!Array.isArray(candidates) || candidates.length === 0) {
       res.status(404).end('stream unavailable');
       return;
     }
 
-    // Enforce global concurrent stream cap (exempt short-lived HLS segment fetches from starving the parent manifest, still capped at 2x)
-    const cap = payload.k === 'seg' ? maxConcurrent * 2 : maxConcurrent;
+    const cap = isSegment ? maxConcurrent * 2 : maxConcurrent;
     if (activeConnections >= cap) {
       res.setHeader('Retry-After', '5');
       res.status(503).end('relay connection limit reached');
@@ -277,7 +252,7 @@ export function createStreamRelayRouter({ repo, vod, config, signer }) {
       const upstreamHeaders = {
         'User-Agent': config.defaultUserAgent,
         Accept: '*/*',
-        ...candidate.headers
+        ...(candidate.headers || {})
       };
       if (req.headers.range) {
         upstreamHeaders.Range = req.headers.range;
@@ -341,7 +316,7 @@ export function createStreamRelayRouter({ repo, vod, config, signer }) {
           chunks.push(buf);
         }
         const relayBase = resolveRelayBaseUrl(req, config);
-        const signSeg = config.relayProxyHlsSegments !== false
+        const signSeg = signer && config.relayProxyHlsSegments !== false
           ? (absUrl) => {
               const segToken = signer.sign({
                 k: 'seg',
@@ -388,6 +363,42 @@ export function createStreamRelayRouter({ repo, vod, config, signer }) {
       releaseSlot();
     });
     upstream.body.pipe(res);
+  };
+}
+
+/**
+ * Opt-in, SSRF-protected, HMAC-signed stream relay with:
+ *  - Persistent signing secret across restarts
+ *  - Signed HLS segment & child playlist proxying (fixes HTTPS mixed-content & custom headers)
+ *  - Automatic mirror failover on upstream 401/403/404/429/5xx or connect error
+ *  - Concurrent stream limit to protect Xtream max_connections accounts
+ */
+export function createStreamRelayRouter({ repo, vod, config, signer, executeRelay = null }) {
+  const router = express.Router();
+  const relayFn = executeRelay || createRelayExecutor({ config, signer });
+
+  const cors = (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', '*');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  };
+
+  router.options('/play/:token', cors);
+  router.get('/play/:token', cors, async (req, res) => {
+    const payload = signer.verify(req.params.token);
+    if (!payload) {
+      res.status(403).end('invalid relay token');
+      return;
+    }
+
+    const candidates = resolveCandidates(payload, { repo, vod });
+    await relayFn(req, res, candidates, { isSegment: payload.k === 'seg' });
   });
 
   return router;

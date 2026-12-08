@@ -7,7 +7,7 @@ function safeCompare(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function isLoopbackAddress(remoteAddress) {
+export function isLoopbackAddress(remoteAddress) {
   if (!remoteAddress) return false;
   return (
     remoteAddress === '127.0.0.1' ||
