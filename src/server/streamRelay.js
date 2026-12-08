@@ -204,48 +204,165 @@ function resolveCandidates(payload, { repo, vod }) {
   return [];
 }
 
-/**
- * Shared SSRF-safe stream relay handler with mirror auto-failover, HLS segment
- * proxying, Range forwarding, and concurrent connection caps.
- */
-export function createRelayExecutor({ config, signer }) {
-  const maxConcurrent = Math.max(1, Number(config.relayMaxConcurrent) || 8);
-  let activeConnections = 0;
+function detectClientName(userAgent) {
+  const ua = String(userAgent || '').toLowerCase();
+  if (!ua) return 'Unknown';
+  if (ua.includes('stremio')) return 'Stremio';
+  if (ua.includes('kodi')) return 'Kodi';
+  if (ua.includes('mpv')) return 'MPV';
+  if (ua.includes('vlc')) return 'VLC';
+  if (ua.includes('plex')) return 'Plex';
+  if (ua.includes('jellyfin')) return 'Jellyfin';
+  if (ua.includes('emby')) return 'Emby';
+  if (ua.includes('tivimate')) return 'TiviMate';
+  if (ua.includes('iptvnator')) return 'IPTVnator';
+  if (ua.includes('ffmpeg') || ua.includes('lavf')) return 'FFmpeg';
+  if (ua.includes('chrome') || ua.includes('firefox') || ua.includes('safari') || ua.includes('mozilla')) return 'Browser';
+  return ua.slice(0, 24);
+}
 
-  return async function executeRelay(req, res, candidates, { isSegment = false } = {}) {
+function safeHostFromUrl(rawUrl) {
+  try { return new URL(rawUrl).host; } catch { return 'unknown'; }
+}
+
+/**
+ * Shared SSRF-safe stream relay handler with:
+ *  - Stream Multiplexing (Dispatcharr-style 1 upstream -> N viewers for live TS streams)
+ *  - Live Active Sessions & Bandwidth Telemetry (Masqueradarr-style)
+ *  - Runtime QoS Recording (Tuliprox-style playback reliability tracking)
+ *  - Mirror Auto-Failover, Signed HLS Segment Proxying, Range Forwarding & Concurrency Caps
+ */
+export function createRelayExecutor({ config, signer, repo = null }) {
+  let activeUpstreamConnections = 0;
+  let nextSessionSeq = 1;
+  let totalMultiplexedSaves = 0;
+
+  // Map<sessionId, SessionRecord>
+  const activeSessions = new Map();
+  // Map<hubKey, MultiplexHub> (live continuous streams keyed by `src:${sourceId}`)
+  const multiplexHubs = new Map();
+
+  function getMaxConcurrent() {
+    return Math.max(1, Number(config.relayMaxConcurrent) || 8);
+  }
+
+  function computeBitrateKbps(session) {
+    const now = Date.now();
+    const recent = session._samples.filter((s) => now - s.t <= 4000);
+    session._samples = recent;
+    if (recent.length < 2) {
+      const elapsedSec = Math.max(0.5, (now - session.startedAtMs) / 1000);
+      return Math.round((session.bytesSent * 8) / (elapsedSec * 1000));
+    }
+    const spanSec = Math.max(0.25, (recent[recent.length - 1].t - recent[0].t) / 1000);
+    const bytes = recent.slice(1).reduce((sum, s) => sum + s.b, 0);
+    return Math.round((bytes * 8) / (spanSec * 1000));
+  }
+
+  function recordChunkSample(session, byteLength) {
+    session.bytesSent += byteLength;
+    const now = Date.now();
+    const last = session._samples[session._samples.length - 1];
+    if (last && now - last.t < 400) {
+      last.b += byteLength;
+      last.t = now;
+    } else {
+      session._samples.push({ t: now, b: byteLength });
+      if (session._samples.length > 16) session._samples.shift();
+    }
+  }
+
+  function attachViewerToHub(hub, req, res) {
+    totalMultiplexedSaves += 1;
+    res.status(hub.statusCode);
+    for (const [k, v] of Object.entries(hub.responseHeaders)) {
+      if (v) res.setHeader(k, v);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Relay-Multiplexed', '1');
+
+    const viewer = {
+      res,
+      client: detectClientName(req.headers['user-agent']),
+      joinedAt: Date.now()
+    };
+    hub.viewers.add(viewer);
+    hub.session.viewers = hub.viewers.size;
+    hub.session.multiplexed = hub.viewers.size > 1;
+    hub.session.clients = [...new Set([...hub.viewers].map((v) => v.client))];
+
+    // Replay recent ring buffer so new viewer locks onto video frame faster
+    for (const chunk of hub.ringBuffer) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(chunk);
+      }
+    }
+
+    const detach = () => {
+      if (!hub.viewers.delete(viewer)) return;
+      hub.session.viewers = hub.viewers.size;
+      hub.session.multiplexed = hub.viewers.size > 1;
+      hub.session.clients = [...new Set([...hub.viewers].map((v) => v.client))];
+      if (hub.viewers.size === 0) {
+        hub.close();
+      }
+    };
+    res.on('close', detach);
+    res.on('error', detach);
+  }
+
+  async function executeRelay(req, res, candidates, { isSegment = false, channelName = null } = {}) {
     if (!Array.isArray(candidates) || candidates.length === 0) {
       res.status(404).end('stream unavailable');
       return;
     }
 
+    const multiplexEligible =
+      !isSegment &&
+      req.method === 'GET' &&
+      !req.headers.range &&
+      config.relayMultiplex !== false &&
+      candidates[0]?.sourceId != null;
+
+    // Dispatcharr-style Stream Multiplexing: reuse live upstream hub if another viewer is already watching this source
+    if (multiplexEligible) {
+      const hubKey = `src:${candidates[0].sourceId}`;
+      const existingHub = multiplexHubs.get(hubKey);
+      if (existingHub && !existingHub.closed) {
+        attachViewerToHub(existingHub, req, res);
+        return;
+      }
+    }
+
+    const maxConcurrent = getMaxConcurrent();
     const cap = isSegment ? maxConcurrent * 2 : maxConcurrent;
-    if (activeConnections >= cap) {
+    if (activeUpstreamConnections >= cap) {
       res.setHeader('Retry-After', '5');
       res.status(503).end('relay connection limit reached');
       return;
     }
 
-    activeConnections += 1;
+    activeUpstreamConnections += 1;
     let released = false;
     const releaseSlot = () => {
       if (!released) {
         released = true;
-        activeConnections = Math.max(0, activeConnections - 1);
+        activeUpstreamConnections = Math.max(0, activeUpstreamConnections - 1);
       }
     };
-    res.on('close', releaseSlot);
-    res.on('finish', releaseSlot);
 
     const abortController = new AbortController();
-    res.on('close', () => {
+    const onEarlyClientClose = () => {
       if (!res.writableEnded) {
         abortController.abort(new Error('CLIENT_DISCONNECTED'));
       }
-    });
+    };
+    res.on('close', onEarlyClientClose);
 
     let upstream = null;
     let chosenCandidate = null;
     let lastErr = null;
+    let failoverCount = 0;
 
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
@@ -279,6 +396,10 @@ export function createRelayExecutor({ config, signer }) {
           attempt.body.on('error', () => {});
           attempt.body.destroy();
           lastErr = new Error(`HTTP ${attempt.statusCode}`);
+          failoverCount += 1;
+          if (!isSegment && candidate.sourceId) {
+            repo?.recordPlaybackEvent?.(candidate.sourceId, { ok: false, failedOver: true, error: lastErr.message });
+          }
           continue;
         }
 
@@ -287,11 +408,16 @@ export function createRelayExecutor({ config, signer }) {
         break;
       } catch (err) {
         lastErr = err;
+        failoverCount += 1;
+        if (!isSegment && candidate.sourceId && !abortController.signal.aborted) {
+          repo?.recordPlaybackEvent?.(candidate.sourceId, { ok: false, failedOver: true, error: err.message });
+        }
         if (abortController.signal.aborted) break;
       }
     }
 
     if (!upstream) {
+      res.off('close', onEarlyClientClose);
       releaseSlot();
       if (!res.headersSent) {
         res.status(502).end(`upstream error: ${lastErr?.code || lastErr?.message || 'failed'}`);
@@ -315,6 +441,9 @@ export function createRelayExecutor({ config, signer }) {
           }
           chunks.push(buf);
         }
+        if (!isSegment && chosenCandidate?.sourceId) {
+          repo?.recordPlaybackEvent?.(chosenCandidate.sourceId, { ok: true, bytes: total });
+        }
         const relayBase = resolveRelayBaseUrl(req, config);
         const signSeg = signer && config.relayProxyHlsSegments !== false
           ? (absUrl) => {
@@ -335,35 +464,217 @@ export function createRelayExecutor({ config, signer }) {
       } catch {
         if (!res.headersSent) res.status(502).end('playlist relay failed');
       } finally {
+        res.off('close', onEarlyClientClose);
         releaseSlot();
       }
       return;
     }
 
-    res.status(upstream.statusCode);
-    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
-      if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
-    }
-    res.setHeader('Cache-Control', 'no-store');
-
     if (req.method === 'HEAD') {
+      res.status(upstream.statusCode);
+      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+        if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
+      }
+      res.setHeader('Cache-Control', 'no-store');
       upstream.body.on('error', () => {});
       upstream.body.destroy();
       res.end();
+      res.off('close', onEarlyClientClose);
       releaseSlot();
       return;
     }
 
-    upstream.body.on('error', () => {
+    const responseHeaders = {};
+    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+      if (upstream.headers[h]) responseHeaders[h] = upstream.headers[h];
+    }
+
+    const isContinuousLive =
+      multiplexEligible &&
+      upstream.statusCode >= 200 &&
+      upstream.statusCode < 300 &&
+      !upstream.headers['content-length'];
+
+    const sessionId = `s_${nextSessionSeq++}`;
+    const resolvedName =
+      channelName ||
+      (chosenCandidate?.sourceId ? repo?.getSourceById?.(chosenCandidate.sourceId)?.raw_name : null) ||
+      safeHostFromUrl(upstream.finalUrl);
+
+    const session = {
+      id: sessionId,
+      sourceId: chosenCandidate?.sourceId || null,
+      channelName: resolvedName,
+      host: safeHostFromUrl(upstream.finalUrl),
+      clients: [detectClientName(req.headers['user-agent'])],
+      viewers: 1,
+      multiplexed: false,
+      failovers: failoverCount,
+      startedAtMs: Date.now(),
+      startedAt: new Date().toISOString(),
+      bytesSent: 0,
+      _samples: [],
+      _kill: null
+    };
+
+    if (!isSegment) {
+      activeSessions.set(sessionId, session);
+    }
+
+    if (isContinuousLive) {
+      // Remove the single-client early-close handler; the hub manages lifecycle by viewer count
+      res.off('close', onEarlyClientClose);
+      const hubKey = `src:${candidates[0].sourceId}`;
+      const RING_MAX_BYTES = 192 * 1024;
+      let ringBytes = 0;
+
+      const hub = {
+        key: hubKey,
+        statusCode: upstream.statusCode,
+        responseHeaders,
+        viewers: new Set(),
+        ringBuffer: [],
+        session,
+        closed: false,
+        close() {
+          if (this.closed) return;
+          this.closed = true;
+          multiplexHubs.delete(hubKey);
+          activeSessions.delete(sessionId);
+          abortController.abort(new Error('HUB_CLOSED'));
+          if (!upstream.body.destroyed) upstream.body.destroy();
+          for (const v of this.viewers) {
+            if (!v.res.writableEnded) v.res.end();
+          }
+          this.viewers.clear();
+          if (chosenCandidate?.sourceId && session.bytesSent > 0) {
+            repo?.recordPlaybackEvent?.(chosenCandidate.sourceId, { ok: true, bytes: session.bytesSent });
+          }
+          releaseSlot();
+        }
+      };
+
+      session._kill = () => hub.close();
+      multiplexHubs.set(hubKey, hub);
+
+      // Attach first viewer
+      res.status(hub.statusCode);
+      for (const [k, v] of Object.entries(hub.responseHeaders)) {
+        if (v) res.setHeader(k, v);
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      const firstViewer = { res, client: detectClientName(req.headers['user-agent']), joinedAt: Date.now() };
+      hub.viewers.add(firstViewer);
+
+      const detachFirst = () => {
+        if (!hub.viewers.delete(firstViewer)) return;
+        session.viewers = hub.viewers.size;
+        session.multiplexed = hub.viewers.size > 1;
+        session.clients = [...new Set([...hub.viewers].map((v) => v.client))];
+        if (hub.viewers.size === 0) hub.close();
+      };
+      res.on('close', detachFirst);
+      res.on('error', detachFirst);
+
+      upstream.body.on('data', (chunk) => {
+        if (hub.closed) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        recordChunkSample(session, buf.length);
+
+        hub.ringBuffer.push(buf);
+        ringBytes += buf.length;
+        while (ringBytes > RING_MAX_BYTES && hub.ringBuffer.length > 1) {
+          ringBytes -= hub.ringBuffer.shift().length;
+        }
+
+        for (const v of hub.viewers) {
+          if (v.res.writableEnded || v.res.destroyed) continue;
+          // Drop slow consumer buffers safely if writableLength exceeds 4MB
+          if (v.res.writableLength > 4 * 1024 * 1024) continue;
+          v.res.write(buf);
+        }
+      });
+
+      upstream.body.on('end', () => hub.close());
+      upstream.body.on('error', () => hub.close());
+      return;
+    }
+
+    // Standard single-client streaming path (VOD / Range / Segments / Finite responses)
+    res.status(upstream.statusCode);
+    for (const [k, v] of Object.entries(responseHeaders)) {
+      if (v) res.setHeader(k, v);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+
+    const finishSingle = (hadError = false) => {
+      activeSessions.delete(sessionId);
+      if (!isSegment && chosenCandidate?.sourceId && !hadError) {
+        repo?.recordPlaybackEvent?.(chosenCandidate.sourceId, { ok: true, bytes: session.bytesSent });
+      }
       releaseSlot();
+    };
+
+    session._kill = () => {
+      abortController.abort(new Error('KILLED_BY_ADMIN'));
+      if (!upstream.body.destroyed) upstream.body.destroy();
+      if (!res.writableEnded) res.destroy();
+      finishSingle(true);
+    };
+
+    upstream.body.on('data', (chunk) => {
+      recordChunkSample(session, chunk.length);
+    });
+    upstream.body.on('error', () => {
+      finishSingle(true);
       if (!res.writableEnded) res.destroy();
     });
+    res.on('finish', () => finishSingle(false));
     res.on('close', () => {
       if (!upstream.body.destroyed) upstream.body.destroy();
-      releaseSlot();
+      finishSingle(false);
     });
     upstream.body.pipe(res);
+  }
+
+  executeRelay.getTelemetry = () => {
+    const sessions = [...activeSessions.values()].map((s) => {
+      const bitrateKbps = computeBitrateKbps(s);
+      return {
+        id: s.id,
+        sourceId: s.sourceId,
+        channelName: s.channelName,
+        host: s.host,
+        clients: s.clients,
+        viewers: s.viewers,
+        multiplexed: s.multiplexed,
+        failovers: s.failovers,
+        startedAt: s.startedAt,
+        durationSec: Math.max(0, Math.floor((Date.now() - s.startedAtMs) / 1000)),
+        bytesSent: s.bytesSent,
+        bitrateKbps
+      };
+    });
+    const totalBitrateKbps = sessions.reduce((sum, s) => sum + s.bitrateKbps, 0);
+    const totalViewers = sessions.reduce((sum, s) => sum + s.viewers, 0);
+    return {
+      activeUpstream: activeUpstreamConnections,
+      maxConcurrent: getMaxConcurrent(),
+      totalViewers,
+      totalBitrateKbps,
+      multiplexedSaves: totalMultiplexedSaves,
+      sessions
+    };
   };
+
+  executeRelay.killSession = (sessionId) => {
+    const s = activeSessions.get(sessionId);
+    if (!s || typeof s._kill !== 'function') return false;
+    s._kill();
+    return true;
+  };
+
+  return executeRelay;
 }
 
 /**
@@ -375,7 +686,7 @@ export function createRelayExecutor({ config, signer }) {
  */
 export function createStreamRelayRouter({ repo, vod, config, signer, executeRelay = null }) {
   const router = express.Router();
-  const relayFn = executeRelay || createRelayExecutor({ config, signer });
+  const relayFn = executeRelay || createRelayExecutor({ config, signer, repo });
 
   const cors = (req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');

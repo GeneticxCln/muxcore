@@ -4,6 +4,7 @@ import { isLoopbackAddress } from '../security/controlAuth.js';
 import { buildXtreamHlsSiblingUrl } from '../checker/epgService.js';
 import { buildSeriesEpisodeUrl, parseEpisodeId } from '../vod/xtreamVod.js';
 import { pickBestPerChannel, renderPlaylist } from '../docRegenerator.js';
+import { XmltvService } from '../checker/xmltvService.js';
 
 function safeEqual(a, b) {
   const bufA = Buffer.from(String(a || ''));
@@ -559,10 +560,12 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, config,
     res.send(rows.length > 0 ? renderPlaylist(rows).content : '#EXTM3U\n');
   });
 
+  const xmltv = new XmltvService({ repo, config });
   router.options('/xmltv.php', xtreamCors);
   router.get('/xmltv.php', xtreamCors, requireXtreamAuth(), (req, res) => {
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.send('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="stremio-doc-iptv-addon"></tv>\n');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(xmltv.buildXmltvDocument());
   });
 
   return router;

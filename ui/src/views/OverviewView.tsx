@@ -12,25 +12,30 @@ import {
   ShieldCheck,
   Tv
 } from 'lucide-react';
-import type { StatusResponse, TabId, TelemetryChartsResponse } from '../types';
+import type { RelayTelemetry, StatusResponse, TabId, TelemetryChartsResponse } from '../types';
 import { fmtNum, fmtRelativeTime } from '../lib/api';
 import { TopologyDiagram } from '../components/TopologyDiagram';
+import { ActiveStreamsPanel } from '../components/ActiveStreamsPanel';
 import { EChart } from '../components/EChart';
 
 interface OverviewViewProps {
   status: StatusResponse | null;
   charts: TelemetryChartsResponse | null;
+  relay: RelayTelemetry | null;
   onNavigate: (tab: TabId) => void;
   onInsightAction: (action: NonNullable<StatusResponse['insights'][number]['action']>) => void;
   onErrorClick: (errorText: string) => void;
+  onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
 }
 
 export function OverviewView({
   status,
   charts,
+  relay,
   onNavigate,
   onInsightAction,
-  onErrorClick
+  onErrorClick,
+  onToast
 }: OverviewViewProps) {
   const counts = status?.counts;
   const vod = status?.vod;
@@ -158,6 +163,9 @@ export function OverviewView({
           );
         })}
       </div>
+
+      {/* Live Active Streams & Multiplex Relay */}
+      <ActiveStreamsPanel relay={relay} onToast={onToast} />
 
       {/* Live Pipeline Topology */}
       <section className="oled-card rounded-xl p-4">

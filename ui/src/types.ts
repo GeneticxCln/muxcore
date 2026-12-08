@@ -2,6 +2,7 @@ export type TabId =
   | 'overview'
   | 'analytics'
   | 'livetv'
+  | 'guide'
   | 'vod'
   | 'sources'
   | 'portals'
@@ -243,6 +244,30 @@ export interface UpdaterStatus extends UpdaterTick {
   };
 }
 
+export interface RelaySession {
+  id: string;
+  sourceId: number | null;
+  channelName: string;
+  host: string;
+  clients: string[];
+  viewers: number;
+  multiplexed: boolean;
+  failovers: number;
+  startedAt: string;
+  durationSec: number;
+  bytesSent: number;
+  bitrateKbps: number;
+}
+
+export interface RelayTelemetry {
+  activeUpstream: number;
+  maxConcurrent: number;
+  totalViewers: number;
+  totalBitrateKbps: number;
+  multiplexedSaves: number;
+  sessions: RelaySession[];
+}
+
 export interface SseTickPayload {
   ts: number;
   progress: ScanProgress;
@@ -264,6 +289,7 @@ export interface SseTickPayload {
     tail: string[];
   };
   updater?: UpdaterTick | null;
+  relay?: RelayTelemetry | null;
   health: HealthReport | null;
 }
 
@@ -286,17 +312,18 @@ export interface DocCleanJob {
 export interface ChannelItem {
   id: string;
   name: string;
-  genre: string;
+  group?: string;
+  genre?: string;
   logo?: string | null;
-  is_favorite?: number;
-  is_hidden?: number;
-  stream_count?: number;
-  best_source_id?: number;
-  best_resolution?: string | null;
-  best_codec?: string | null;
-  best_protocol?: string | null;
-  best_latency_ms?: number | null;
-  best_score?: number | null;
+  isFavorite?: boolean;
+  isGroupHidden?: boolean;
+  streamCount?: number;
+  bestSourceId?: number | null;
+  bestResolution?: string | null;
+  bestVideoCodec?: string | null;
+  bestSourceType?: string | null;
+  bestLatencyMs?: number | null;
+  streams?: Array<{ id: number; rawName?: string; resolution?: string | null }>;
 }
 
 export interface GroupStat {

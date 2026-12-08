@@ -1,14 +1,77 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { PauseCircle, PlayCircle, ShieldAlert } from 'lucide-react';
 import type { StatusResponse } from '../types';
-import { fmtNum, fmtRelativeTime } from '../lib/api';
+import { apiFetch, fmtBytes, fmtNum, fmtRelativeTime } from '../lib/api';
 
 interface ScansViewProps {
   status: StatusResponse | null;
+  onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
 }
 
-export function ScansView({ status }: ScansViewProps) {
+interface QosRow {
+  sourceId: number;
+  channelName: string;
+  resolution: string | null;
+  host: string;
+  attempts: number;
+  successes: number;
+  failures: number;
+  failovers: number;
+  successRate: number;
+  totalBytes: number;
+  lastPlayedAt: string | null;
+  lastError: string | null;
+}
+
+interface MutedHost {
+  hostname: string;
+  reason: string;
+  muted_at: string;
+}
+
+export function ScansView({ status, onToast }: ScansViewProps) {
   const scans = status?.recentScans || [];
   const providers = status?.providerBreakdown || [];
+  const hosts = status?.hostStats || [];
+
+  const [qosRows, setQosRows] = useState<QosRow[]>([]);
+  const [mutedHosts, setMutedHosts] = useState<MutedHost[]>([]);
+
+  const loadQos = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ leaderboard: QosRow[]; mutedHosts: MutedHost[] }>('/api/qos');
+      setQosRows(res.leaderboard || []);
+      setMutedHosts(res.mutedHosts || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadQos();
+  }, [loadQos]);
+
+  const mutedSet = useMemo(() => new Set(mutedHosts.map((m) => m.hostname.toLowerCase())), [mutedHosts]);
+
+  const toggleHostMute = async (hostname: string, currentlyMuted: boolean) => {
+    try {
+      const res = await apiFetch<{ mutedHosts: MutedHost[] }>('/api/providers/maintenance', {
+        method: 'POST',
+        json: {
+          hostname,
+          muted: !currentlyMuted,
+          reason: !currentlyMuted ? 'Paused via Control Center' : ''
+        }
+      });
+      setMutedHosts(res.mutedHosts || []);
+      onToast(
+        `${!currentlyMuted ? 'Muted (maintenance)' : 'Restored'} provider host "${hostname}"`,
+        !currentlyMuted ? 'warn' : 'ok'
+      );
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    }
+  };
 
   const latestExpansion = useMemo(() => {
     const s = scans.find((r) => r.expansion_diagnostics);
@@ -40,14 +103,135 @@ export function ScansView({ status }: ScansViewProps) {
 
   return (
     <div className="space-y-5">
+      {/* Provider Maintenance Mode + Runtime QoS Leaderboard */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        <section className="xl:col-span-6 oled-card rounded-xl overflow-x-auto">
+          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">Provider Maintenance Mode</h2>
+              <p className="text-xs text-zinc-500">Mute flaky hosts so playback failover bypasses them cleanly</p>
+            </div>
+            {mutedHosts.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-mono text-amber-300">
+                <ShieldAlert className="w-3 h-3" /> {mutedHosts.length} muted
+              </span>
+            )}
+          </div>
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-zinc-500">
+                <th className="px-4 py-2.5">Host</th>
+                <th className="px-3 py-2.5 text-right">Success %</th>
+                <th className="px-3 py-2.5 text-right">Avg Latency</th>
+                <th className="px-4 py-2.5 text-right">Control</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.05]">
+              {hosts.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
+                    No provider host telemetry recorded yet
+                  </td>
+                </tr>
+              ) : (
+                hosts.slice(0, 14).map((h) => {
+                  const rate = h.total_requests > 0 ? Math.round((h.success_count / h.total_requests) * 100) : 0;
+                  const muted = mutedSet.has(h.hostname.toLowerCase());
+                  return (
+                    <tr key={h.hostname} className="hover:bg-white/[0.02]">
+                      <td className="px-4 py-2 font-mono text-zinc-200 truncate max-w-[210px]">
+                        {h.hostname}
+                        {muted && (
+                          <span className="ml-1.5 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[9px] text-amber-300">
+                            MUTED
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                        <span className={rate >= 70 ? 'text-emerald-400' : rate >= 35 ? 'text-amber-400' : 'text-rose-400'}>
+                          {rate}%
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-400">
+                        {h.avg_latency_ms ? `${Math.round(h.avg_latency_ms)}ms` : '—'}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <button
+                          onClick={() => toggleHostMute(h.hostname, muted)}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                            muted
+                              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                              : 'border-white/[0.08] bg-black text-zinc-400 hover:border-amber-500/40 hover:text-amber-300'
+                          }`}
+                        >
+                          {muted ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
+                          {muted ? 'Restore' : 'Mute'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </section>
+
+        <section className="xl:col-span-6 oled-card rounded-xl overflow-x-auto">
+          <div className="border-b border-white/[0.06] px-4 py-3">
+            <h2 className="text-sm font-semibold text-zinc-100">Runtime Playback QoS Leaderboard</h2>
+            <p className="text-xs text-zinc-500">Live playback reliability auto-ranks your channel mirrors over time</p>
+          </div>
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-zinc-500">
+                <th className="px-4 py-2.5">Stream</th>
+                <th className="px-3 py-2.5 text-right">Plays</th>
+                <th className="px-3 py-2.5 text-right">Reliability</th>
+                <th className="px-4 py-2.5 text-right">Transferred</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.05]">
+              {qosRows.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
+                    No playback telemetry recorded yet — watch streams via the relay to populate QoS scores.
+                  </td>
+                </tr>
+              ) : (
+                qosRows.slice(0, 14).map((q) => (
+                  <tr key={q.sourceId} className="hover:bg-white/[0.02]">
+                    <td className="px-4 py-2 max-w-[220px]">
+                      <div className="text-zinc-200 font-medium truncate">{q.channelName}</div>
+                      <div className="text-[10px] font-mono text-zinc-500 truncate">{q.host}</div>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-300">
+                      {q.attempts}
+                      {q.failovers > 0 && <span className="text-amber-400 ml-1">({q.failovers}fo)</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                      <span className={q.successRate >= 85 ? 'text-emerald-400' : q.successRate >= 50 ? 'text-amber-400' : 'text-rose-400'}>
+                        {q.successRate}%
+                      </span>
+                    </td>
+                    <td className="px-4 py-2 text-right font-mono tabular-nums text-zinc-400">
+                      {fmtBytes(q.totalBytes)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </section>
+      </div>
+
       {/* Recent Scans */}
-      <section className="rounded-xl border border-zinc-900 bg-[#090a0d] overflow-x-auto">
-        <div className="border-b border-zinc-900 px-4 py-3">
+      <section className="oled-card rounded-xl overflow-x-auto">
+        <div className="border-b border-white/[0.06] px-4 py-3">
           <h2 className="text-sm font-semibold text-zinc-100">Recent Verification Scans</h2>
         </div>
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-zinc-900 text-[11px] uppercase tracking-wider text-zinc-500">
+            <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-zinc-500">
               <th className="px-4 py-2.5">Scan</th>
               <th className="px-3 py-2.5">Status</th>
               <th className="px-3 py-2.5">Tested</th>
@@ -58,7 +242,7 @@ export function ScansView({ status }: ScansViewProps) {
               <th className="px-4 py-2.5 text-right">Started</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-900/80">
+          <tbody className="divide-y divide-white/[0.05]">
             {scans.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-4 py-8 text-center text-zinc-500">
@@ -67,7 +251,7 @@ export function ScansView({ status }: ScansViewProps) {
               </tr>
             ) : (
               scans.map((s) => (
-                <tr key={s.id} className="hover:bg-zinc-950/60">
+                <tr key={s.id} className="hover:bg-white/[0.02]">
                   <td className="px-4 py-2.5 font-mono text-zinc-200">
                     #{s.id} <span className="text-zinc-500">({s.trigger})</span>
                   </td>
@@ -76,11 +260,11 @@ export function ScansView({ status }: ScansViewProps) {
                       {s.status}
                     </span>
                   </td>
-                  <td className="px-3 py-2.5 font-mono text-zinc-300">{fmtNum(s.tested_urls)}</td>
-                  <td className="px-3 py-2.5 font-mono text-emerald-400">{fmtNum(s.playable_count)}</td>
-                  <td className="px-3 py-2.5 font-mono text-rose-400">{fmtNum(s.dead_count)}</td>
-                  <td className="px-3 py-2.5 font-mono text-sky-300">{s.links_per_sec ? `${s.links_per_sec} u/s` : '—'}</td>
-                  <td className="px-3 py-2.5 font-mono text-zinc-400">{s.el_delay_p99_ms ? `${s.el_delay_p99_ms}ms` : '—'}</td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums text-zinc-300">{fmtNum(s.tested_urls)}</td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums text-emerald-400">{fmtNum(s.playable_count)}</td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums text-rose-400">{fmtNum(s.dead_count)}</td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums text-sky-300">{s.links_per_sec ? `${s.links_per_sec} u/s` : '—'}</td>
+                  <td className="px-3 py-2.5 font-mono tabular-nums text-zinc-400">{s.el_delay_p99_ms ? `${s.el_delay_p99_ms}ms` : '—'}</td>
                   <td className="px-4 py-2.5 text-right font-mono text-zinc-500">{fmtRelativeTime(s.started_at)}</td>
                 </tr>
               ))
@@ -91,20 +275,20 @@ export function ScansView({ status }: ScansViewProps) {
 
       {/* Providers Breakdown + Expansion Diagnostics */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] overflow-x-auto">
-          <div className="border-b border-zinc-900 px-4 py-3">
+        <section className="xl:col-span-6 oled-card rounded-xl overflow-x-auto">
+          <div className="border-b border-white/[0.06] px-4 py-3">
             <h2 className="text-sm font-semibold text-zinc-100">Providers by Active Channels</h2>
           </div>
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-zinc-900 text-[11px] uppercase tracking-wider text-zinc-500">
+              <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-zinc-500">
                 <th className="px-4 py-2.5">Provider</th>
                 <th className="px-3 py-2.5 text-right">Active Ch</th>
                 <th className="px-3 py-2.5 text-right">Active Streams</th>
                 <th className="px-4 py-2.5 text-right">Total Indexed</th>
               </tr>
             </thead>
-            <tbody id="providersBody" className="divide-y divide-zinc-900/80">
+            <tbody id="providersBody" className="divide-y divide-white/[0.05]">
               {providers.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
@@ -113,11 +297,11 @@ export function ScansView({ status }: ScansViewProps) {
                 </tr>
               ) : (
                 providers.map((p, i) => (
-                  <tr key={i} className="hover:bg-zinc-950/60">
+                  <tr key={i} className="hover:bg-white/[0.02]">
                     <td className="px-4 py-2.5 font-mono text-zinc-200 truncate max-w-[220px]">{p.provider}</td>
-                    <td className="px-3 py-2.5 text-right font-mono text-emerald-400">{fmtNum(p.active_channels)}</td>
-                    <td className="px-3 py-2.5 text-right font-mono text-sky-300">{fmtNum(p.active_sources)}</td>
-                    <td className="px-4 py-2.5 text-right font-mono text-zinc-500">{fmtNum(p.total_sources)}</td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-400">{fmtNum(p.active_channels)}</td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-sky-300">{fmtNum(p.active_sources)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono tabular-nums text-zinc-500">{fmtNum(p.total_sources)}</td>
                   </tr>
                 ))
               )}
@@ -125,7 +309,7 @@ export function ScansView({ status }: ScansViewProps) {
           </table>
         </section>
 
-        <section className="xl:col-span-6 rounded-xl border border-zinc-900 bg-[#090a0d] p-4 space-y-3">
+        <section className="xl:col-span-6 oled-card rounded-xl p-4 space-y-3">
           <h2 className="text-sm font-semibold text-zinc-100">Expansion Diagnostics (Latest Scan)</h2>
           <div id="expansionWarning" className="text-xs text-amber-300">
             {latestExpansion &&
@@ -137,7 +321,7 @@ export function ScansView({ status }: ScansViewProps) {
               : ''}
           </div>
           <table className="w-full text-left text-xs">
-            <tbody id="expansionBody" className="divide-y divide-zinc-900/80">
+            <tbody id="expansionBody" className="divide-y divide-white/[0.05]">
               {latestExpansion ? (
                 <>
                   <tr>
@@ -163,9 +347,9 @@ export function ScansView({ status }: ScansViewProps) {
             </tbody>
           </table>
           {(latestExpansion?.perPlaylist || []).length > 0 && (
-            <div className="max-h-44 overflow-y-auto border-t border-zinc-900 pt-2">
+            <div className="max-h-44 overflow-y-auto border-t border-white/[0.06] pt-2">
               <table className="w-full text-left text-[11px] font-mono">
-                <tbody id="expansionPlaylistsBody" className="divide-y divide-zinc-900/60">
+                <tbody id="expansionPlaylistsBody" className="divide-y divide-white/[0.04]">
                   {latestExpansion!.perPlaylist!.map((pl, idx) => (
                     <tr key={idx}>
                       <td className="py-1.5 text-zinc-300 truncate max-w-[200px]">{pl.host || pl.url || 'playlist'}</td>

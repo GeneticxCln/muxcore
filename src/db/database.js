@@ -133,6 +133,53 @@ CREATE TABLE IF NOT EXISTS activity_log (
   level TEXT NOT NULL DEFAULT 'info',
   message TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS source_qos (
+  source_id INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+  play_attempts INTEGER NOT NULL DEFAULT 0,
+  play_successes INTEGER NOT NULL DEFAULT 0,
+  play_failures INTEGER NOT NULL DEFAULT 0,
+  failover_events INTEGER NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL DEFAULT 0,
+  last_played_at TEXT,
+  last_error TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_maintenance (
+  hostname TEXT PRIMARY KEY,
+  reason TEXT,
+  muted_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS xmltv_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_fetched_at TEXT,
+  last_program_count INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS epg_programs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL REFERENCES xmltv_sources(id) ON DELETE CASCADE,
+  channel_key TEXT NOT NULL,
+  channel_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  category TEXT,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_epg_programs_channel_time
+  ON epg_programs(channel_key, start_ms, end_ms);
+
+CREATE INDEX IF NOT EXISTS idx_epg_programs_time
+  ON epg_programs(start_ms, end_ms);
 `;
 
 export function openDatabase(dbPath) {

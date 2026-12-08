@@ -2,6 +2,7 @@ import {
   Activity,
   ArrowUpCircle,
   BarChart3,
+  CalendarClock,
   Copy,
   FileText,
   Film,
@@ -63,7 +64,7 @@ export function Sidebar({
   const portalsCount = status?.vod?.portals ?? 0;
   const sourcesTotal = status?.counts?.total_sources ?? 0;
   const healthOverall = status?.health?.overall;
-  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.1.0';
+  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.2.0';
   const hasUpdate = Boolean(updater?.updateAvailable);
 
   const groups: NavGroup[] = [
@@ -78,6 +79,7 @@ export function Sidebar({
       label: 'Catalogs',
       items: [
         { id: 'livetv', label: 'Live TV', icon: Tv, badge: fmtNum(liveCh), badgeTone: 'emerald' },
+        { id: 'guide', label: 'TV Guide (EPG)', icon: CalendarClock },
         {
           id: 'vod',
           label: 'Movies & Shows',

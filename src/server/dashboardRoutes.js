@@ -15,6 +15,8 @@ import {
 import { renderDashboardHtml } from './dashboardHtml.js';
 import { createControlCenterRouter } from './controlCenterRoutes.js';
 import { AutoUpdater } from '../updater.js';
+import { XmltvService } from '../checker/xmltvService.js';
+import { WebRemuxManager } from './webRemux.js';
 
 function escapeAttr(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -433,13 +435,19 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
 
   router.get('/api/channels/:id/epg', apiReadGuard, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!epg) {
-      res.json({ epg: null });
-      return;
-    }
     const sources = repo.getActiveStreamsForChannel(req.params.id);
     if (sources.length === 0) {
       res.status(404).json({ error: 'Channel not found' });
+      return;
+    }
+    const chRow = repo.db.prepare(`SELECT id, display_name FROM channels WHERE id = ?`).get(req.params.id);
+    const xmltvHit = xmltvService.getNowNextForChannel(chRow, sources);
+    if (xmltvHit) {
+      res.json({ epg: xmltvHit });
+      return;
+    }
+    if (!epg) {
+      res.json({ epg: null });
       return;
     }
     const info = await epg.getChannelEpg(sources).catch(() => null);
@@ -853,14 +861,25 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
   });
 
   const activeUpdater = updater || new AutoUpdater({ config, logActivity });
+  const xmltvService = new XmltvService({ repo, config, logActivity });
+  const webRemux = new WebRemuxManager({ config, logActivity });
 
-  // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload, Updater)
+  // Serve standard XMLTV EPG feed for Kodi / IPTVnator / Plex / Jellyfin
+  router.get('/xmltv.php', apiReadGuard, (_req, res) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(xmltvService.buildXmltvDocument());
+  });
+
+  // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload, Updater, Relay, XMLTV, Web-Remux)
   router.use(createControlCenterRouter({
     repo,
     scanner,
     config,
     vod,
     updater: activeUpdater,
+    xmltv: xmltvService,
+    webRemux,
     apiReadGuard,
     controlGuard,
     logActivity,

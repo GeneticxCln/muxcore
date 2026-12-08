@@ -30,8 +30,8 @@ const GROUPS: Array<{ title: string; subtitle: string; keys: string[] }> = [
   },
   {
     title: 'Relay, HLS & EPG Streaming',
-    subtitle: 'Signed stream relay, segment proxying, and live Xtream EPG',
-    keys: ['enableStreamRelay', 'relayMaxConcurrent', 'relayProxyHlsSegments', 'xtreamPreferHls', 'enableEpg']
+    subtitle: 'Signed stream relay, 1→N multiplexing, segment proxying, and live Xtream EPG',
+    keys: ['enableStreamRelay', 'relayMaxConcurrent', 'relayMultiplex', 'relayProxyHlsSegments', 'xtreamPreferHls', 'enableEpg']
   },
   {
     title: 'VOD Import & Language Filters',
@@ -194,7 +194,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.1.0'}
+                  Current: v{updater?.currentVersion || '2.2.0'}
                 </span>
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">

@@ -41,6 +41,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction }: CommandP
       { id: 'nav-overview', label: 'Go to Overview & Live Topology', group: 'Navigate', keywords: 'home dashboard topology kpi', icon: Activity, run: () => onNavigate('overview') },
       { id: 'nav-analytics', label: 'Go to Analytics & ECharts Diagrams', group: 'Navigate', keywords: 'charts sankey funnel graphs metrics', icon: BarChart3, run: () => onNavigate('analytics') },
       { id: 'nav-livetv', label: 'Go to Live TV Channels & EPG', group: 'Navigate', keywords: 'tv channels epg stream mpv vlc', icon: Tv, run: () => onNavigate('livetv') },
+      { id: 'nav-guide', label: 'Go to TV Guide & XMLTV EPG', group: 'Navigate', keywords: 'guide xmltv schedule epg timeline', icon: Activity, run: () => onNavigate('guide') },
       { id: 'nav-vod', label: 'Go to Movies & TV Shows (VOD)', group: 'Navigate', keywords: 'movies series shows cinema fts5', icon: Film, run: () => onNavigate('vod') },
       { id: 'nav-sources', label: 'Go to Sources & Probe Lab', group: 'Navigate', keywords: 'probe debug errors urls', icon: Sliders, run: () => onNavigate('sources') },
       { id: 'nav-portals', label: 'Go to VOD Portals Manager', group: 'Navigate', keywords: 'xtream portals import refresh speed', icon: Globe, run: () => onNavigate('portals') },

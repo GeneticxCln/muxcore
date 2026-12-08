@@ -6,6 +6,7 @@ import express from 'express';
 import { parsePortalUrls, fetchXtreamAccountInfo } from '../vod/xtreamVod.js';
 import { SUPPORTED_DOC_EXTS } from '../docCleaner.js';
 import { maskStreamUrl } from './dashboardRoutes.js';
+import { normalizeEpgKey } from '../checker/xmltvService.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,6 +30,7 @@ const EDITABLE_SETTINGS_SCHEMA = {
   enableStreamRelay: { type: 'bool', envKey: 'ENABLE_STREAM_RELAY', label: 'Enable Signed Stream Relay' },
   relayMaxConcurrent: { type: 'int', min: 1, max: 64, envKey: 'RELAY_MAX_CONCURRENT', label: 'Relay Max Concurrent Streams' },
   relayProxyHlsSegments: { type: 'bool', envKey: 'RELAY_PROXY_HLS_SEGMENTS', label: 'Proxy HLS Segments via Relay' },
+  relayMultiplex: { type: 'bool', envKey: 'RELAY_MULTIPLEX', label: 'Multiplex Shared Live Streams (1 -> N Viewers)' },
   vodMinSpeedKbps: { type: 'int', min: 0, max: 50000, envKey: 'VOD_MIN_SPEED_KBPS', label: 'VOD Min Portal Speed (KB/s)' },
   vodIncludeLanguages: { type: 'list', envKey: 'VOD_INCLUDE_LANGUAGES', label: 'VOD Include Languages (csv)' },
   vodExcludeLanguages: { type: 'list', envKey: 'VOD_EXCLUDE_LANGUAGES', label: 'VOD Exclude Languages (csv)' },
@@ -135,6 +137,8 @@ export function createControlCenterRouter({
   config,
   vod = null,
   updater = null,
+  xmltv = null,
+  webRemux = null,
   apiReadGuard,
   controlGuard,
   logActivity,
@@ -182,6 +186,7 @@ export function createControlCenterRouter({
             tail: vodImportJob.logs.slice(-12)
           },
           updater: updater?.getCompactTick?.() || null,
+          relay: req.app?.locals?.executeRelay?.getTelemetry?.() || null,
           health: readHealth ? readHealth() : null
         };
         res.write(`event: tick\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -193,11 +198,13 @@ export function createControlCenterRouter({
     sendSnapshot();
     let timer = null;
     const schedule = () => {
+      const relayActive = (req.app?.locals?.executeRelay?.getTelemetry?.()?.sessions?.length || 0) > 0;
       const busy = Boolean(
         scanner?.getLiveProgress?.()?.running ||
         vodImportJob.running ||
         getDocCleanJob?.()?.running ||
-        updater?.state?.updating
+        updater?.state?.updating ||
+        relayActive
       );
       timer = setTimeout(() => {
         sendSnapshot();
@@ -773,6 +780,212 @@ export function createControlCenterRouter({
       console.error('[updater] Apply update failed:', err.message);
     });
     res.status(202).json({ ok: true, status: 'started', updater: updater.getStatus() });
+  });
+
+  // ---- 9. LIVE ACTIVE STREAMS & RELAY TELEMETRY (Masqueradarr + Dispatcharr) ----
+  router.get('/api/relay/sessions', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const telemetry = req.app?.locals?.executeRelay?.getTelemetry?.() || {
+      activeUpstream: 0,
+      maxConcurrent: config.relayMaxConcurrent || 8,
+      totalViewers: 0,
+      totalBitrateKbps: 0,
+      multiplexedSaves: 0,
+      sessions: []
+    };
+    res.json(telemetry);
+  });
+
+  router.post('/api/relay/sessions/:id/kill', controlGuard, (req, res) => {
+    const killed = req.app?.locals?.executeRelay?.killSession?.(String(req.params.id || ''));
+    if (!killed) {
+      res.status(404).json({ error: 'Active stream session not found' });
+      return;
+    }
+    logActivity(`Disconnected active stream session ${req.params.id}`, 'warn');
+    res.json({ ok: true, id: req.params.id });
+  });
+
+  // ---- 10. RUNTIME QoS LEADERBOARD & PROVIDER MAINTENANCE MODE (Tuliprox) ----
+  router.get('/api/qos', apiReadGuard, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rows = repo.getQosLeaderboard(40).map((r) => ({
+      sourceId: r.source_id,
+      channelName: r.display_name || r.raw_name,
+      resolution: r.resolution || null,
+      host: (() => { try { return new URL(r.url).hostname; } catch { return 'unknown'; } })(),
+      attempts: r.play_attempts,
+      successes: r.play_successes,
+      failures: r.play_failures,
+      failovers: r.failover_events,
+      successRate: r.play_attempts > 0 ? Math.round((r.play_successes / r.play_attempts) * 100) : 0,
+      totalBytes: r.total_bytes,
+      lastPlayedAt: r.last_played_at,
+      lastError: r.last_error
+    }));
+    res.json({
+      leaderboard: rows,
+      mutedHosts: repo.listMutedHosts()
+    });
+  });
+
+  router.get('/api/providers/maintenance', apiReadGuard, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ mutedHosts: repo.listMutedHosts() });
+  });
+
+  router.post('/api/providers/maintenance', controlGuard, (req, res) => {
+    const hostname = String(req.body?.hostname || '').trim().toLowerCase();
+    if (!hostname || !/^[a-z0-9.-]+(?::\d+)?$/.test(hostname)) {
+      res.status(400).json({ error: 'Valid hostname is required' });
+      return;
+    }
+    const cleanHost = hostname.split(':')[0];
+    const muted = Boolean(req.body?.muted);
+    const reason = String(req.body?.reason || '').trim();
+    const result = repo.setHostMuted(cleanHost, muted, reason);
+    logActivity(
+      `Provider host "${cleanHost}" ${muted ? 'placed in maintenance (muted)' : 'restored from maintenance'}`,
+      muted ? 'warn' : 'ok'
+    );
+    res.json({ ok: true, result, mutedHosts: repo.listMutedHosts() });
+  });
+
+  // ---- 11. XMLTV EPG AGGREGATOR & TV GUIDE GRID (Dispatcharr) ----
+  router.get('/api/epg/sources', apiReadGuard, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      sources: repo.listXmltvSources(),
+      refreshing: Boolean(xmltv?.refreshing)
+    });
+  });
+
+  router.post('/api/epg/sources', controlGuard, (req, res) => {
+    const name = String(req.body?.name || '').trim() || 'XMLTV Feed';
+    const url = String(req.body?.url || '').trim();
+    if (!/^https?:\/\/\S+/i.test(url)) {
+      res.status(400).json({ error: 'Valid http(s) XMLTV URL is required' });
+      return;
+    }
+    try {
+      const added = repo.addXmltvSource({ name, url });
+      logActivity(`Added XMLTV EPG source "${added.name}"`, 'ok');
+      res.status(201).json({ ok: true, source: added });
+    } catch (err) {
+      res.status(409).json({ error: err.message });
+    }
+  });
+
+  router.delete('/api/epg/sources/:id', controlGuard, (req, res) => {
+    const ok = repo.deleteXmltvSource(Number(req.params.id));
+    if (!ok) {
+      res.status(404).json({ error: 'XMLTV source not found' });
+      return;
+    }
+    logActivity(`Removed XMLTV EPG source #${req.params.id}`, 'warn');
+    res.json({ ok: true });
+  });
+
+  router.post('/api/epg/refresh', controlGuard, async (_req, res) => {
+    if (!xmltv) {
+      res.status(503).json({ error: 'XMLTV service unavailable' });
+      return;
+    }
+    const result = await xmltv.refreshAll();
+    res.json({ ...result, sources: repo.listXmltvSources() });
+  });
+
+  router.get('/api/epg/guide', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const hours = Math.max(2, Math.min(24, Number.parseInt(req.query.hours, 10) || 6));
+    const nowMs = Date.now();
+    const fromMs = nowMs - 30 * 60 * 1000;
+    const toMs = nowMs + hours * 3600 * 1000;
+    const search = typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : null;
+
+    const chPage = repo.queryChannelsPaginated({ search, page: 1, pageSize: 80, includeHidden: false });
+    const rows = repo.queryGuideWindow({ fromMs, toMs, limit: 8000 });
+    const byKey = new Map();
+    for (const r of rows) {
+      if (!byKey.has(r.channel_key)) byKey.set(r.channel_key, []);
+      byKey.get(r.channel_key).push({
+        title: r.title,
+        description: r.description || '',
+        category: r.category || '',
+        startMs: r.start_ms,
+        endMs: r.end_ms
+      });
+    }
+
+    const channels = (chPage.items || []).map((ch) => {
+      const key = normalizeEpgKey(ch.name);
+      return {
+        id: ch.id,
+        name: ch.name,
+        genre: ch.group || 'General',
+        logo: ch.logo || null,
+        bestSourceId: ch.bestSourceId || ch.streams?.[0]?.id || null,
+        resolution: ch.bestResolution || null,
+        programs: byKey.get(key) || []
+      };
+    });
+
+    // Sort channels with matched EPG programs first so the guide grid is immediately populated
+    channels.sort((a, b) => (b.programs.length > 0 ? 1 : 0) - (a.programs.length > 0 ? 1 : 0));
+
+    res.json({
+      nowMs,
+      fromMs,
+      toMs,
+      totalPrograms: rows.length,
+      sources: repo.listXmltvSources(),
+      channels
+    });
+  });
+
+  // ---- 12. ON-DEMAND FFMPEG WEB-REMUX PREVIEW (Dispatcharr) ----
+  router.get('/api/preview/hls/:sourceId/index.m3u8', apiReadGuard, async (req, res) => {
+    if (!webRemux) {
+      res.status(503).end('web remux unavailable');
+      return;
+    }
+    const sid = Number.parseInt(req.params.sourceId, 10);
+    const src = Number.isInteger(sid) ? repo.getSourceById(sid) : null;
+    if (!src) {
+      res.status(404).end('source not found');
+      return;
+    }
+    const pass = encodeURIComponent(config.adminToken || 'local');
+    const localStreamUrl = `http://127.0.0.1:${config.port}/live/local/${pass}/${src.id}.ts`;
+    try {
+      const session = await webRemux.ensureSession(src.id, localStreamUrl);
+      const playlist = fs.readFileSync(session.playlistPath, 'utf8');
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(playlist);
+    } catch (err) {
+      res.status(502).end(`web remux failed: ${err.message}`);
+    }
+  });
+
+  router.get('/api/preview/hls/:sourceId/:seg', apiReadGuard, (req, res) => {
+    if (!webRemux) {
+      res.status(503).end('web remux unavailable');
+      return;
+    }
+    const segPath = webRemux.getSegmentPath(req.params.sourceId, req.params.seg);
+    if (!segPath) {
+      res.status(404).end('segment not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'video/mp2t');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(segPath);
+  });
+
+  router.delete('/api/preview/hls/:sourceId', controlGuard, (req, res) => {
+    webRemux?.stop?.(req.params.sourceId);
+    res.json({ ok: true });
   });
 
   return router;

@@ -981,22 +981,47 @@ export class AddonRepository {
     const videoClause = this._activeVideoClause('sources');
     const rows = this.db
       .prepare(`
-        SELECT id, url, raw_name, raw_group, headers_json, source_type, stage,
-               latency_ms, resolution, video_codec, audio_codec,
-               consecutive_failures, playable_verified_at, present_in_doc, hls_sibling_ok
-        FROM sources
-        WHERE channel_id = ? AND is_active = 1${videoClause}
+        SELECT s.id, s.url, s.raw_name, s.raw_group, s.raw_tvg_id, s.headers_json, s.source_type, s.stage,
+               s.latency_ms, s.resolution, s.video_codec, s.audio_codec,
+               s.consecutive_failures, s.playable_verified_at, s.present_in_doc, s.hls_sibling_ok,
+               q.play_attempts, q.play_successes, q.play_failures, q.failover_events
+        FROM sources s
+        LEFT JOIN source_qos q ON q.source_id = s.id
+        WHERE s.channel_id = ? AND s.is_active = 1${videoClause.replaceAll('sources.', 's.')}
       `)
       .all(channelId);
 
-    // Deterministic ranking: freshly verified playable -> higher resolution -> lowest latency -> id
-    return rows.sort((a, b) => {
+    const mutedSet = this.getMutedHostSet();
+    const isMutedRow = (r) => {
+      if (mutedSet.size === 0) return false;
+      try { return mutedSet.has(new URL(r.url).hostname.toLowerCase()); } catch { return false; }
+    };
+
+    // Prefer non-muted mirrors when available; fall back to muted only if all mirrors are muted
+    const unmuted = rows.filter((r) => !isMutedRow(r));
+    const candidates = unmuted.length > 0 ? unmuted : rows;
+
+    const qosTier = (r) => {
+      const attempts = Number(r.play_attempts) || 0;
+      if (attempts < 2) return 0; // Neutral until at least 2 real playbacks
+      const successes = Number(r.play_successes) || 0;
+      const rate = successes / attempts;
+      if (rate >= 0.85) return 1; // Proven reliable
+      if (rate <= 0.4) return -1; // Proven flaky
+      return 0;
+    };
+
+    // Deterministic ranking: freshly verified playable -> QoS proven tier -> higher resolution -> lowest latency -> id
+    return candidates.sort((a, b) => {
       const aFresh = a.consecutive_failures === 0 && a.stage === 'playable' ? 0 : 1;
       const bFresh = b.consecutive_failures === 0 && b.stage === 'playable' ? 0 : 1;
       if (aFresh !== bFresh) return aFresh - bFresh;
 
       const stageDiff = (STAGE_RANK[b.stage] ?? 0) - (STAGE_RANK[a.stage] ?? 0);
       if (stageDiff !== 0) return stageDiff;
+
+      const qosDiff = qosTier(b) - qosTier(a);
+      if (qosDiff !== 0) return qosDiff;
 
       const resDiff = parseResolutionHeight(b.resolution) - parseResolutionHeight(a.resolution);
       if (resDiff !== 0) return resDiff;
@@ -1295,6 +1320,7 @@ export class AddonRepository {
         isFavorite: ch.is_favorite === 1,
         isGroupHidden: ch.is_group_hidden === 1,
         streamCount: streams.length,
+        bestSourceId: best?.id || null,
         bestResolution: best?.resolution || null,
         bestLatencyMs: best?.latency_ms ?? null,
         bestVideoCodec: best?.video_codec || null,
@@ -1500,5 +1526,161 @@ export class AddonRepository {
       WHERE ${where.join(' AND ')}
       ORDER BY c.group_name COLLATE NOCASE ASC, c.display_name COLLATE NOCASE ASC, s.id ASC
     `).all(...params);
+  }
+
+  // ---- Runtime QoS Playback Telemetry (Tuliprox-style) ----
+
+  recordPlaybackEvent(sourceId, { ok = true, failedOver = false, bytes = 0, error = null } = {}) {
+    const sid = Number(sourceId);
+    if (!Number.isInteger(sid) || sid <= 0) return;
+    const nowIso = new Date().toISOString();
+    try {
+      this.db.prepare(`
+        INSERT INTO source_qos (
+          source_id, play_attempts, play_successes, play_failures, failover_events,
+          total_bytes, last_played_at, last_error, updated_at
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_id) DO UPDATE SET
+          play_attempts = play_attempts + 1,
+          play_successes = play_successes + excluded.play_successes,
+          play_failures = play_failures + excluded.play_failures,
+          failover_events = failover_events + excluded.failover_events,
+          total_bytes = total_bytes + excluded.total_bytes,
+          last_played_at = excluded.last_played_at,
+          last_error = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_error ELSE last_error END,
+          updated_at = excluded.updated_at
+      `).run(
+        sid,
+        ok ? 1 : 0,
+        ok ? 0 : 1,
+        failedOver ? 1 : 0,
+        Math.max(0, Math.floor(Number(bytes) || 0)),
+        nowIso,
+        error ? String(error).slice(0, 240) : null,
+        nowIso
+      );
+    } catch {
+      // Ignore if source was pruned concurrently
+    }
+  }
+
+  getQosLeaderboard(limit = 30) {
+    return this.db.prepare(`
+      SELECT q.*, s.raw_name, s.url, s.resolution, s.channel_id, c.display_name
+      FROM source_qos q
+      JOIN sources s ON s.id = q.source_id
+      LEFT JOIN channels c ON c.id = s.channel_id
+      ORDER BY q.play_attempts DESC, q.play_successes DESC
+      LIMIT ?
+    `).all(Math.max(1, Math.min(200, limit)));
+  }
+
+  // ---- Provider Maintenance / Mute Mode (Tuliprox-style) ----
+
+  getMutedHostSet() {
+    const rows = this.db.prepare(`SELECT hostname FROM provider_maintenance`).all();
+    return new Set(rows.map((r) => String(r.hostname).toLowerCase()));
+  }
+
+  listMutedHosts() {
+    return this.db.prepare(`SELECT hostname, reason, muted_at FROM provider_maintenance ORDER BY muted_at DESC`).all();
+  }
+
+  setHostMuted(hostname, muted, reason = '') {
+    const clean = String(hostname || '').trim().toLowerCase();
+    if (!clean) return null;
+    if (muted) {
+      const nowIso = new Date().toISOString();
+      this.db.prepare(`
+        INSERT INTO provider_maintenance (hostname, reason, muted_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(hostname) DO UPDATE SET reason = excluded.reason, muted_at = excluded.muted_at
+      `).run(clean, String(reason || '').slice(0, 200), nowIso);
+      return { hostname: clean, muted: true, reason: String(reason || '').slice(0, 200), muted_at: nowIso };
+    }
+    this.db.prepare(`DELETE FROM provider_maintenance WHERE hostname = ?`).run(clean);
+    return { hostname: clean, muted: false };
+  }
+
+  // ---- XMLTV EPG Sources & Programs (Dispatcharr-style) ----
+
+  listXmltvSources() {
+    return this.db.prepare(`
+      SELECT id, name, url, enabled, last_fetched_at, last_program_count, last_error, created_at
+      FROM xmltv_sources
+      ORDER BY id ASC
+    `).all();
+  }
+
+  addXmltvSource({ name, url }) {
+    const nowIso = new Date().toISOString();
+    const res = this.db.prepare(`
+      INSERT INTO xmltv_sources (name, url, enabled, created_at)
+      VALUES (?, ?, 1, ?)
+    `).run(String(name || 'XMLTV Feed').trim().slice(0, 120), String(url).trim(), nowIso);
+    return this.db.prepare(`SELECT * FROM xmltv_sources WHERE id = ?`).get(Number(res.lastInsertRowid));
+  }
+
+  deleteXmltvSource(id) {
+    const res = this.db.prepare(`DELETE FROM xmltv_sources WHERE id = ?`).run(Number(id));
+    return res.changes > 0;
+  }
+
+  replaceXmltvPrograms(sourceId, programs, { error = null } = {}) {
+    const nowIso = new Date().toISOString();
+    return this.runInTransaction(() => {
+      if (error) {
+        this.db.prepare(`
+          UPDATE xmltv_sources SET last_fetched_at = ?, last_error = ? WHERE id = ?
+        `).run(nowIso, String(error).slice(0, 300), Number(sourceId));
+        return 0;
+      }
+      this.db.prepare(`DELETE FROM epg_programs WHERE source_id = ?`).run(Number(sourceId));
+      const ins = this.db.prepare(`
+        INSERT INTO epg_programs (source_id, channel_key, channel_name, title, description, category, start_ms, end_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const p of programs) {
+        ins.run(
+          Number(sourceId),
+          p.channelKey,
+          p.channelName,
+          p.title,
+          p.description || null,
+          p.category || null,
+          p.startMs,
+          p.endMs
+        );
+      }
+      this.db.prepare(`
+        UPDATE xmltv_sources
+        SET last_fetched_at = ?, last_program_count = ?, last_error = NULL
+        WHERE id = ?
+      `).run(nowIso, programs.length, Number(sourceId));
+      return programs.length;
+    });
+  }
+
+  queryEpgForKeys(keys, { fromMs = Date.now() - 3600000, toMs = Date.now() + 8 * 3600000 } = {}) {
+    const cleanKeys = [...new Set((keys || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean))];
+    if (cleanKeys.length === 0) return [];
+    const placeholders = cleanKeys.map(() => '?').join(',');
+    return this.db.prepare(`
+      SELECT channel_key, channel_name, title, description, category, start_ms, end_ms
+      FROM epg_programs
+      WHERE channel_key IN (${placeholders}) AND end_ms >= ? AND start_ms <= ?
+      ORDER BY start_ms ASC
+      LIMIT 400
+    `).all(...cleanKeys, fromMs, toMs);
+  }
+
+  queryGuideWindow({ fromMs = Date.now() - 1800000, toMs = Date.now() + 6 * 3600000, limit = 5000 } = {}) {
+    return this.db.prepare(`
+      SELECT channel_key, channel_name, title, description, category, start_ms, end_ms
+      FROM epg_programs
+      WHERE end_ms >= ? AND start_ms <= ?
+      ORDER BY channel_key ASC, start_ms ASC
+      LIMIT ?
+    `).all(fromMs, toMs, limit);
   }
 }

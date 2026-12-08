@@ -76,7 +76,7 @@ export function loadConfig(env = process.env) {
     // Grouping & Stremio
     addonId: env.ADDON_ID || 'local.doc.iptv.addon',
     addonName: env.ADDON_NAME || 'Doc M3U IPTV',
-    addonVersion: '2.1.0',
+    addonVersion: '2.2.0',
     idPrefix: env.ID_PREFIX || 'docsrc_',
     groupingMode,
     catalogPageSize: parseIntClamped(env.CATALOG_PAGE_SIZE, 100, 10, 200),
@@ -104,6 +104,7 @@ export function loadConfig(env = process.env) {
     enableStreamRelay: parseBool(env.ENABLE_STREAM_RELAY, false),
     relayMaxConcurrent: parseIntClamped(env.RELAY_MAX_CONCURRENT, 8, 1, 64),
     relayProxyHlsSegments: parseBool(env.RELAY_PROXY_HLS_SEGMENTS, true),
+    relayMultiplex: parseBool(env.RELAY_MULTIPLEX, true),
     enableCinemetaLookup: parseBool(env.ENABLE_CINEMETA_LOOKUP, true),
     xtreamApiMaxBytes: parseIntClamped(env.XTREAM_API_MAX_BYTES, 16 * 1024 * 1024, 512 * 1024, 64 * 1024 * 1024),
     remoteM3uMaxBytes: parseIntClamped(env.REMOTE_M3U_MAX_BYTES, 512 * 1024, 4096, 10 * 1024 * 1024),
@@ -168,7 +169,7 @@ export function loadConfig(env = process.env) {
           const overrideKeys = [
             'minLiveHeight', 'requireVideoStream', 'filterPromoDividers', 'filterVodInLiveTv',
             'xtreamPreferHls', 'enableEpg', 'enableStreamRelay', 'relayMaxConcurrent',
-            'relayProxyHlsSegments', 'vodMinSpeedKbps', 'vodIncludeLanguages', 'vodExcludeLanguages',
+            'relayProxyHlsSegments', 'relayMultiplex', 'vodMinSpeedKbps', 'vodIncludeLanguages', 'vodExcludeLanguages',
             'groupingMode', 'httpConcurrency', 'playbackConcurrency', 'scanIntervalMinutes',
             'smartStartupScan', 'autoRegenerateDoc', 'autoGenerateWorkingDocs',
             'autoUpdateEnabled', 'autoUpdateInstall', 'autoUpdateIntervalHours'

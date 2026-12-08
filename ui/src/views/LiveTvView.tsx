@@ -92,14 +92,16 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     load();
   }, [load]);
 
+  const getSourceId = (ch: ChannelItem) => ch.bestSourceId ?? ch.streams?.[0]?.id ?? null;
+
   const toggleFavorite = async (ch: ChannelItem) => {
-    const next = !ch.is_favorite;
+    const next = !ch.isFavorite;
     try {
       await apiFetch(`/api/channels/${encodeURIComponent(ch.id)}/favorite`, {
         method: 'POST',
         json: { favorite: next }
       });
-      setItems((prev) => prev.map((c) => (c.id === ch.id ? { ...c, is_favorite: next ? 1 : 0 } : c)));
+      setItems((prev) => prev.map((c) => (c.id === ch.id ? { ...c, isFavorite: next } : c)));
       onToast(`${next ? 'Pinned' : 'Unpinned'} "${cleanDisplayName(ch.name)}"`, 'ok');
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -107,14 +109,15 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   };
 
   const launchExternal = async (player: 'mpv' | 'vlc', ch: ChannelItem) => {
-    if (!ch.best_source_id) {
+    const sid = getSourceId(ch);
+    if (!sid) {
       onToast('No active source ID available for this channel', 'warn');
       return;
     }
     try {
       await apiFetch('/api/play-external', {
         method: 'POST',
-        json: { player, kind: 'live', id: String(ch.best_source_id), title: cleanDisplayName(ch.name) }
+        json: { player, kind: 'live', id: String(sid), title: cleanDisplayName(ch.name) }
       });
       onToast(`Launched ${player.toUpperCase()} for "${cleanDisplayName(ch.name)}"`, 'ok');
     } catch (err) {
@@ -123,11 +126,12 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   };
 
   const probeChannel = async (ch: ChannelItem) => {
-    if (!ch.best_source_id) return;
-    setProbingId(ch.best_source_id);
+    const sid = getSourceId(ch);
+    if (!sid) return;
+    setProbingId(sid);
     try {
       const res = await apiFetch<{ result: { stage: string; resolution?: string; error?: string } }>(
-        `/api/sources/${ch.best_source_id}/probe`,
+        `/api/sources/${sid}/probe`,
         { method: 'POST' }
       );
       const r = res.result;
@@ -167,7 +171,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     }
   };
 
-  const visibleItems = favoritesOnly ? items.filter((c) => Boolean(c.is_favorite)) : items;
+  const visibleItems = favoritesOnly ? items.filter((c) => Boolean(c.isFavorite)) : items;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
@@ -257,10 +261,11 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
           {visibleItems.map((ch) => {
             const displayName = cleanDisplayName(ch.name);
             const showLogo = Boolean(ch.logo && !brokenLogos[ch.id]);
+            const sid = getSourceId(ch);
             const resBadgeClass =
-              ch.best_resolution && /2160|4k|3840/i.test(ch.best_resolution)
+              ch.bestResolution && /2160|4k|3840/i.test(ch.bestResolution)
                 ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
-                : ch.best_resolution && /1080/i.test(ch.best_resolution)
+                : ch.bestResolution && /1080/i.test(ch.bestResolution)
                   ? 'bg-sky-500/15 border-sky-500/30 text-sky-300'
                   : 'bg-emerald-500/12 border-emerald-500/25 text-emerald-300';
             return (
@@ -295,45 +300,45 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                       <button
                         onClick={() => toggleFavorite(ch)}
                         className={`shrink-0 p-0.5 transition cursor-pointer ${
-                          ch.is_favorite ? 'text-amber-400' : 'text-zinc-600 hover:text-zinc-300'
+                          ch.isFavorite ? 'text-amber-400' : 'text-zinc-600 hover:text-zinc-300'
                         }`}
-                        title={ch.is_favorite ? 'Unpin favorite' : 'Pin to favorites'}
+                        title={ch.isFavorite ? 'Unpin favorite' : 'Pin to favorites'}
                       >
-                        <Star className={`w-3.5 h-3.5 ${ch.is_favorite ? 'fill-amber-400' : ''}`} />
+                        <Star className={`w-3.5 h-3.5 ${ch.isFavorite ? 'fill-amber-400' : ''}`} />
                       </button>
                     </div>
-                    <div className="text-[11px] text-zinc-500 truncate mt-0.5">{ch.genre || 'General'}</div>
+                    <div className="text-[11px] text-zinc-500 truncate mt-0.5">{ch.group || ch.genre || 'General'}</div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                      {ch.best_resolution && (
+                      {ch.bestResolution && (
                         <span className={`rounded border px-1.5 py-0.5 text-[10px] font-mono ${resBadgeClass}`}>
-                          {ch.best_resolution}
+                          {ch.bestResolution}
                         </span>
                       )}
-                      {ch.best_codec && (
+                      {ch.bestVideoCodec && (
                         <span className="rounded bg-zinc-900 border border-zinc-800 px-1.5 py-0.5 text-[10px] font-mono text-zinc-400 uppercase">
-                          {ch.best_codec}
+                          {ch.bestVideoCodec}
                         </span>
                       )}
                       <span className="rounded bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
-                        {ch.stream_count ?? 1}x
+                        {ch.streamCount ?? 1}x
                       </span>
-                      {ch.best_latency_ms ? (
-                        <span className="text-[10px] font-mono text-zinc-500">{ch.best_latency_ms}ms</span>
+                      {ch.bestLatencyMs ? (
+                        <span className="text-[10px] font-mono tabular-nums text-zinc-500">{ch.bestLatencyMs}ms</span>
                       ) : null}
                     </div>
                   </div>
                 </div>
 
                 {/* Action Row */}
-                <div className="mt-3 pt-2.5 border-t border-zinc-900 flex flex-wrap items-center gap-1.5">
+                <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center gap-1.5">
                   <button
                     onClick={() =>
-                      ch.best_source_id &&
+                      sid &&
                       onPreview({
                         kind: 'live',
-                        id: String(ch.best_source_id),
+                        id: String(sid),
                         title: displayName,
-                        subtitle: `${ch.genre || 'Live TV'} · ${ch.best_resolution || 'Stream'}`
+                        subtitle: `${ch.group || ch.genre || 'Live TV'} · ${ch.bestResolution || 'Stream'}`
                       })
                     }
                     className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/35 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 transition cursor-pointer"
@@ -363,11 +368,11 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                   </button>
                   <button
                     onClick={() => probeChannel(ch)}
-                    disabled={probingId === ch.best_source_id}
+                    disabled={probingId === sid}
                     className="ml-auto rounded-md border border-zinc-800 bg-black px-2 py-1 text-[11px] text-zinc-400 hover:text-amber-300 transition cursor-pointer"
                     title="Run live 4-stage probe"
                   >
-                    <RefreshCw className={`w-3 h-3 ${probingId === ch.best_source_id ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3 h-3 ${probingId === sid ? 'animate-spin' : ''}`} />
                   </button>
                 </div>
               </div>

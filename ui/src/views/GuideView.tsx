@@ -1,0 +1,363 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  CalendarClock,
+  Copy,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Tv
+} from 'lucide-react';
+import { apiFetch, avatarGradient, cleanDisplayName, copyToClipboard, fmtRelativeTime, getBootstrapMeta, makeInitials } from '../lib/api';
+import type { PreviewTarget } from '../components/HlsPreviewModal';
+
+interface GuideViewProps {
+  onPreview: (target: PreviewTarget) => void;
+  onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
+}
+
+interface XmltvSource {
+  id: number;
+  name: string;
+  url: string;
+  enabled: number;
+  last_fetched_at: string | null;
+  last_program_count: number;
+  last_error: string | null;
+}
+
+interface GuideChannel {
+  id: string;
+  name: string;
+  genre: string;
+  logo: string | null;
+  bestSourceId: number | null;
+  resolution: string | null;
+  programs: Array<{
+    title: string;
+    description: string;
+    category: string;
+    startMs: number;
+    endMs: number;
+  }>;
+}
+
+interface GuidePayload {
+  nowMs: number;
+  fromMs: number;
+  toMs: number;
+  totalPrograms: number;
+  sources: XmltvSource[];
+  channels: GuideChannel[];
+}
+
+function fmtHm(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function GuideView({ onPreview, onToast }: GuideViewProps) {
+  const [guide, setGuide] = useState<GuidePayload | null>(null);
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [newName, setNewName] = useState('');
+  const [newUrl, setNewUrl] = useState('');
+  const [adding, setAdding] = useState(false);
+
+  const meta = getBootstrapMeta();
+  const xmltvOutUrl = `${meta.serverBase}/xmltv.php`;
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 220);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams({ hours: '6' });
+      if (debouncedSearch) qs.set('search', debouncedSearch);
+      const res = await apiFetch<GuidePayload>(`/api/epg/guide?${qs.toString()}`);
+      setGuide(res);
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedSearch, onToast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const addSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newUrl.trim()) return;
+    setAdding(true);
+    try {
+      await apiFetch('/api/epg/sources', {
+        method: 'POST',
+        json: { name: newName.trim() || 'XMLTV Feed', url: newUrl.trim() }
+      });
+      onToast('Added XMLTV EPG source — click Refresh Feeds to import programs', 'ok');
+      setNewName('');
+      setNewUrl('');
+      load();
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const deleteSource = async (id: number) => {
+    try {
+      await apiFetch(`/api/epg/sources/${id}`, { method: 'DELETE' });
+      onToast('Removed XMLTV source', 'warn');
+      load();
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    }
+  };
+
+  const refreshFeeds = async () => {
+    setRefreshing(true);
+    try {
+      const res = await apiFetch<{ results?: Array<{ name: string; ok: boolean; count?: number; error?: string }> }>(
+        '/api/epg/refresh',
+        { method: 'POST' }
+      );
+      const imported = (res.results || []).reduce((acc, r) => acc + (r.count || 0), 0);
+      onToast(`XMLTV refresh complete: ${imported.toLocaleString()} programs indexed`, 'ok');
+      load();
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const fromMs = guide?.fromMs || Date.now() - 1800000;
+  const toMs = guide?.toMs || Date.now() + 6 * 3600000;
+  const spanMs = Math.max(1, toMs - fromMs);
+  const nowPct = Math.max(0, Math.min(100, (((guide?.nowMs || Date.now()) - fromMs) / spanMs) * 100));
+
+  // Build hourly tick markers
+  const ticks: Array<{ ms: number; pct: number }> = [];
+  const firstHour = Math.ceil(fromMs / 3600000) * 3600000;
+  for (let t = firstHour; t < toMs; t += 3600000) {
+    ticks.push({ ms: t, pct: ((t - fromMs) / spanMs) * 100 });
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* XMLTV Source Manager */}
+      <section className="oled-card rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <CalendarClock className="w-5 h-5 text-sky-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">XMLTV EPG Aggregator &amp; Unified Guide</h2>
+              <p className="text-xs text-zinc-500">
+                Ingest external <code className="text-zinc-300">.xml</code> / <code className="text-zinc-300">.xml.gz</code> feeds,
+                auto-match to Live TV channels, and export unified <code className="text-zinc-300">/xmltv.php</code>
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={async () => {
+                await copyToClipboard(xmltvOutUrl);
+                onToast('Copied /xmltv.php EPG URL', 'ok');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-black px-3 py-1.5 text-xs text-zinc-300 hover:text-sky-300 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" /> Copy /xmltv.php
+            </button>
+            <button
+              onClick={refreshFeeds}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-sky-400 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              {refreshing ? 'Fetching XMLTV…' : 'Refresh All Feeds'}
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={addSource} className="flex flex-wrap gap-2">
+          <input
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Feed name (e.g. UK/US Guide)"
+            className="w-48 rounded-lg border border-white/[0.08] bg-black px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+          />
+          <input
+            value={newUrl}
+            onChange={(e) => setNewUrl(e.target.value)}
+            placeholder="https://example.org/epg.xml.gz"
+            className="flex-1 min-w-[240px] rounded-lg border border-white/[0.08] bg-black px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+          />
+          <button
+            type="submit"
+            disabled={adding || !newUrl.trim()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add XMLTV Feed
+          </button>
+        </form>
+
+        {(guide?.sources || []).length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
+            {guide!.sources.map((src) => (
+              <div
+                key={src.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-black/60 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-zinc-200 truncate">{src.name}</div>
+                  <div className="text-[10px] font-mono text-zinc-500 truncate">
+                    {src.last_program_count.toLocaleString()} programs · {fmtRelativeTime(src.last_fetched_at)}
+                    {src.last_error ? ` · Err: ${src.last_error}` : ''}
+                  </div>
+                </div>
+                <button
+                  onClick={() => deleteSource(src.id)}
+                  className="text-zinc-500 hover:text-rose-400 p-1 cursor-pointer"
+                  title="Remove XMLTV source"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Search & Timeline Grid */}
+      <section className="oled-card rounded-xl overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] p-3">
+          <div className="relative flex-1 min-w-[200px] max-w-md">
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter TV Guide channels…"
+              className="w-full rounded-lg border border-white/[0.08] bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-sky-500/60"
+            />
+          </div>
+          <span className="font-mono text-xs text-zinc-500">
+            {(guide?.totalPrograms ?? 0).toLocaleString()} programs in 6h window
+          </span>
+        </div>
+
+        {/* Time Ruler */}
+        <div className="flex border-b border-white/[0.06] bg-[#040507] text-[10px] font-mono text-zinc-500">
+          <div className="w-52 shrink-0 px-3 py-2 border-r border-white/[0.06]">CHANNEL</div>
+          <div className="relative flex-1 h-8">
+            {ticks.map((tk) => (
+              <div
+                key={tk.ms}
+                style={{ left: `${tk.pct}%` }}
+                className="absolute top-0 bottom-0 border-l border-white/[0.06] pl-1.5 flex items-center"
+              >
+                {fmtHm(tk.ms)}
+              </div>
+            ))}
+            <div
+              style={{ left: `${nowPct}%` }}
+              className="absolute top-0 bottom-0 w-0.5 bg-sky-400 shadow-[0_0_8px_#38bdf8]"
+              title="Current time"
+            />
+          </div>
+        </div>
+
+        {/* Channel Rows */}
+        <div className="max-h-[600px] overflow-y-auto divide-y divide-white/[0.05]">
+          {loading ? (
+            <div className="py-12 text-center text-xs text-zinc-500">Loading TV Guide…</div>
+          ) : (guide?.channels || []).length === 0 ? (
+            <div className="py-12 text-center text-xs text-zinc-500">
+              <Tv className="w-7 h-7 mx-auto text-zinc-700 mb-2" />
+              No active channels found
+            </div>
+          ) : (
+            guide!.channels.map((ch) => {
+              const name = cleanDisplayName(ch.name);
+              return (
+                <div key={ch.id} className="flex items-stretch hover:bg-white/[0.02]">
+                  <button
+                    onClick={() =>
+                      ch.bestSourceId &&
+                      onPreview({
+                        kind: 'live',
+                        id: String(ch.bestSourceId),
+                        title: name,
+                        subtitle: `${ch.genre} · ${ch.resolution || 'Live'}`
+                      })
+                    }
+                    className="w-52 shrink-0 flex items-center gap-2.5 px-3 py-2.5 border-r border-white/[0.06] text-left group cursor-pointer"
+                  >
+                    <div
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-gradient-to-br text-[10px] font-bold ${avatarGradient(
+                        name
+                      )}`}
+                    >
+                      {makeInitials(name)}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-sky-300">
+                        {name}
+                      </div>
+                      <div className="text-[10px] text-zinc-500 truncate">{ch.genre}</div>
+                    </div>
+                    <Play className="w-3.5 h-3.5 text-zinc-600 group-hover:text-sky-400 shrink-0" />
+                  </button>
+
+                  <div className="relative flex-1 min-h-[52px]">
+                    <div
+                      style={{ left: `${nowPct}%` }}
+                      className="pointer-events-none absolute top-0 bottom-0 w-px bg-sky-500/35 z-10"
+                    />
+                    {ch.programs.length === 0 ? (
+                      <div className="flex h-full items-center px-3 text-[11px] text-zinc-600 italic">
+                        No XMLTV schedule matched — add an XMLTV feed above or view Xtream EPG in Live TV
+                      </div>
+                    ) : (
+                      ch.programs.map((p, idx) => {
+                        const left = Math.max(0, ((p.startMs - fromMs) / spanMs) * 100);
+                        const right = Math.min(100, ((p.endMs - fromMs) / spanMs) * 100);
+                        const width = Math.max(2, right - left);
+                        const isLiveNow = p.startMs <= (guide?.nowMs || Date.now()) && p.endMs > (guide?.nowMs || Date.now());
+                        return (
+                          <div
+                            key={idx}
+                            style={{ left: `${left}%`, width: `${width}%` }}
+                            title={`${p.title} (${fmtHm(p.startMs)} – ${fmtHm(p.endMs)})${p.description ? `\n${p.description}` : ''}`}
+                            className={`absolute top-1.5 bottom-1.5 rounded-md border px-2 py-1 overflow-hidden ${
+                              isLiveNow
+                                ? 'border-sky-400/45 bg-sky-500/15 text-sky-100'
+                                : 'border-white/[0.08] bg-white/[0.03] text-zinc-300'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold truncate">{p.title}</div>
+                            <div className="text-[9px] font-mono text-zinc-400 truncate">
+                              {fmtHm(p.startMs)}–{fmtHm(p.endMs)}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

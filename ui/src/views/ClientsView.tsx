@@ -1,4 +1,4 @@
-import { Copy, Download, ExternalLink, MonitorPlay, Tv, Zap } from 'lucide-react';
+import { Copy, Download, ExternalLink, MonitorPlay, RadioTower, Tv, Zap } from 'lucide-react';
 import type { StatusResponse } from '../types';
 import { copyToClipboard, fmtNum, getApiBase, getBootstrapMeta } from '../lib/api';
 
@@ -12,6 +12,7 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
   const base = getApiBase() || meta.serverBase;
   const xtreamHost = meta.serverBase;
   const m3uUrl = `${meta.serverBase}/get.php?username=local&password=local&type=m3u_plus&output=ts`;
+  const xmltvUrl = `${meta.serverBase}/xmltv.php`;
   const tunnelUrl = status?.tunnel?.manifestUrl || null;
 
   const copy = async (val: string, label: string) => {
@@ -21,7 +22,7 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
 
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Stremio */}
         <section className="oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-5 space-y-4">
           <div className="space-y-2">
@@ -126,6 +127,38 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
               className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-black py-2 text-xs text-zinc-300 hover:bg-zinc-900 cursor-pointer"
             >
               <Copy className="w-3 h-3" /> Copy M3U+
+            </button>
+          </div>
+        </section>
+
+        {/* Plex / Jellyfin / Emby (HDHomeRun Tuner) */}
+        <section className="oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-5 space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-amber-400">
+              <RadioTower className="w-5 h-5" />
+              <h2 className="text-base font-bold text-zinc-100">Plex / Jellyfin / Emby (HDHomeRun)</h2>
+            </div>
+            <p className="text-xs text-zinc-400">
+              Built-in HDHomeRun tuner emulation (<code className="text-zinc-200">/discover.json</code> &amp; <code className="text-zinc-200">/lineup.json</code>) + unified <code className="text-zinc-200">/xmltv.php</code> EPG for native Live TV &amp; DVR.
+            </p>
+            <div className="rounded-lg border border-white/[0.06] bg-black p-3 font-mono text-[11px] space-y-1 text-zinc-300">
+              <div className="truncate"><span className="text-zinc-500">Tuner URL:</span> {xtreamHost}</div>
+              <div className="truncate"><span className="text-zinc-500">XMLTV EPG:</span> {xmltvUrl}</div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={() => copy(xtreamHost, 'HDHomeRun Tuner URL')}
+              className="flex items-center justify-center gap-1 rounded-lg bg-amber-500/20 border border-amber-500/40 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/30 cursor-pointer"
+            >
+              <Copy className="w-3 h-3" /> Copy Tuner URL
+            </button>
+            <button
+              onClick={() => copy(xmltvUrl, 'XMLTV EPG URL')}
+              className="flex items-center justify-center gap-1 rounded-lg border border-zinc-800 bg-black py-2 text-xs text-zinc-300 hover:bg-zinc-900 cursor-pointer"
+            >
+              <Copy className="w-3 h-3" /> Copy XMLTV
             </button>
           </div>
         </section>

@@ -9,6 +9,7 @@ import { HlsPreviewModal, type PreviewTarget } from './components/HlsPreviewModa
 import { OverviewView } from './views/OverviewView';
 import { AnalyticsView } from './views/AnalyticsView';
 import { LiveTvView } from './views/LiveTvView';
+import { GuideView } from './views/GuideView';
 import { VodView } from './views/VodView';
 import { SourcesView } from './views/SourcesView';
 import { PortalsView } from './views/PortalsView';
@@ -22,6 +23,7 @@ const VALID_TABS = new Set<TabId>([
   'overview',
   'analytics',
   'livetv',
+  'guide',
   'vod',
   'sources',
   'portals',
@@ -283,13 +285,16 @@ export function App() {
             <OverviewView
               status={status}
               charts={charts}
+              relay={tick?.relay || null}
               onNavigate={navigate}
               onInsightAction={handleInsightAction}
               onErrorClick={handleErrorClick}
+              onToast={toast}
             />
           )}
           {activeTab === 'analytics' && <AnalyticsView charts={charts} onErrorClick={handleErrorClick} />}
           {activeTab === 'livetv' && <LiveTvView onPreview={setPreviewTarget} onToast={toast} />}
+          {activeTab === 'guide' && <GuideView onPreview={setPreviewTarget} onToast={toast} />}
           {activeTab === 'vod' && <VodView onPreview={setPreviewTarget} onToast={toast} />}
           {activeTab === 'sources' && (
             <SourcesView
@@ -304,7 +309,7 @@ export function App() {
           {activeTab === 'docs' && (
             <DocsToolsView sseTick={tick} onToast={toast} onRefreshGlobal={fetchGlobal} />
           )}
-          {activeTab === 'scans' && <ScansView status={status} />}
+          {activeTab === 'scans' && <ScansView status={status} onToast={toast} />}
           {activeTab === 'services' && <ServicesView activity={status?.activity || []} onToast={toast} />}
           {activeTab === 'clients' && <ClientsView status={status} onToast={toast} />}
           {activeTab === 'settings' && (

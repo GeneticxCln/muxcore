@@ -5,7 +5,8 @@ import { MobileMenuButton } from './Sidebar';
 const TAB_TITLES: Record<TabId, { title: string; subtitle: string }> = {
   overview: { title: 'Command Center Overview', subtitle: 'Real-time pipeline topology, KPIs & smart diagnostics' },
   analytics: { title: 'Analytics & Diagrams', subtitle: '4-stage Sankey funnel, scan telemetry, codecs & portal benchmarks' },
-  livetv: { title: 'Live TV Catalog', subtitle: 'Verified channels with local EPG, favorites, HLS preview & MPV/VLC launch' },
+  livetv: { title: 'Live TV Catalog', subtitle: 'Verified channels with local EPG, favorites, HLS/FFmpeg preview & MPV/VLC launch' },
+  guide: { title: 'TV Guide & XMLTV Aggregator', subtitle: '6-hour EPG timeline, XMLTV .xml/.xml.gz ingestion & unified /xmltv.php export' },
   vod: { title: 'Movies & TV Shows', subtitle: 'SQLite FTS5 instant VOD browser with episode inspector & native playback' },
   sources: { title: 'Sources & Probe Lab', subtitle: 'Inspect all indexed URLs, filter errors & run live 4-stage FFmpeg probes' },
   portals: { title: 'VOD Portals Studio', subtitle: 'Manage Xtream credentials, benchmark speeds & trigger in-app VOD imports' },
