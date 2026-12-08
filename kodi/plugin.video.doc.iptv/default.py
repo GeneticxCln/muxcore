@@ -475,9 +475,11 @@ def router():
     action = params.get('action', '')
 
     if action == 'oled_ui' or (not action and use_oled_ui()):
-        from oled_ui import launch_oled_ui
-        launch_oled_ui()
-        xbmcplugin.endOfDirectory(HANDLE, succeeded=False, cacheToDisc=False)
+        # End the plugin directory FIRST so Kodi dismisses DialogBusy before WindowXML activates.
+        xbmcplugin.endOfDirectory(HANDLE, succeeded=False, updateListing=False, cacheToDisc=False)
+        xbmc.executebuiltin('Dialog.Close(busydialog,true)')
+        xbmc.executebuiltin('Dialog.Close(busydialognocancel,true)')
+        xbmc.executebuiltin('RunScript(plugin.video.doc.iptv)')
         return
 
     if not action:

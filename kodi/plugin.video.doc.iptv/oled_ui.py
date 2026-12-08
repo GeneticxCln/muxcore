@@ -536,6 +536,15 @@ class OledHomeWindow(xbmcgui.WindowXML):
 
 
 def launch_oled_ui():
+    # Wait briefly for any plugin busy dialog to finish closing so Kodi activates WindowXML cleanly.
+    xbmc.executebuiltin('Dialog.Close(busydialog,true)')
+    xbmc.executebuiltin('Dialog.Close(busydialognocancel,true)')
+    for _ in range(30):
+        if not xbmc.getCondVisibility('Window.IsVisible(busydialog) | Window.IsVisible(busydialognocancel)'):
+            break
+        xbmc.sleep(50)
+    xbmc.sleep(80)
+
     addon = xbmcaddon.Addon()
     addon_path = addon.getAddonInfo('path')
     win = OledHomeWindow('oled_home.xml', addon_path, 'Default', '1080i')
