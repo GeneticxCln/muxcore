@@ -46,6 +46,16 @@ function decodeBase64Field(value) {
   return raw;
 }
 
+function formatIso(unixSec) {
+  const n = Number(unixSec);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  try {
+    return new Date(n * 1000).toISOString();
+  } catch {
+    return null;
+  }
+}
+
 function formatHm(unixSec) {
   const n = Number(unixSec);
   if (!Number.isFinite(n) || n <= 0) return null;
@@ -123,7 +133,9 @@ export class EpgService {
               title,
               description: decodeBase64Field(item?.description) || null,
               start: formatHm(item?.start_timestamp),
-              end: formatHm(item?.stop_timestamp)
+              end: formatHm(item?.stop_timestamp),
+              startIso: formatIso(item?.start_timestamp),
+              endIso: formatIso(item?.stop_timestamp)
             };
           })
           .filter(Boolean);

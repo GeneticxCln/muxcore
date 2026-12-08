@@ -1,7 +1,7 @@
 import express from 'express';
 import { EpgService } from '../checker/epgService.js';
 import { createStremioRouter } from './stremioRoutes.js';
-import { createRelayTokenSigner, createStreamRelayRouter } from './streamRelay.js';
+import { createRelayTokenSigner, createStreamRelayRouter, loadOrCreateRelaySecret } from './streamRelay.js';
 
 export function createApp({ repo, config, scanner = null, dashboardRouter = null, vod = null, epg = null }) {
   const app = express();
@@ -16,7 +16,14 @@ export function createApp({ repo, config, scanner = null, dashboardRouter = null
   });
 
   const epgService = epg || (config.enableEpg ? new EpgService(config) : null);
-  const relaySigner = config.enableStreamRelay ? createRelayTokenSigner(config.adminToken || null) : null;
+  const relaySecret = config.enableStreamRelay
+    ? loadOrCreateRelaySecret({
+        adminToken: config.adminToken || null,
+        dataDir: config.dataDir,
+        ephemeral: config.dbPath === ':memory:'
+      })
+    : null;
+  const relaySigner = relaySecret ? createRelayTokenSigner(relaySecret) : null;
 
   // Mount Stremio protocol endpoints (route-scoped CORS *)
   app.use(createStremioRouter(repo, config, vod, { epg: epgService, relaySigner }));

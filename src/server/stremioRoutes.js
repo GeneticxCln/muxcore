@@ -142,9 +142,11 @@ function buildStreamObjectsForSource(source, config, { relayUrlFn = null } = {})
 
   const results = [];
 
-  // For Xtream raw .ts streams, also offer the HLS (.m3u8) sibling first when XTREAM_PREFER_HLS=true
-  // because Stremio's player handles HLS much more reliably than continuous MPEG-TS.
-  const hlsSibling = config.xtreamPreferHls && source.source_type === 'direct_media'
+  // For Xtream raw .ts streams, offer the HLS (.m3u8) sibling first when XTREAM_PREFER_HLS=true
+  // unless a scan confirmed the provider does not support HLS (hls_sibling_ok === 0).
+  const hlsSibling = config.xtreamPreferHls &&
+    source.source_type === 'direct_media' &&
+    source.hls_sibling_ok !== 0
     ? buildXtreamHlsSiblingUrl(source.url)
     : null;
 
@@ -370,7 +372,13 @@ export function createStremioRouter(repo, config, vod = null, { epg = null, rela
       }
 
       const { channel, sources } = result;
-      const epgInfo = epg ? await epg.getChannelEpg(sources).catch(() => null) : null;
+      // Race EPG lookup against 700ms timeout so slow portals never stall Stremio channel info
+      const epgInfo = epg
+        ? await Promise.race([
+            epg.getChannelEpg(sources).catch(() => null),
+            new Promise((resolve) => setTimeout(() => resolve(null), 700))
+          ])
+        : null;
       const meta = {
         id: channel.id,
         type: 'tv',

@@ -766,6 +766,69 @@ export function renderDashboardHtml(config) {
       border-color: var(--border-strong);
       background: #11141c;
     }
+    .channel-card.favorite {
+      border-color: rgba(251, 191, 36, 0.36);
+      box-shadow: inset 0 1px 0 rgba(251, 191, 36, 0.14);
+    }
+    .btn.fav-on {
+      background: var(--warn-bg);
+      color: var(--warn-bright);
+      border-color: var(--warn-border);
+    }
+    .groups-drawer {
+      display: none;
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      background: #040507;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      gap: 10px;
+    }
+    .groups-drawer.open { display: grid; }
+    .groups-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+    .group-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 9px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      font-size: 0.76rem;
+    }
+    .group-chip.hidden {
+      opacity: 0.65;
+      border-color: var(--bad-border);
+      background: var(--bad-bg);
+    }
+    .url-cell-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .url-inline-actions {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .link-btn {
+      background: none;
+      border: none;
+      padding: 0;
+      color: var(--accent);
+      font-size: 0.71rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .link-btn:hover { text-decoration: underline; }
     .channel-top {
       display: grid;
       grid-template-columns: 44px minmax(0, 1fr) auto;
@@ -1193,6 +1256,7 @@ export function renderDashboardHtml(config) {
         <div class="topbar-right">
           <div class="health-strip" id="healthStrip"></div>
           <div class="actions">
+            <button class="btn secondary sm" id="scanNewBtn" type="button" title="Only probe newly added or unchecked links">Scan New</button>
             <button class="btn secondary sm" id="refreshBtn" type="button">Smart Scan</button>
             <button class="btn secondary sm" id="deepRefreshBtn" type="button">Deep Re-scan</button>
             <button class="btn danger sm" id="abortScanBtn" type="button" style="display:none;">Abort Scan</button>
@@ -1327,9 +1391,19 @@ export function renderDashboardHtml(config) {
             <div class="card-head">
               <div>
                 <h2>Live TV Channel Explorer</h2>
-                <div class="card-sub">Grouped channels surfaced to Stremio with Live EPG lookup, per-mirror probing, and quick hide</div>
+                <div class="card-sub">Grouped channels surfaced to Stremio with favorites pinning, group hiding, Live EPG, and mirror controls</div>
               </div>
-              <a class="btn secondary sm" href="/api/export/m3u" target="_blank" rel="noopener">Download Active M3U</a>
+              <div class="actions">
+                <button class="btn secondary sm" id="toggleGroupsPanelBtn" type="button">Manage Groups</button>
+                <a class="btn secondary sm" href="/api/export/m3u" target="_blank" rel="noopener">Download Active M3U</a>
+              </div>
+            </div>
+            <div id="groupsManagerPanel" class="groups-drawer">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:0.82rem;">Hide or Restore Live TV Groups in Stremio</strong>
+                <span class="muted" style="font-size:0.74rem;">Hidden groups are excluded from Stremio Live TV immediately</span>
+              </div>
+              <div id="groupsPillsList" class="groups-pills"></div>
             </div>
             <div class="filters">
               <input id="chSearchInput" type="search" placeholder="Search channel, group, or mirror name... (press /)" />
@@ -1941,6 +2015,7 @@ export function renderDashboardHtml(config) {
 
       // Buttons & scan progress bar
       const running = Boolean(p.running);
+      document.getElementById('scanNewBtn').disabled = running;
       document.getElementById('refreshBtn').disabled = running;
       document.getElementById('deepRefreshBtn').disabled = running;
       document.getElementById('abortScanBtn').style.display = running ? '' : 'none';
@@ -2376,7 +2451,27 @@ export function renderDashboardHtml(config) {
       }, 50);
     });
 
-    // ---- LIVE TV CHANNELS + LIVE EPG ----
+    // ---- LIVE TV CHANNELS + FAVORITES + GROUP HIDE + LIVE EPG ----
+    document.getElementById('toggleGroupsPanelBtn').addEventListener('click', () => {
+      document.getElementById('groupsManagerPanel').classList.toggle('open');
+    });
+
+    function renderGroupsManager(groups) {
+      const list = document.getElementById('groupsPillsList');
+      const btn = document.getElementById('toggleGroupsPanelBtn');
+      if (!list || !Array.isArray(groups)) return;
+      const hiddenCount = groups.filter((g) => g.hidden).length;
+      btn.textContent = hiddenCount > 0 ? 'Manage Groups (' + hiddenCount + ' hidden)' : 'Manage Groups';
+      list.innerHTML = groups.length
+        ? groups.map((g) =>
+            '<div class="group-chip' + (g.hidden ? ' hidden' : '') + '">' +
+              '<span><strong>' + esc(g.group) + '</strong> <span class="muted">(' + fmtNum(g.channels) + ')</span></span>' +
+              '<button class="btn ' + (g.hidden ? 'ok' : 'danger') + ' sm" data-group-toggle="' + esc(g.group) + '" data-next-hidden="' + (g.hidden ? '0' : '1') + '" type="button">' + (g.hidden ? 'Show' : 'Hide') + '</button>' +
+            '</div>'
+          ).join('')
+        : '<div class="muted" style="font-size:0.78rem;">No active Live TV groups yet.</div>';
+    }
+
     async function loadChannels() {
       const params = new URLSearchParams({ page: String(state.chPage), pageSize: String(state.chPageSize) });
       const genre = document.getElementById('chGenreSelect').value;
@@ -2388,13 +2483,17 @@ export function renderDashboardHtml(config) {
       if (!res.ok) return;
       const data = await res.json();
 
+      if (Array.isArray(data.groups)) {
+        renderGroupsManager(data.groups);
+      }
+
       const sel = document.getElementById('chGenreSelect');
-      if (!state.chGenresLoaded && Array.isArray(data.genres)) {
+      if (Array.isArray(data.genres)) {
         state.chGenresLoaded = true;
         const cur = sel.value;
         sel.innerHTML = '<option value="">All Live TV genres (' + data.genres.length + ')</option>' +
           data.genres.map((g) => '<option value="' + esc(g) + '">' + esc(g) + '</option>').join('');
-        if (cur) sel.value = cur;
+        if (cur && data.genres.includes(cur)) sel.value = cur;
       }
 
       const totalPages = Math.max(1, Math.ceil((data.total || 0) / state.chPageSize));
@@ -2419,17 +2518,20 @@ export function renderDashboardHtml(config) {
                   '<div class="mirror-tech">' + esc([s.sourceType, s.resolution, s.videoCodec, s.latencyMs != null ? s.latencyMs + 'ms' : null, s.hasHeaders ? 'headers' : null].filter(Boolean).join(' • ')) + '</div>' +
                 '</div>' +
                 '<div class="actions nowrap">' +
+                  '<button class="btn secondary sm" data-copy-url="' + esc(s.url) + '" type="button" title="Copy stream URL">Copy</button>' +
+                  '<a class="btn secondary sm" href="vlc://' + esc(s.url) + '" title="Open stream in VLC">VLC</a>' +
                   '<button class="btn secondary sm" data-probe-id="' + s.id + '" type="button">Probe</button>' +
                   '<button class="btn danger sm" data-toggle-id="' + s.id + '" data-next-active="0" type="button">Hide</button>' +
                 '</div>' +
               '</div>'
             ).join('');
-            return '<div class="channel-card">' +
+            return '<div class="channel-card' + (ch.isFavorite ? ' favorite' : '') + '">' +
               '<div class="channel-top">' + logoHtml +
                 '<div class="channel-info">' +
                   '<div class="channel-name" title="' + esc(ch.name) + '">' + esc(displayName) + '</div>' +
                   '<div class="channel-sub" title="' + esc(ch.group) + '">' + esc(ch.group) + ' • ' + ch.streamCount + ' mirror' + (ch.streamCount === 1 ? '' : 's') + '</div>' +
                   '<div class="channel-pills">' +
+                    (ch.isFavorite ? '<span class="pill valid_media">★ Pinned</span>' : '') +
                     (ch.bestResolution ? '<span class="pill playable">' + esc(ch.bestResolution) + '</span>' : '') +
                     (ch.bestSourceType ? '<span class="pill ' + esc(ch.bestSourceType) + '">' + esc(ch.bestSourceType) + '</span>' : '') +
                     (ch.bestLatencyMs != null ? '<span class="pill">' + esc(ch.bestLatencyMs) + 'ms</span>' : '') +
@@ -2437,7 +2539,10 @@ export function renderDashboardHtml(config) {
                     (ch.inGrace ? '<span class="pill valid_media">Grace</span>' : '') +
                   '</div>' +
                 '</div>' +
-                '<button class="btn purple sm" data-epg-id="' + esc(ch.id) + '" type="button" title="Fetch live Now/Next EPG">EPG</button>' +
+                '<div class="actions nowrap">' +
+                  '<button class="btn ' + (ch.isFavorite ? 'fav-on' : 'secondary') + ' sm" data-fav-id="' + esc(ch.id) + '" data-next-fav="' + (ch.isFavorite ? '0' : '1') + '" type="button" title="' + (ch.isFavorite ? 'Unpin favorite' : 'Pin to top of Stremio') + '">' + (ch.isFavorite ? '★' : '☆') + '</button>' +
+                  '<button class="btn purple sm" data-epg-id="' + esc(ch.id) + '" type="button" title="Fetch live Now/Next EPG">EPG</button>' +
+                '</div>' +
               '</div>' +
               '<div class="epg-box" data-epg-box="' + esc(ch.id) + '"></div>' +
               '<div class="mirror-list">' + mirrorsHtml + '</div>' +
@@ -2586,7 +2691,10 @@ export function renderDashboardHtml(config) {
           '<td>' + (s.is_active ? '<span class="ok">Yes</span>' : '<span class="muted">No</span>') + '</td>' +
           '<td>' + (s.present_in_doc ? 'Yes' : '<span class="warn">Missing</span>') + '</td>' +
           '<td>' + esc([s.resolution, s.video_codec, s.latency_ms != null ? s.latency_ms + 'ms' : null].filter(Boolean).join(' • ') || '-') + '</td>' +
-          '<td class="url-cell">' + esc(s.url) + '</td>' +
+          '<td class="url-cell"><div class="url-cell-wrap"><span class="url-text" data-masked="' + esc(s.masked_url || s.url) + '" data-full="' + esc(s.url) + '">' + esc(s.masked_url || s.url) + '</span><span class="url-inline-actions">' +
+            (s.masked_url && s.masked_url !== s.url ? '<button class="link-btn" data-reveal-url="1" type="button">Reveal</button>' : '') +
+            '<button class="link-btn" data-copy-url="' + esc(s.url) + '" type="button">Copy</button>' +
+          '</span></div></td>' +
           '<td style="max-width:210px;color:var(--bad-bright);font-size:0.75rem;">' + esc(s.last_error || '') + '</td>' +
           '<td style="white-space:nowrap;">' +
             '<div class="actions nowrap">' +
@@ -2598,8 +2706,72 @@ export function renderDashboardHtml(config) {
       ).join('') || '<tr><td colspan="9" class="muted">No matching sources</td></tr>';
     }
 
-    // Delegate EPG, Probe & Toggle clicks
+    // Delegate Copy, Reveal, Favorite, Group Hide, EPG, Probe & Toggle clicks
     document.body.addEventListener('click', async (e) => {
+      const copyBtn = e.target.closest('button[data-copy-url]');
+      if (copyBtn) {
+        copyText(copyBtn.dataset.copyUrl, 'Stream URL copied to clipboard!');
+        return;
+      }
+
+      const revealBtn = e.target.closest('button[data-reveal-url]');
+      if (revealBtn) {
+        const wrap = revealBtn.closest('.url-cell-wrap');
+        const span = wrap?.querySelector('.url-text');
+        if (span) {
+          const showingFull = revealBtn.dataset.shown === '1';
+          span.textContent = showingFull ? span.dataset.masked : span.dataset.full;
+          revealBtn.dataset.shown = showingFull ? '0' : '1';
+          revealBtn.textContent = showingFull ? 'Reveal' : 'Mask';
+        }
+        return;
+      }
+
+      const favBtn = e.target.closest('button[data-fav-id]');
+      if (favBtn) {
+        const chId = favBtn.dataset.favId;
+        const favorite = favBtn.dataset.nextFav === '1';
+        favBtn.disabled = true;
+        try {
+          const res = await fetchApi('/api/channels/' + encodeURIComponent(chId) + '/favorite', {
+            method: 'POST',
+            body: JSON.stringify({ favorite })
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || 'HTTP ' + res.status);
+          toast(favorite ? 'Channel pinned to top of Stremio!' : 'Channel unpinned from favorites', 'ok');
+          await loadChannels();
+        } catch (err) {
+          toast('Favorite update failed: ' + err.message, 'bad');
+        } finally {
+          favBtn.disabled = false;
+        }
+        return;
+      }
+
+      const groupBtn = e.target.closest('button[data-group-toggle]');
+      if (groupBtn) {
+        const group = groupBtn.dataset.groupToggle;
+        const hidden = groupBtn.dataset.nextHidden === '1';
+        groupBtn.disabled = true;
+        try {
+          const res = await fetchApi('/api/groups/toggle', {
+            method: 'POST',
+            body: JSON.stringify({ group, hidden })
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || 'HTTP ' + res.status);
+          toast('Group "' + group + '" ' + (hidden ? 'hidden from Stremio' : 'restored to Stremio'), hidden ? 'warn' : 'ok');
+          await loadChannels();
+          await loadStatus();
+        } catch (err) {
+          toast('Group update failed: ' + err.message, 'bad');
+        } finally {
+          groupBtn.disabled = false;
+        }
+        return;
+      }
+
       const epgBtn = e.target.closest('button[data-epg-id]');
       if (epgBtn) {
         const chId = epgBtn.dataset.epgId;
@@ -2624,12 +2796,12 @@ export function renderDashboardHtml(config) {
           } else {
             const rows = [];
             if (info.now) {
-              const span = [fmtTime(info.now.start), fmtTime(info.now.end)].filter(Boolean).join('–');
+              const span = [fmtTime(info.now.startIso || info.now.start), fmtTime(info.now.endIso || info.now.end)].filter(Boolean).join('–');
               rows.push('<div><span class="ok">NOW:</span> <strong>' + esc(info.now.title) + '</strong>' + (span ? ' <span class="muted">(' + esc(span) + ')</span>' : '') + '</div>');
               if (info.now.description) rows.push('<div class="muted" style="font-size:0.72rem;">' + esc(info.now.description.slice(0, 140)) + '</div>');
             }
             if (info.next) {
-              const span = [fmtTime(info.next.start), fmtTime(info.next.end)].filter(Boolean).join('–');
+              const span = [fmtTime(info.next.startIso || info.next.start), fmtTime(info.next.endIso || info.next.end)].filter(Boolean).join('–');
               rows.push('<div><span class="accent">NEXT:</span> ' + esc(info.next.title) + (span ? ' <span class="muted">(' + esc(span) + ')</span>' : '') + '</div>');
             }
             box.innerHTML = rows.join('');
@@ -2714,13 +2886,17 @@ export function renderDashboardHtml(config) {
       if (state.tunnelUrl) copyText(state.tunnelUrl, 'Public tunnel manifest URL copied!');
     });
 
-    async function triggerScan(includeRecentlyDead) {
-      const btn = includeRecentlyDead ? document.getElementById('deepRefreshBtn') : document.getElementById('refreshBtn');
+    async function triggerScan(includeRecentlyDead, onlyNew = false) {
+      const btn = onlyNew
+        ? document.getElementById('scanNewBtn')
+        : includeRecentlyDead
+          ? document.getElementById('deepRefreshBtn')
+          : document.getElementById('refreshBtn');
       btn.disabled = true;
       try {
         const res = await fetchApi('/api/refresh', {
           method: 'POST',
-          body: JSON.stringify({ includeRecentlyDead })
+          body: JSON.stringify({ includeRecentlyDead, onlyNew })
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -2731,7 +2907,14 @@ export function renderDashboardHtml(config) {
           return;
         }
         state.refreshErrorUntil = 0;
-        toast(includeRecentlyDead ? 'Deep re-scan started (including recently dead)' : 'Smart scan started', 'ok');
+        toast(
+          onlyNew
+            ? 'Fast scan started (new/unchecked links only)'
+            : includeRecentlyDead
+              ? 'Deep re-scan started (including recently dead)'
+              : 'Smart scan started',
+          'ok'
+        );
         await loadStatus();
       } catch (err) {
         state.refreshErrorUntil = Date.now() + 8000;
@@ -2740,8 +2923,9 @@ export function renderDashboardHtml(config) {
       }
     }
 
-    document.getElementById('refreshBtn').addEventListener('click', () => triggerScan(false));
-    document.getElementById('deepRefreshBtn').addEventListener('click', () => triggerScan(true));
+    document.getElementById('scanNewBtn').addEventListener('click', () => triggerScan(false, true));
+    document.getElementById('refreshBtn').addEventListener('click', () => triggerScan(false, false));
+    document.getElementById('deepRefreshBtn').addEventListener('click', () => triggerScan(true, false));
 
     document.getElementById('abortScanBtn').addEventListener('click', async () => {
       const res = await fetchApi('/api/scan/abort', { method: 'POST' });

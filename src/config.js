@@ -63,6 +63,7 @@ export function loadConfig(env = process.env) {
     dbPath,
     vodPortalsPath: path.join(dataDir, 'portals.txt'),
     vodCachePath: path.join(dataDir, 'vod-cache.json'),
+    vodIndexDbPath: env.DB_PATH === ':memory:' ? ':memory:' : path.join(dataDir, 'vod-index.sqlite'),
 
     // Server & Security
     host: env.HOST || '127.0.0.1',
@@ -100,6 +101,8 @@ export function loadConfig(env = process.env) {
     xtreamPreferHls: parseBool(env.XTREAM_PREFER_HLS, true),
     enableEpg: parseBool(env.ENABLE_EPG, true),
     enableStreamRelay: parseBool(env.ENABLE_STREAM_RELAY, false),
+    relayMaxConcurrent: parseIntClamped(env.RELAY_MAX_CONCURRENT, 8, 1, 64),
+    relayProxyHlsSegments: parseBool(env.RELAY_PROXY_HLS_SEGMENTS, true),
     enableCinemetaLookup: parseBool(env.ENABLE_CINEMETA_LOOKUP, true),
     xtreamApiMaxBytes: parseIntClamped(env.XTREAM_API_MAX_BYTES, 16 * 1024 * 1024, 512 * 1024, 64 * 1024 * 1024),
     remoteM3uMaxBytes: parseIntClamped(env.REMOTE_M3U_MAX_BYTES, 512 * 1024, 4096, 10 * 1024 * 1024),
@@ -123,6 +126,8 @@ export function loadConfig(env = process.env) {
     playbackTimeoutMs: parseIntClamped(env.PLAYBACK_TIMEOUT_MS, 8000, 1000, 30000),
     playbackDecodeSeconds: parseFloatClamped(env.PLAYBACK_DECODE_SECONDS, 1.0, 0.2, 5.0),
     requireVideoStream: parseBool(env.REQUIRE_VIDEO_STREAM, true),
+    filterPromoDividers: parseBool(env.FILTER_PROMO_DIVIDERS, true),
+    filterVodInLiveTv: parseBool(env.FILTER_VOD_IN_LIVE_TV, true),
     minLiveHeight: parseIntClamped(env.MIN_LIVE_HEIGHT, 0, 0, 2160),
     ffprobePath: env.FFPROBE_PATH || 'ffprobe',
     ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
@@ -136,11 +141,13 @@ export function loadConfig(env = process.env) {
 
     // Scheduling & Watching
     scanIntervalMinutes: parseIntClamped(env.SCAN_INTERVAL_MINUTES, 60, 0, 1440),
+    scanResultsKeepScans: parseIntClamped(env.SCAN_RESULTS_KEEP_SCANS, 20, 1, 200),
     deadRecheckHours: parseIntClamped(env.DEAD_RECHECK_HOURS, 12, 0, 168),
     watchDocDir: parseBool(env.WATCH_DOC_DIR, true),
     watchDebounceMs: parseIntClamped(env.WATCH_DEBOUNCE_MS, 2000, 200, 30000),
     autoRegenerateDoc: parseBool(env.AUTO_REGENERATE_DOC, true),
     autoGenerateWorkingDocs: parseBool(env.AUTO_GENERATE_WORKING_DOCS, true),
+    smartStartupScan: parseBool(env.SMART_STARTUP_SCAN, true),
     skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false)
   };
 }

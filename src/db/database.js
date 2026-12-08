@@ -116,6 +116,23 @@ CREATE INDEX IF NOT EXISTS idx_scan_results_scan
 
 CREATE INDEX IF NOT EXISTS idx_scans_status_started
   ON scans(status, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS hidden_groups (
+  group_name TEXT PRIMARY KEY,
+  hidden_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS favorite_channels (
+  channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+  pinned_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS activity_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  level TEXT NOT NULL DEFAULT 'info',
+  message TEXT NOT NULL
+);
 `;
 
 export function openDatabase(dbPath) {
@@ -135,6 +152,12 @@ export function openDatabase(dbPath) {
   const scanColumns = db.prepare('PRAGMA table_info(scans)').all();
   if (!scanColumns.some((column) => column.name === 'expansion_diagnostics')) {
     db.exec('ALTER TABLE scans ADD COLUMN expansion_diagnostics TEXT');
+  }
+
+  // Additive migration for verified Xtream HLS sibling probing.
+  const sourceColumns = db.prepare('PRAGMA table_info(sources)').all();
+  if (!sourceColumns.some((column) => column.name === 'hls_sibling_ok')) {
+    db.exec('ALTER TABLE sources ADD COLUMN hls_sibling_ok INTEGER');
   }
 
   return db;

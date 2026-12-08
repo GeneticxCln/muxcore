@@ -100,8 +100,10 @@ const server = http.createServer((req, res) => {
     }
   });
 
-  // Series metadata can call get_series_info and take longer than a normal page.
-  upstream.setTimeout(60000, () => upstream.destroy(new Error('timeout')));
+  // Series metadata can call get_series_info (60s); relayed streams (/play/) stay open indefinitely.
+  if (!stripped.startsWith('/play/')) {
+    upstream.setTimeout(60000, () => upstream.destroy(new Error('timeout')));
+  }
   req.pipe(upstream);
 });
 

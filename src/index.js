@@ -26,8 +26,13 @@ export function startAddonServer(env = process.env) {
   }
 
   const repo = new AddonRepository(db, config);
+  const cleanedOnBoot = repo.cleanupNonLiveActiveSources();
+  if (cleanedOnBoot > 0) {
+    console.log(`[startup] Deactivated ${cleanedOnBoot} non-live source(s) (audio-only, promo dividers, or VOD files) from Live TV.`);
+  }
   const vod = new VodStore({
     cachePath: config.vodCachePath,
+    indexDbPath: config.vodIndexDbPath,
     includeLanguages: config.vodIncludeLanguages,
     excludeLanguages: config.vodExcludeLanguages
   }).load();
@@ -110,8 +115,38 @@ export function startAddonServer(env = process.env) {
       `[stremio-addon] Boot cache   : ${counts.active_channels || 0} active channels (${counts.active_sources || 0} streams)`
     );
 
-    // Kick off initial background scan without delaying server availability
-    if (!config.skipStartupScan) {
+    // Kick off initial background scan without delaying server availability.
+    // With SMART_STARTUP_SCAN=true, skip redundant full scans on restart if a recent
+    // committed scan is fresh and no doc/ file changed since it finished.
+    let skipBecauseFresh = false;
+    if (!config.skipStartupScan && config.smartStartupScan) {
+      const latest = repo.getLatestCommittedScan();
+      if (latest?.finished_at && latest.doc_snapshot_complete) {
+        const finishedMs = Date.parse(latest.finished_at);
+        const freshnessMs = Math.max(15, config.scanIntervalMinutes || 60) * 60 * 1000;
+        if (Number.isFinite(finishedMs) && Date.now() - finishedMs < freshnessMs) {
+          let newestDocMs = 0;
+          try {
+            for (const entry of fs.readdirSync(config.docDir, { withFileTypes: true })) {
+              if (!entry.isFile() || entry.name.startsWith('.')) continue;
+              const m = fs.statSync(path.join(config.docDir, entry.name)).mtimeMs;
+              if (m > newestDocMs) newestDocMs = m;
+            }
+          } catch {
+            newestDocMs = Date.now();
+          }
+          if (newestDocMs <= finishedMs) {
+            skipBecauseFresh = true;
+            const ageMin = Math.max(0, Math.round((Date.now() - finishedMs) / 60000));
+            console.log(
+              `[scanner] Skipping startup scan — committed scan #${latest.id} is fresh (${ageMin}m old) and doc/ is unchanged.`
+            );
+          }
+        }
+      }
+    }
+
+    if (!config.skipStartupScan && !skipBecauseFresh) {
       scanner
         .runScan({ trigger: 'startup', includeRecentlyDead: false })
         .then((summary) => {
@@ -214,6 +249,11 @@ export function startAddonServer(env = process.env) {
         });
         server.closeIdleConnections?.();
       });
+      try {
+        vod.close?.();
+      } catch {
+        // Ignore VOD index close error
+      }
       try {
         db.close();
       } catch {

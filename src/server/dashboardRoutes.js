@@ -23,6 +23,26 @@ function readJsonSafe(filePath) {
   }
 }
 
+export function maskStreamUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.username) u.username = '***';
+    if (u.password) u.password = '***';
+    // Mask Xtream path credentials: /(live|movie|series)/<user>/<pass>/<id>
+    u.pathname = u.pathname.replace(/^\/(live|movie|series)\/[^/]+\/[^/]+(\/|$)/i, '/$1/***/***$2');
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^(user(name)?|pass(word)?|token|auth|key|api_?key|secret)$/i.test(key)) {
+        u.searchParams.set(key, '***');
+      }
+    }
+    return u.toString();
+  } catch {
+    return s;
+  }
+}
+
 function readTunnelInfo(dataDir) {
   const urlPath = path.join(dataDir, 'tunnel-manifest-url.txt');
   try {
@@ -192,10 +212,12 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
   const apiReadGuard = requireDashboardReadAuth(config);
   const htmlGuard = requireDashboardReadAuth(config, { allowHtmlShellWhenTokenSet: true });
 
-  const activity = [];
   const logActivity = (message, level = 'info') => {
-    activity.unshift({ at: new Date().toISOString(), level, message });
-    if (activity.length > 80) activity.length = 80;
+    try {
+      repo.appendActivity(message, level);
+    } catch {
+      // Fallback if DB is already closed during shutdown
+    }
   };
   logActivity('Dashboard router initialized', 'ok');
 
@@ -278,7 +300,7 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
       health,
       tunnel,
       insights,
-      activity: activity.slice(0, 40),
+      activity: repo.getRecentActivity(50),
       config: {
         groupingMode: config.groupingMode,
         minServeStage: config.minServeStage,
@@ -296,7 +318,9 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
         vodMinSpeedKbps: config.vodMinSpeedKbps,
         removedFromDocPolicy: config.removedFromDocPolicy,
         autoRegenerateDoc: config.autoRegenerateDoc,
-        autoGenerateWorkingDocs: config.autoGenerateWorkingDocs
+        autoGenerateWorkingDocs: config.autoGenerateWorkingDocs,
+        relayMaxConcurrent: config.relayMaxConcurrent,
+        smartStartupScan: config.smartStartupScan
       }
     });
   });
@@ -325,14 +349,45 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     res.setHeader('Cache-Control', 'no-store');
     const genre = typeof req.query.genre === 'string' && req.query.genre ? req.query.genre : null;
     const search = typeof req.query.search === 'string' && req.query.search ? req.query.search : null;
+    const includeHidden = req.query.includeHidden === '1' || req.query.includeHidden === 'true';
     const page = Number.parseInt(req.query.page, 10) || 1;
     const pageSize = Number.parseInt(req.query.pageSize, 10) || 24;
 
-    const result = repo.queryChannelsPaginated({ genre, search, page, pageSize });
+    const result = repo.queryChannelsPaginated({ genre, search, page, pageSize, includeHidden });
     res.json({
       ...result,
-      genres: repo.getActiveGenres()
+      genres: repo.getActiveGenres(),
+      groups: repo.listGroupsWithStats()
     });
+  });
+
+  router.get('/api/groups', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ groups: repo.listGroupsWithStats() });
+  });
+
+  router.post('/api/groups/toggle', controlGuard, (req, res) => {
+    const group = typeof req.body?.group === 'string' ? req.body.group.trim() : '';
+    if (!group) {
+      res.status(400).json({ error: 'group is required' });
+      return;
+    }
+    const hidden = Boolean(req.body?.hidden);
+    const result = repo.setGroupHidden(group, hidden);
+    logActivity(`Live TV group "${group}" ${hidden ? 'hidden from' : 'restored to'} Stremio`, hidden ? 'warn' : 'ok');
+    res.json({ ...result, groups: repo.listGroupsWithStats() });
+  });
+
+  router.post('/api/channels/:id/favorite', controlGuard, (req, res) => {
+    const channelId = String(req.params.id || '').trim();
+    const favorite = Boolean(req.body?.favorite);
+    const result = repo.setChannelFavorite(channelId, favorite);
+    if (!result) {
+      res.status(404).json({ error: 'Channel not found' });
+      return;
+    }
+    logActivity(`Channel ${channelId} ${favorite ? 'pinned to favorites' : 'unpinned from favorites'}`, 'ok');
+    res.json(result);
   });
 
   router.get('/api/channels/:id/epg', apiReadGuard, async (req, res) => {
@@ -417,7 +472,14 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     const page = Number.parseInt(req.query.page, 10) || 1;
     const pageSize = Number.parseInt(req.query.pageSize, 10) || 50;
 
-    res.json(repo.querySourcesPaginated({ stage, sourceType, originType, activeOnly, search, errorFilter, page, pageSize }));
+    const data = repo.querySourcesPaginated({ stage, sourceType, originType, activeOnly, search, errorFilter, page, pageSize });
+    res.json({
+      ...data,
+      items: (data.items || []).map((item) => ({
+        ...item,
+        masked_url: maskStreamUrl(item.url)
+      }))
+    });
   });
 
   router.get('/api/export/m3u', apiReadGuard, (req, res) => {
@@ -452,8 +514,10 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     }
 
     const includeRecentlyDead = Boolean(req.body?.includeRecentlyDead);
-    logActivity(`Triggered ${includeRecentlyDead ? 'deep' : 'smart'} scan from dashboard`, 'info');
-    scanner.runScan({ trigger: 'manual', includeRecentlyDead }).then((summary) => {
+    const onlyNew = Boolean(req.body?.onlyNew);
+    const modeLabel = onlyNew ? 'new-only' : includeRecentlyDead ? 'deep' : 'smart';
+    logActivity(`Triggered ${modeLabel} scan from dashboard`, 'info');
+    scanner.runScan({ trigger: 'manual', includeRecentlyDead, onlyNew }).then((summary) => {
       logActivity(
         `Manual scan #${summary.scanId} finished (${summary.status}): ${summary.counts?.playableCount ?? 0} playable`,
         summary.status === 'committed' ? 'ok' : 'warn'

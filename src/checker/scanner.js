@@ -6,6 +6,9 @@ import { HostLimiter } from './hostLimiter.js';
 import { probeHttpStages } from './httpStages.js';
 import { verifyStage4Playable } from './playbackStage.js';
 import { fetchXtreamLiveEntries, isXtreamApiSourceUrl } from './xtreamApi.js';
+import { buildXtreamHlsSiblingUrl } from './epgService.js';
+import { safeHttpRequest } from '../security/ssrf.js';
+import { readBoundedBody } from './httpStages.js';
 
 function yieldEventLoop() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -100,13 +103,13 @@ export class SourceScanner {
     this._aborted = true;
   }
 
-  async runScan({ trigger = 'manual', includeRecentlyDead = false } = {}) {
+  async runScan({ trigger = 'manual', includeRecentlyDead = false, onlyNew = false } = {}) {
     if (this.inFlightPromise) {
       return this.inFlightPromise;
     }
 
     this._aborted = false;
-    this.inFlightPromise = this._executeScan({ trigger, includeRecentlyDead })
+    this.inFlightPromise = this._executeScan({ trigger, includeRecentlyDead, onlyNew })
       .finally(() => {
         this.inFlightPromise = null;
       });
@@ -128,7 +131,7 @@ export class SourceScanner {
     return savedAll;
   }
 
-  async _executeScan({ trigger, includeRecentlyDead }) {
+  async _executeScan({ trigger, includeRecentlyDead, onlyNew = false }) {
     const startedMs = Date.now();
     const startedIso = new Date(startedMs).toISOString();
     const elMonitor = monitorEventLoopDelay({ resolution: 10 });
@@ -164,6 +167,7 @@ export class SourceScanner {
       const effectiveIncludeRecentlyDead = includeRecentlyDead || trigger === 'manual' || trigger === 'watcher';
       const candidates = this.repo.getSourcesForScan({
         includeRecentlyDead: effectiveIncludeRecentlyDead,
+        onlyNew: Boolean(onlyNew),
         deadRecheckHours: this.config.deadRecheckHours,
         nowIso: startedIso
       });
@@ -574,6 +578,39 @@ export class SourceScanner {
           this.liveProgress.playbackCompleted += 1;
 
           if (pb.playable) {
+            // Verify Xtream HLS (.m3u8) sibling once per playable direct_media stream
+            // so Stremio only prioritizes .m3u8 when the provider actually serves HLS.
+            if (this.config.xtreamPreferHls && probe.sourceType === 'direct_media') {
+              const hlsUrl = buildXtreamHlsSiblingUrl(item.url);
+              if (hlsUrl) {
+                let hlsOk = false;
+                try {
+                  const hlsRes = await safeHttpRequest(
+                    hlsUrl,
+                    {
+                      headers: { 'user-agent': this.config.defaultUserAgent, ...(item.headers || {}) },
+                      timeoutMs: 2500
+                    },
+                    {
+                      allowPrivateHosts: this.config.allowPrivateHosts,
+                      trustedPrivateCidrs: this.config.trustedPrivateCidrs,
+                      maxRedirects: 2,
+                      ...this.ssrfOptions
+                    }
+                  );
+                  if (hlsRes.statusCode >= 200 && hlsRes.statusCode < 300) {
+                    const body = await readBoundedBody(hlsRes.body, { maxBytes: 2048, timeoutMs: 2500 });
+                    hlsOk = body.buffer.toString('utf8').includes('#EXTM3U');
+                  } else {
+                    hlsRes.body.on('error', () => {});
+                    hlsRes.body.destroy();
+                  }
+                } catch {
+                  hlsOk = false;
+                }
+                this.repo.setSourceHlsSiblingOk(item.id, hlsOk);
+              }
+            }
             await recordObservation({
               sourceId: item.id,
               stage: 'playable',

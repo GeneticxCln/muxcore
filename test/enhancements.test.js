@@ -61,6 +61,11 @@ describe('Limitation fixes: Relay, IMDb linking, HLS preference, EPG, Account In
         res.end('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg1.ts\n');
         return;
       }
+      if (u.pathname === '/live/user/pass/seg1.ts') {
+        res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+        res.end(Buffer.alloc(32, 0x47));
+        return;
+      }
       if (u.pathname === '/movie/user/pass/99.mp4') {
         res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Range': 'bytes 0-15/16' });
         res.end(Buffer.alloc(16, 0x42));
@@ -139,11 +144,16 @@ describe('Limitation fixes: Relay, IMDb linking, HLS preference, EPG, Account In
       assert.equal(tvStreams.streams[1].url, `${upBase}/live/user/pass/55.ts`);
       assert.match(tvStreams.streams[2].url, /\/play\/[^/]+$/);
 
-      // Relayed HLS playlist rewrites relative segment URI to absolute URL
+      // Relayed HLS playlist rewrites relative segment URI into a signed /play/<segToken> URL
       const relayHlsRes = await fetch(tvStreams.streams[2].url);
       assert.equal(relayHlsRes.status, 200);
       const relayHlsText = await relayHlsRes.text();
-      assert.match(relayHlsText, new RegExp(`${upBase}/live/user/pass/seg1\\.ts`));
+      const segLine = relayHlsText.split(/\r?\n/).find((l) => l.includes('/play/'));
+      assert.ok(segLine, 'HLS playlist should rewrite segment URI through signed /play/ relay');
+      assert.equal(relayHlsText.includes('/live/user/pass/seg1.ts'), false, 'Raw upstream segment credentials must not leak in relayed HLS');
+      const segRes = await fetch(segLine.trim());
+      assert.equal(segRes.status, 200);
+      assert.equal((await segRes.arrayBuffer()).byteLength, 32);
 
       // Forged relay token is rejected with 403
       const forged = await fetch(`${base}/play/forged.badtoken`);

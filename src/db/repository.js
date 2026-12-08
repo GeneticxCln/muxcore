@@ -708,6 +708,12 @@ export class AddonRepository {
         scanId
       );
 
+      this._cleanupNonLiveActiveSourcesInTx(nowIso);
+
+      if (this.config.scanResultsKeepScans > 0) {
+        this._pruneOldScanResultsInTx(this.config.scanResultsKeepScans);
+      }
+
       return {
         alreadyFinalized: false,
         status: 'committed',
@@ -726,11 +732,36 @@ export class AddonRepository {
     });
   }
 
+  _pruneOldScanResultsInTx(keepScans = 20) {
+    const keep = Math.max(1, Number.parseInt(keepScans, 10) || 20);
+    const info = this.db.prepare(`
+      DELETE FROM scan_results
+      WHERE scan_id NOT IN (
+        SELECT id FROM scans ORDER BY id DESC LIMIT ?
+      )
+    `).run(keep);
+    return info.changes;
+  }
+
+  pruneOldScanResults(keepScans = this.config.scanResultsKeepScans || 20) {
+    return this.runInTransaction(() => this._pruneOldScanResultsInTx(keepScans));
+  }
+
   _activeVideoClause(alias = 's') {
     const clauses = [];
     if (this.config.requireVideoStream !== false) {
       // Exclude streams ffprobe explicitly identified as audio-only (audio present, no video)
       clauses.push(`NOT (${alias}.video_codec IS NULL AND ${alias}.audio_codec IS NOT NULL)`);
+    }
+    if (this.config.filterVodInLiveTv !== false) {
+      clauses.push(`LOWER(${alias}.url) NOT LIKE '%.mp4%'`);
+      clauses.push(`LOWER(${alias}.url) NOT LIKE '%.mkv%'`);
+      clauses.push(`LOWER(${alias}.url) NOT LIKE '%.avi%'`);
+      clauses.push(`LOWER(${alias}.url) NOT LIKE '%/movie/%'`);
+      clauses.push(`LOWER(${alias}.url) NOT LIKE '%/series/%'`);
+    }
+    if (this.config.filterPromoDividers !== false) {
+      clauses.push(`LOWER(${alias}.url) NOT LIKE '%/brand/intro/%'`);
     }
     const minH = Number(this.config.minLiveHeight) || 0;
     if (minH > 0) {
@@ -740,17 +771,150 @@ export class AddonRepository {
     return clauses.length > 0 ? ` AND ${clauses.join(' AND ')}` : '';
   }
 
+  _activeChannelClause(alias = 'c', { respectHiddenGroups = true } = {}) {
+    const clauses = [];
+    if (this.config.filterPromoDividers !== false) {
+      clauses.push(`NOT (${alias}.display_name LIKE '###%' OR ${alias}.display_name LIKE '===%' OR ${alias}.display_name LIKE '---%' OR ${alias}.display_name LIKE '***%')`);
+    }
+    if (respectHiddenGroups) {
+      clauses.push(`NOT EXISTS (SELECT 1 FROM hidden_groups hg WHERE hg.group_name = ${alias}.group_name)`);
+    }
+    return clauses.length > 0 ? ` AND ${clauses.join(' AND ')}` : '';
+  }
+
+  /**
+   * Deactivates active sources that violate current Live TV hygiene rules
+   * (audio-only, VOD-in-LiveTV, or promo dividers) so summary counts and doc
+   * exports stay accurate without waiting for a full scan.
+   */
+  _cleanupNonLiveActiveSourcesInTx(nowIso = new Date().toISOString()) {
+    const badClauses = [];
+    if (this.config.requireVideoStream !== false) {
+      badClauses.push(`(s.video_codec IS NULL AND s.audio_codec IS NOT NULL)`);
+    }
+    if (this.config.filterVodInLiveTv !== false) {
+      badClauses.push(`(LOWER(s.url) LIKE '%.mp4%' OR LOWER(s.url) LIKE '%.mkv%' OR LOWER(s.url) LIKE '%.avi%' OR LOWER(s.url) LIKE '%/movie/%' OR LOWER(s.url) LIKE '%/series/%')`);
+    }
+    if (this.config.filterPromoDividers !== false) {
+      badClauses.push(`(LOWER(s.url) LIKE '%/brand/intro/%' OR EXISTS (SELECT 1 FROM channels c WHERE c.id = s.channel_id AND (c.display_name LIKE '###%' OR c.display_name LIKE '===%' OR c.display_name LIKE '---%' OR c.display_name LIKE '***%')))`);
+    }
+    if (badClauses.length === 0) return 0;
+    const info = this.db.prepare(`
+      UPDATE sources
+      SET is_active = 0, updated_at = ?
+      WHERE id IN (
+        SELECT s.id FROM sources s
+        WHERE s.is_active = 1 AND (${badClauses.join(' OR ')})
+      )
+    `).run(nowIso);
+    return info.changes;
+  }
+
+  cleanupNonLiveActiveSources() {
+    return this.runInTransaction(() => this._cleanupNonLiveActiveSourcesInTx());
+  }
+
+  setSourceHlsSiblingOk(sourceId, ok) {
+    const val = ok == null ? null : ok ? 1 : 0;
+    this.db.prepare(`UPDATE sources SET hls_sibling_ok = ? WHERE id = ?`).run(val, sourceId);
+  }
+
+  getLatestCommittedScan() {
+    return this.db.prepare(`
+      SELECT id, trigger, started_at, finished_at, status, doc_snapshot_complete
+      FROM scans
+      WHERE status = 'committed'
+      ORDER BY id DESC
+      LIMIT 1
+    `).get() || null;
+  }
+
+  // ---- Favorites, Hidden Groups & Persistent Activity Log ----
+
+  setChannelFavorite(channelId, favorite) {
+    const exists = this.db.prepare(`SELECT id FROM channels WHERE id = ?`).get(channelId);
+    if (!exists) return null;
+    if (favorite) {
+      this.db.prepare(`
+        INSERT INTO favorite_channels (channel_id, pinned_at) VALUES (?, ?)
+        ON CONFLICT(channel_id) DO UPDATE SET pinned_at = excluded.pinned_at
+      `).run(channelId, new Date().toISOString());
+    } else {
+      this.db.prepare(`DELETE FROM favorite_channels WHERE channel_id = ?`).run(channelId);
+    }
+    return { channelId, favorite: Boolean(favorite) };
+  }
+
+  listGroupsWithStats() {
+    const videoClause = this._activeVideoClause('s');
+    const promoClause = this._activeChannelClause('c', { respectHiddenGroups: false });
+    return this.db.prepare(`
+      SELECT c.group_name AS group_name,
+             COUNT(DISTINCT c.id) AS channels,
+             COUNT(s.id) AS streams,
+             CASE WHEN hg.group_name IS NOT NULL THEN 1 ELSE 0 END AS is_hidden
+      FROM channels c
+      JOIN sources s ON s.channel_id = c.id AND s.is_active = 1${videoClause}
+      LEFT JOIN hidden_groups hg ON hg.group_name = c.group_name
+      WHERE 1=1${promoClause}
+      GROUP BY c.group_name
+      ORDER BY is_hidden ASC, channels DESC, c.group_name COLLATE NOCASE ASC
+    `).all().map((r) => ({
+      group: r.group_name,
+      channels: r.channels,
+      streams: r.streams,
+      hidden: r.is_hidden === 1
+    }));
+  }
+
+  setGroupHidden(groupName, hidden) {
+    const name = String(groupName || '').trim();
+    if (!name) return null;
+    if (hidden) {
+      this.db.prepare(`
+        INSERT INTO hidden_groups (group_name, hidden_at) VALUES (?, ?)
+        ON CONFLICT(group_name) DO UPDATE SET hidden_at = excluded.hidden_at
+      `).run(name, new Date().toISOString());
+    } else {
+      this.db.prepare(`DELETE FROM hidden_groups WHERE group_name = ?`).run(name);
+    }
+    return { group: name, hidden: Boolean(hidden) };
+  }
+
+  appendActivity(message, level = 'info') {
+    const at = new Date().toISOString();
+    this.db.prepare(`INSERT INTO activity_log (at, level, message) VALUES (?, ?, ?)`).run(
+      at,
+      String(level || 'info'),
+      String(message || '')
+    );
+    // Keep table bounded to last 200 entries
+    this.db.prepare(`
+      DELETE FROM activity_log
+      WHERE id NOT IN (SELECT id FROM activity_log ORDER BY id DESC LIMIT 200)
+    `).run();
+    return { at, level, message };
+  }
+
+  getRecentActivity(limit = 50) {
+    const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 50));
+    return this.db.prepare(`
+      SELECT at, level, message FROM activity_log ORDER BY id DESC LIMIT ?
+    `).all(safeLimit);
+  }
+
   // ---- Stremio Protocol Read Queries (Indexed & Bounded) ----
 
   getActiveGenres() {
     const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
     return this.db
       .prepare(`
         SELECT DISTINCT c.group_name
         FROM channels c
         WHERE EXISTS (
           SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause}
-        )
+        )${channelClause}
         ORDER BY c.group_name COLLATE NOCASE ASC
       `)
       .all()
@@ -762,9 +926,10 @@ export class AddonRepository {
     const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 100));
     const videoClause = this._activeVideoClause('s');
     const mirrorVideoClause = this._activeVideoClause('sm');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
 
     const where = [
-      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})`
+      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})${channelClause}`
     ];
     const params = [];
 
@@ -790,8 +955,10 @@ export class AddonRepository {
     const sql = `
       SELECT c.id, c.display_name, c.group_name, c.logo_url
       FROM channels c
+      LEFT JOIN favorite_channels fc ON fc.channel_id = c.id
       WHERE ${where.join(' AND ')}
-      ORDER BY c.display_name COLLATE NOCASE ASC, c.id ASC
+      ORDER BY CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+               c.display_name COLLATE NOCASE ASC, c.id ASC
       LIMIT ? OFFSET ?
     `;
     params.push(safeLimit, safeSkip);
@@ -816,7 +983,7 @@ export class AddonRepository {
       .prepare(`
         SELECT id, url, raw_name, raw_group, headers_json, source_type, stage,
                latency_ms, resolution, video_codec, audio_codec,
-               consecutive_failures, playable_verified_at, present_in_doc
+               consecutive_failures, playable_verified_at, present_in_doc, hls_sibling_ok
         FROM sources
         WHERE channel_id = ? AND is_active = 1${videoClause}
       `)
@@ -844,7 +1011,7 @@ export class AddonRepository {
 
   // ---- Scanner & Dashboard Bounded Queries ----
 
-  getSourcesForScan({ includeRecentlyDead = false, deadRecheckHours = 12, nowIso = new Date().toISOString() } = {}) {
+  getSourcesForScan({ includeRecentlyDead = false, onlyNew = false, deadRecheckHours = 12, nowIso = new Date().toISOString() } = {}) {
     const all = this.db
       .prepare(`
         SELECT id, channel_id, url, origin_type, parent_source_id, raw_name, headers_json,
@@ -876,6 +1043,10 @@ export class AddonRepository {
     };
     for (const s of all) {
       s.depth = s.origin_type === 'remote_m3u' ? Math.max(1, resolveDepth(s.id)) : 0;
+    }
+
+    if (onlyNew) {
+      return all.filter((s) => !s.last_checked_at);
     }
 
     if (includeRecentlyDead || deadRecheckHours <= 0) return all;
@@ -1054,15 +1225,16 @@ export class AddonRepository {
   /**
    * Paginated Live TV channel browser for the dashboard, including all active mirrors per channel.
    */
-  queryChannelsPaginated({ genre = null, search = null, page = 1, pageSize = 24 } = {}) {
+  queryChannelsPaginated({ genre = null, search = null, page = 1, pageSize = 24, includeHidden = false } = {}) {
     const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
     const safeSize = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 24));
     const offset = (safePage - 1) * safeSize;
     const videoClause = this._activeVideoClause('s');
     const mirrorVideoClause = this._activeVideoClause('sm');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: !includeHidden });
 
     const where = [
-      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})`
+      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})${channelClause}`
     ];
     const params = [];
 
@@ -1091,10 +1263,15 @@ export class AddonRepository {
 
     const channels = this.db
       .prepare(`
-        SELECT c.id, c.display_name, c.group_name, c.logo_url
+        SELECT c.id, c.display_name, c.group_name, c.logo_url,
+               CASE WHEN fc.channel_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
+               CASE WHEN hg.group_name IS NOT NULL THEN 1 ELSE 0 END AS is_group_hidden
         FROM channels c
+        LEFT JOIN favorite_channels fc ON fc.channel_id = c.id
+        LEFT JOIN hidden_groups hg ON hg.group_name = c.group_name
         ${whereSql}
         ORDER BY
+          CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC,
           CASE
             WHEN SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'A' AND 'Z'
               OR SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'a' AND 'z' THEN 0
@@ -1115,6 +1292,8 @@ export class AddonRepository {
         name: ch.display_name,
         group: ch.group_name,
         logo: ch.logo_url,
+        isFavorite: ch.is_favorite === 1,
+        isGroupHidden: ch.is_group_hidden === 1,
         streamCount: streams.length,
         bestResolution: best?.resolution || null,
         bestLatencyMs: best?.latency_ms ?? null,
