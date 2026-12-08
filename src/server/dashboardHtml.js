@@ -425,6 +425,7 @@ export function renderDashboardHtml(config) {
 
     /* ---- BUTTONS ---- */
     .actions { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+    .actions.nowrap { flex-wrap: nowrap; flex-shrink: 0; }
     .btn {
       display: inline-flex;
       align-items: center;
@@ -525,27 +526,37 @@ export function renderDashboardHtml(config) {
       transition: width 0.35s ease;
     }
 
-    .tab-panel { display: none; gap: 16px; }
+    .tab-panel { display: none; gap: 16px; min-width: 0; }
     .tab-panel.active { display: grid; }
+    .tab-panel > *, .grid-2 > *, .grid-3 > *, .grid-kpi > * { min-width: 0; }
 
     /* ---- GRIDS & CARDS ---- */
-    .grid-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 11px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 16px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+    .grid-kpi { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 11px; }
+    @media (max-width: 1220px) {
+      .grid-kpi { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 16px; }
 
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 16px 18px;
+      min-width: 0;
+      overflow: hidden;
     }
     .card-head {
       display: flex;
       justify-content: space-between;
-      align-items: flex-start;
+      align-items: center;
       gap: 12px;
       margin-bottom: 14px;
       flex-wrap: wrap;
+    }
+    .card-head > div:first-child {
+      flex: 1 1 240px;
+      min-width: 0;
     }
     .card h2, .card h3 {
       margin: 0;
@@ -732,67 +743,147 @@ export function renderDashboardHtml(config) {
     }
 
     /* ---- LIVE TV CHANNEL CARDS ---- */
-    .channel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(325px, 1fr)); gap: 12px; }
+    .channel-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 335px), 1fr));
+      gap: 12px;
+      min-width: 0;
+    }
     .channel-card {
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 13px;
-      display: grid;
+      border-radius: 11px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
       gap: 10px;
-      transition: border-color 0.15s ease;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+      transition: border-color 0.15s ease, background 0.15s ease;
     }
-    .channel-card:hover { border-color: var(--border-strong); }
-    .channel-top { display: flex; gap: 11px; align-items: flex-start; }
-    .channel-logo {
+    .channel-card:hover {
+      border-color: var(--border-strong);
+      background: #11141c;
+    }
+    .channel-top {
+      display: grid;
+      grid-template-columns: 44px minmax(0, 1fr) auto;
+      gap: 11px;
+      align-items: start;
+      min-width: 0;
+    }
+    .channel-info {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .channel-name {
+      font-weight: 700;
+      font-size: 0.87rem;
+      line-height: 1.3;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .channel-sub {
+      font-size: 0.74rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .channel-pills {
+      margin-top: 3px;
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .channel-logo-wrap {
       width: 44px;
       height: 44px;
       border-radius: 9px;
-      object-fit: contain;
-      background: #000;
-      border: 1px solid var(--border);
+      overflow: hidden;
       flex-shrink: 0;
-    }
-    .channel-logo-ph {
-      width: 44px;
-      height: 44px;
-      border-radius: 9px;
       background: #000;
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-strong);
       display: grid;
       place-items: center;
-      font-weight: 700;
-      font-size: 0.82rem;
-      color: var(--muted);
-      flex-shrink: 0;
+    }
+    .channel-logo {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      padding: 3px;
+    }
+    .channel-logo-ph {
+      width: 100%;
+      height: 100%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 0.78rem;
+      letter-spacing: 0.02em;
+      color: #f3f5f9;
     }
     .epg-box {
       background: #000;
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 8px 10px;
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       display: none;
       gap: 4px;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
     .epg-box.open { display: grid; }
     .mirror-list {
-      display: grid;
+      margin-top: auto;
+      display: flex;
+      flex-direction: column;
       gap: 6px;
       border-top: 1px solid var(--border);
       padding-top: 9px;
+      min-width: 0;
+      max-height: 210px;
+      overflow-y: auto;
     }
     .mirror-row {
-      display: flex;
-      justify-content: space-between;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       padding: 6px 8px;
       border-radius: 7px;
-      background: #050608;
-      border: 1px solid #141720;
+      background: #040507;
+      border: 1px solid #151822;
+      min-width: 0;
+    }
+    .mirror-meta {
+      min-width: 0;
+      overflow: hidden;
+    }
+    .mirror-name {
+      font-weight: 600;
+      color: var(--text-soft);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mirror-tech {
+      color: var(--muted);
+      font-size: 0.71rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
     }
 
     /* ---- VOD POSTER GRID ---- */
@@ -832,13 +923,19 @@ export function renderDashboardHtml(config) {
     .vod-poster-ph {
       width: 100%;
       aspect-ratio: 2 / 3;
-      background: linear-gradient(160deg, #0c0e14, #000);
-      display: grid;
-      place-items: center;
+      background: radial-gradient(circle at 50% 35%, #121726 0%, #050609 75%, #000 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
       color: var(--muted);
-      font-size: 0.78rem;
-      padding: 12px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 14px;
       text-align: center;
+      overflow-wrap: anywhere;
+      border-bottom: 1px solid var(--border);
     }
     .vod-body { padding: 9px 10px; display: grid; gap: 4px; }
     .vod-title {
@@ -863,6 +960,21 @@ export function renderDashboardHtml(config) {
       align-items: center;
       gap: 12px;
       flex-wrap: wrap;
+      min-width: 0;
+    }
+    .tunnel-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 220px;
+    }
+    .tunnel-row code {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+      max-width: 100%;
     }
     .log-box {
       background: #000;
@@ -1668,6 +1780,60 @@ export function renderDashboardHtml(config) {
       }
     }
 
+    function cleanDisplayName(raw) {
+      let s = String(raw || '').trim();
+      // Strip decorative framing like "###### Rabiaa TV ######" or "-- BLUE 8K --"
+      const stripped = s
+        .replace(/^[#=*_\\-•·|~<>►▶▷\\s]{2,}/u, '')
+        .replace(/[#=*_\\-•·|~<>◄◀◁\\s]{2,}$/u, '')
+        .trim();
+      return stripped || s || 'Unnamed Channel';
+    }
+
+    function isDecorativeDivider(raw) {
+      return /^[#=*_\\-]{3,}.*[#=*_\\-]{3,}$/.test(String(raw || '').trim());
+    }
+
+    const AVATAR_GRADIENTS = [
+      'linear-gradient(135deg, #0369a1, #1e3a8a)',
+      'linear-gradient(135deg, #0f766e, #115e59)',
+      'linear-gradient(135deg, #6d28d9, #312e81)',
+      'linear-gradient(135deg, #be123c, #7f1d1d)',
+      'linear-gradient(135deg, #b45309, #78350f)',
+      'linear-gradient(135deg, #1d4ed8, #312e81)',
+      'linear-gradient(135deg, #047857, #064e3b)',
+      'linear-gradient(135deg, #4338ca, #1e1b4b)'
+    ];
+
+    function avatarStyle(seed) {
+      let h = 0;
+      const str = String(seed || '');
+      for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+      return AVATAR_GRADIENTS[Math.abs(h) % AVATAR_GRADIENTS.length];
+    }
+
+    function makeChannelInitials(raw) {
+      const cleaned = cleanDisplayName(raw)
+        .replace(/^\\d{1,2}:\\d{2}\\s*[-–|:]\\s*/, '')
+        .replace(/^[^\\p{L}\\p{N}]+/u, '');
+      const words = cleaned.split(/[\\s\\-_|:/.]+/).filter((w) => /[\\p{L}\\p{N}]/u.test(w));
+      if (words.length >= 2) {
+        return (words[0][0] + words[1][0]).toUpperCase();
+      }
+      const alnum = cleaned.replace(/[^\\p{L}\\p{N}]/gu, '');
+      return (alnum.slice(0, 2) || 'TV').toUpperCase();
+    }
+
+    function fallbackLogo(img) {
+      const initials = img.dataset.initials || 'TV';
+      const bg = img.dataset.bg || AVATAR_GRADIENTS[0];
+      const ph = document.createElement('div');
+      ph.className = 'channel-logo-ph';
+      ph.style.background = bg;
+      ph.textContent = initials;
+      img.replaceWith(ph);
+    }
+
     function toast(message, level = 'info') {
       const stack = document.getElementById('toastStack');
       const el = document.createElement('div');
@@ -1904,6 +2070,7 @@ export function renderDashboardHtml(config) {
         ['Stage 4 Concurrency', (cfg.playbackConcurrency ?? '-') + ' (per host: ' + (cfg.playbackPerHost ?? '-') + ')'],
         ['Expand Remote M3U', cfg.expandRemoteM3u ? 'Enabled' : 'Disabled'],
         ['Auto Working Docs', cfg.autoGenerateWorkingDocs ? 'Enabled' : 'Disabled'],
+        ['Auto Regen doc/tv.txt', cfg.autoRegenerateDoc ? 'Enabled' : 'Disabled'],
         ['Removed Policy', cfg.removedFromDocPolicy || '-']
       ];
       document.getElementById('runtimeConfigGrid').innerHTML = cfgItems.map(([k, val]) =>
@@ -1986,10 +2153,10 @@ export function renderDashboardHtml(config) {
         const connWarn = vp.maxConnections != null && vp.activeCons != null && vp.activeCons >= vp.maxConnections;
         return '<tr>' +
           '<td><code>' + esc(vp.host) + '</code></td>' +
-          '<td class="' + speedCls + '"><strong>' + esc(speedText) + '</strong></td>' +
-          '<td class="' + (connWarn ? 'warn' : '') + '">' + (vp.maxConnections != null ? esc((vp.activeCons ?? 0) + ' / ' + vp.maxConnections) : '-') + '</td>' +
-          '<td><span class="pill ' + (String(vp.status || '').toLowerCase() === 'active' ? 'playable' : '') + '">' + esc(vp.status || '-') + '</span></td>' +
-          '<td class="muted">' + esc(vp.expDate ? vp.expDate.slice(0, 10) : '-') + '</td>' +
+          '<td class="' + speedCls + '" style="white-space:nowrap;"><strong>' + esc(speedText) + '</strong></td>' +
+          '<td class="' + (connWarn ? 'warn' : '') + '" style="white-space:nowrap;">' + (vp.maxConnections != null ? esc((vp.activeCons ?? 0) + ' / ' + vp.maxConnections) : '-') + '</td>' +
+          '<td style="white-space:nowrap;"><span class="pill ' + (String(vp.status || '').toLowerCase() === 'active' ? 'playable' : '') + '">' + esc(vp.status || '-') + '</span></td>' +
+          '<td class="muted" style="white-space:nowrap;">' + esc(vp.expDate ? vp.expDate.slice(0, 10) : '-') + '</td>' +
         '</tr>';
       }).join('') || '<tr><td colspan="5" class="muted">No VOD portal telemetry yet — run npm run import:vod</td></tr>';
 
@@ -2118,7 +2285,7 @@ export function renderDashboardHtml(config) {
       // System health & tunnel box
       const healthRows = [];
       if (data.tunnel?.manifestUrl) {
-        healthRows.push('<div class="banner"><span><strong>Public Tunnel:</strong> <code>' + esc(data.tunnel.maskedUrl) + '</code></span><button class="btn secondary sm" id="toolsCopyTunnelBtn" type="button">Copy Full URL</button></div>');
+        healthRows.push('<div class="banner"><div class="tunnel-row"><strong>Public Tunnel:</strong><code title="' + esc(data.tunnel.maskedUrl) + '">' + esc(data.tunnel.maskedUrl) + '</code></div><button class="btn secondary sm" id="toolsCopyTunnelBtn" type="button" style="flex-shrink:0;">Copy Full URL</button></div>');
       } else {
         healthRows.push('<div class="banner"><span class="muted">No public tunnel URL found in data/tunnel-manifest-url.txt</span></div>');
       }
@@ -2238,17 +2405,20 @@ export function renderDashboardHtml(config) {
 
       document.getElementById('channelsGrid').innerHTML = (data.items || []).length
         ? data.items.map((ch) => {
-            const initials = (ch.name || '?').slice(0, 2).toUpperCase();
+            const displayName = cleanDisplayName(ch.name);
+            const initials = makeChannelInitials(ch.name);
+            const bg = avatarStyle(displayName);
+            const isDivider = isDecorativeDivider(ch.name);
             const logoHtml = ch.logo
-              ? '<img class="channel-logo" src="' + esc(ch.logo) + '" alt="" loading="lazy" onerror="this.style.display=\\'none\\'" />'
-              : '<div class="channel-logo-ph">' + esc(initials) + '</div>';
+              ? '<div class="channel-logo-wrap"><img class="channel-logo" src="' + esc(ch.logo) + '" alt="" loading="lazy" data-initials="' + esc(initials) + '" data-bg="' + esc(bg) + '" onerror="fallbackLogo(this)" /></div>'
+              : '<div class="channel-logo-wrap"><div class="channel-logo-ph" style="background:' + esc(bg) + ';">' + esc(initials) + '</div></div>';
             const mirrorsHtml = (ch.streams || []).map((s) =>
               '<div class="mirror-row">' +
-                '<div style="min-width:0;flex:1;">' +
-                  '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(s.rawName) + '">' + esc(s.rawName) + '</div>' +
-                  '<div class="muted">' + esc([s.sourceType, s.resolution, s.videoCodec, s.latencyMs != null ? s.latencyMs + 'ms' : null, s.hasHeaders ? 'headers' : null].filter(Boolean).join(' • ')) + '</div>' +
+                '<div class="mirror-meta">' +
+                  '<div class="mirror-name" title="' + esc(s.rawName) + '">' + esc(cleanDisplayName(s.rawName)) + '</div>' +
+                  '<div class="mirror-tech">' + esc([s.sourceType, s.resolution, s.videoCodec, s.latencyMs != null ? s.latencyMs + 'ms' : null, s.hasHeaders ? 'headers' : null].filter(Boolean).join(' • ')) + '</div>' +
                 '</div>' +
-                '<div class="actions">' +
+                '<div class="actions nowrap">' +
                   '<button class="btn secondary sm" data-probe-id="' + s.id + '" type="button">Probe</button>' +
                   '<button class="btn danger sm" data-toggle-id="' + s.id + '" data-next-active="0" type="button">Hide</button>' +
                 '</div>' +
@@ -2256,19 +2426,18 @@ export function renderDashboardHtml(config) {
             ).join('');
             return '<div class="channel-card">' +
               '<div class="channel-top">' + logoHtml +
-                '<div style="min-width:0;flex:1;">' +
-                  '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
-                    '<div style="font-weight:700;font-size:0.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(ch.name) + '">' + esc(ch.name) + '</div>' +
-                    '<button class="btn purple sm" data-epg-id="' + esc(ch.id) + '" type="button" title="Fetch live Now/Next EPG">EPG</button>' +
-                  '</div>' +
-                  '<div class="muted" style="font-size:0.75rem;margin-top:1px;">' + esc(ch.group) + ' • ' + ch.streamCount + ' mirror' + (ch.streamCount === 1 ? '' : 's') + '</div>' +
-                  '<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">' +
+                '<div class="channel-info">' +
+                  '<div class="channel-name" title="' + esc(ch.name) + '">' + esc(displayName) + '</div>' +
+                  '<div class="channel-sub" title="' + esc(ch.group) + '">' + esc(ch.group) + ' • ' + ch.streamCount + ' mirror' + (ch.streamCount === 1 ? '' : 's') + '</div>' +
+                  '<div class="channel-pills">' +
                     (ch.bestResolution ? '<span class="pill playable">' + esc(ch.bestResolution) + '</span>' : '') +
                     (ch.bestSourceType ? '<span class="pill ' + esc(ch.bestSourceType) + '">' + esc(ch.bestSourceType) + '</span>' : '') +
                     (ch.bestLatencyMs != null ? '<span class="pill">' + esc(ch.bestLatencyMs) + 'ms</span>' : '') +
+                    (isDivider ? '<span class="pill valid_media">Promo/Divider</span>' : '') +
                     (ch.inGrace ? '<span class="pill valid_media">Grace</span>' : '') +
                   '</div>' +
                 '</div>' +
+                '<button class="btn purple sm" data-epg-id="' + esc(ch.id) + '" type="button" title="Fetch live Now/Next EPG">EPG</button>' +
               '</div>' +
               '<div class="epg-box" data-epg-box="' + esc(ch.id) + '"></div>' +
               '<div class="mirror-list">' + mirrorsHtml + '</div>' +
@@ -2420,7 +2589,7 @@ export function renderDashboardHtml(config) {
           '<td class="url-cell">' + esc(s.url) + '</td>' +
           '<td style="max-width:210px;color:var(--bad-bright);font-size:0.75rem;">' + esc(s.last_error || '') + '</td>' +
           '<td style="white-space:nowrap;">' +
-            '<div class="actions">' +
+            '<div class="actions nowrap">' +
               '<button class="btn secondary sm" data-probe-id="' + s.id + '" type="button">Probe</button>' +
               '<button class="btn ' + (s.is_active ? 'danger' : 'ok') + ' sm" data-toggle-id="' + s.id + '" data-next-active="' + (s.is_active ? '0' : '1') + '" type="button">' + (s.is_active ? 'Disable' : 'Enable') + '</button>' +
             '</div>' +

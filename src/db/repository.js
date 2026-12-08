@@ -1094,7 +1094,15 @@ export class AddonRepository {
         SELECT c.id, c.display_name, c.group_name, c.logo_url
         FROM channels c
         ${whereSql}
-        ORDER BY c.display_name COLLATE NOCASE ASC, c.id ASC
+        ORDER BY
+          CASE
+            WHEN SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'A' AND 'Z'
+              OR SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'a' AND 'z' THEN 0
+            WHEN SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN '0' AND '9' THEN 1
+            ELSE 2
+          END ASC,
+          LTRIM(c.display_name, '#=-_*|•: ') COLLATE NOCASE ASC,
+          c.id ASC
         LIMIT ? OFFSET ?
       `)
       .all(...params, safeSize, offset);
