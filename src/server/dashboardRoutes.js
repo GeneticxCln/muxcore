@@ -180,7 +180,7 @@ const VOD_CATALOG_MAP = {
  * Localhost smart command-center dashboard and protected control routes.
  * Intentionally does NOT emit wildcard Access-Control-Allow-Origin headers.
  */
-export function createDashboardRouter({ repo, scanner, config, vod = null }) {
+export function createDashboardRouter({ repo, scanner, config, vod = null, epg = null }) {
   const router = express.Router();
   const controlGuard = requireControlAuth(config);
   const apiReadGuard = requireDashboardReadAuth(config);
@@ -236,7 +236,17 @@ export function createDashboardRouter({ repo, scanner, config, vod = null }) {
       vod: {
         ...vodCounts,
         generatedAt: vod?.generatedAt || null,
-        lastLoadedAt: vod?.lastLoadedAt || null
+        lastLoadedAt: vod?.lastLoadedAt || null,
+        portalTelemetry: vod
+          ? [...vod.portals.values()].map((p) => ({
+              host: p.host,
+              kbPerSec: p.kbPerSec ?? null,
+              maxConnections: p.maxConnections ?? null,
+              activeCons: p.activeCons ?? null,
+              expDate: p.expDate ?? null,
+              status: p.status ?? null
+            })).sort((a, b) => (b.kbPerSec || 0) - (a.kbPerSec || 0))
+          : []
       },
       surfacing: {
         catalogCount,
@@ -261,6 +271,12 @@ export function createDashboardRouter({ repo, scanner, config, vod = null }) {
         playbackPerHost: config.playbackPerHost,
         expandRemoteM3u: config.expandRemoteM3u,
         xtreamJsonApi: config.xtreamJsonApi,
+        xtreamPreferHls: config.xtreamPreferHls,
+        enableEpg: config.enableEpg,
+        enableStreamRelay: config.enableStreamRelay,
+        requireVideoStream: config.requireVideoStream,
+        minLiveHeight: config.minLiveHeight,
+        vodMinSpeedKbps: config.vodMinSpeedKbps,
         removedFromDocPolicy: config.removedFromDocPolicy,
         autoRegenerateDoc: config.autoRegenerateDoc
       }
@@ -297,6 +313,21 @@ export function createDashboardRouter({ repo, scanner, config, vod = null }) {
       ...result,
       genres: repo.getActiveGenres()
     });
+  });
+
+  router.get('/api/channels/:id/epg', apiReadGuard, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!epg) {
+      res.json({ epg: null });
+      return;
+    }
+    const sources = repo.getActiveStreamsForChannel(req.params.id);
+    if (sources.length === 0) {
+      res.status(404).json({ error: 'Channel not found' });
+      return;
+    }
+    const info = await epg.getChannelEpg(sources).catch(() => null);
+    res.json({ epg: info });
   });
 
   router.get('/api/vod/browse', apiReadGuard, (req, res) => {

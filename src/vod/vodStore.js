@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { safeHttpRequest } from '../security/ssrf.js';
+import { readBoundedBody } from '../checker/httpStages.js';
 import {
   buildSeriesEpisodeUrl,
   episodeId,
@@ -7,6 +9,26 @@ import {
   flattenSeriesEpisodes,
   parseEpisodeId
 } from './xtreamVod.js';
+
+function normalizeMatchTitle(raw) {
+  return String(raw || '')
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/^(?:[a-z]{2,3}\s*[-|:]\s*)+/i, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function matchesLanguageTokens(item, tokens) {
+  if (!tokens || tokens.length === 0) return false;
+  const hay = `${item.group || ''} ${item.name || ''}`.toLowerCase();
+  return tokens.some((tok) => {
+    const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`, 'i').test(hay);
+  });
+}
 
 function absoluteAsset(value, fallbackBase) {
   const raw = String(value ?? '').trim();
@@ -36,8 +58,10 @@ function isoFromUnix(value) {
  * with owner-only permissions and is never exposed through Stremio IDs.
  */
 export class VodStore {
-  constructor({ cachePath }) {
+  constructor({ cachePath, includeLanguages = [], excludeLanguages = [] }) {
     this.cachePath = cachePath;
+    this.includeLanguages = Array.isArray(includeLanguages) ? includeLanguages : [];
+    this.excludeLanguages = Array.isArray(excludeLanguages) ? excludeLanguages : [];
     this.portals = new Map();
     this.movies = [];
     this.series = [];
@@ -46,7 +70,19 @@ export class VodStore {
     this.seriesInfoCache = new Map();
     this.seriesInfoTtlMs = 10 * 60 * 1000;
     this.seriesInfoMaxEntries = 500;
+    this.cinemetaCache = new Map();
+    this.cinemetaTtlMs = 24 * 60 * 60 * 1000;
     this._index = null;
+  }
+
+  _passesLanguageFilter(item) {
+    if (this.excludeLanguages.length > 0 && matchesLanguageTokens(item, this.excludeLanguages)) {
+      return false;
+    }
+    if (this.includeLanguages.length > 0 && !matchesLanguageTokens(item, this.includeLanguages)) {
+      return false;
+    }
+    return true;
   }
 
   _rebuildIndex() {
@@ -56,17 +92,32 @@ export class VodStore {
 
     const buildKindIndex = (items) => {
       const byId = new Map();
+      const byImdb = new Map();
+      const byTitleYear = new Map();
+      const byTitle = new Map();
       const regular = [];
       const adult = [];
       const searchText = new Map();
 
       for (const item of items) {
+        if (!this._passesLanguageFilter(item)) continue;
         byId.set(item.id, item);
+        if (item.imdbId && !byImdb.has(item.imdbId)) {
+          byImdb.set(item.imdbId, item);
+        }
+        const normTitle = normalizeMatchTitle(item.name);
+        if (normTitle) {
+          if (item.year) {
+            const tyKey = `${normTitle}|${item.year}`;
+            if (!byTitleYear.has(tyKey)) byTitleYear.set(tyKey, item);
+          }
+          if (!byTitle.has(normTitle)) byTitle.set(normTitle, item);
+        }
         if (item.isAdult) adult.push(item);
         else regular.push(item);
         searchText.set(
           item.id,
-          [item.name, item.group, item.genre, item.year, item.director, item.cast]
+          [item.name, item.group, item.genre, item.year, item.director, item.cast, item.imdbId]
             .filter(Boolean)
             .join(' ')
             .toLowerCase()
@@ -96,6 +147,9 @@ export class VodStore {
 
       return {
         byId,
+        byImdb,
+        byTitleYear,
+        byTitle,
         searchText,
         regular: buildBucket(regular),
         adult: buildBucket(adult)
@@ -197,8 +251,8 @@ export class VodStore {
   counts() {
     const idx = this._ensureIndex();
     return {
-      movies: this.movies.length,
-      series: this.series.length,
+      movies: idx.movie.regular.all.length + idx.movie.adult.all.length,
+      series: idx.series.regular.all.length + idx.series.adult.all.length,
       adultMovies: idx.movie.adult.all.length,
       adultSeries: idx.series.adult.all.length,
       portals: this.portals.size
@@ -260,6 +314,113 @@ export class VodStore {
     return this._ensureIndex().series.byId.get(id) || null;
   }
 
+  getMovieByImdb(imdbId) {
+    return this._ensureIndex().movie.byImdb.get(String(imdbId || '').toLowerCase()) || null;
+  }
+
+  getSeriesByImdb(imdbId) {
+    return this._ensureIndex().series.byImdb.get(String(imdbId || '').toLowerCase()) || null;
+  }
+
+  findByTitleYear(kind, title, year = null) {
+    const idx = this._ensureIndex()[kind];
+    if (!idx) return null;
+    const norm = normalizeMatchTitle(title);
+    if (!norm) return null;
+    if (year) {
+      const exact = idx.byTitleYear.get(`${norm}|${year}`);
+      if (exact) return exact;
+      // Allow +/- 1 year tolerance for international release date skew
+      const prev = idx.byTitleYear.get(`${norm}|${Number(year) - 1}`);
+      if (prev) return prev;
+      const next = idx.byTitleYear.get(`${norm}|${Number(year) + 1}`);
+      if (next) return next;
+    }
+    return idx.byTitle.get(norm) || null;
+  }
+
+  async _lookupCinemeta(type, imdbId, config) {
+    const key = `${type}:${imdbId}`;
+    const now = Date.now();
+    const cached = this.cinemetaCache.get(key);
+    if (cached && now - cached.at < this.cinemetaTtlMs) return cached.meta;
+
+    let meta = null;
+    if (config?.enableCinemetaLookup !== false) {
+      try {
+        const res = await safeHttpRequest(
+          `https://v3-cinemeta.strem.io/meta/${encodeURIComponent(type)}/${encodeURIComponent(imdbId)}.json`,
+          { headers: { accept: 'application/json', 'user-agent': config?.defaultUserAgent || 'StremioAddon/1.0' }, timeoutMs: 3000 },
+          { allowPrivateHosts: false, maxRedirects: 3 }
+        );
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          const read = await readBoundedBody(res.body, { maxBytes: 256 * 1024, timeoutMs: 3000 });
+          const parsed = JSON.parse(read.buffer.toString('utf8'));
+          if (parsed?.meta?.name) {
+            const yearMatch = String(parsed.meta.releaseInfo || parsed.meta.year || '').match(/(?:19|20)\d{2}/);
+            meta = {
+              name: parsed.meta.name,
+              year: yearMatch ? Number.parseInt(yearMatch[0], 10) : null
+            };
+          }
+        } else {
+          res.body.on('error', () => {});
+          res.body.destroy();
+        }
+      } catch {
+        // Best-effort lookup only
+      }
+    }
+
+    if (this.cinemetaCache.size >= 1000) {
+      const oldest = this.cinemetaCache.keys().next().value;
+      if (oldest !== undefined) this.cinemetaCache.delete(oldest);
+    }
+    this.cinemetaCache.set(key, { at: now, meta });
+    return meta;
+  }
+
+  /**
+   * Resolves Stremio IMDb stream requests (`tt123456` for movies, `tt123456:1:2` for series)
+   * against local VOD items so OpenSubtitles and Cinemeta work seamlessly.
+   */
+  async resolveImdbStreams(type, rawId, config, options = {}) {
+    if (type === 'movie') {
+      const imdbId = String(rawId || '').toLowerCase();
+      if (!/^tt\d{5,10}$/.test(imdbId)) return [];
+      let movie = this.getMovieByImdb(imdbId);
+      if (!movie) {
+        const cm = await this._lookupCinemeta('movie', imdbId, config);
+        if (cm) movie = this.findByTitleYear('movie', cm.name, cm.year);
+      }
+      return movie ? this.movieStreams(movie, config, options) : [];
+    }
+
+    if (type === 'series') {
+      const match = String(rawId || '').match(/^(tt\d{5,10}):(\d+):(\d+)$/i);
+      if (!match) return [];
+      const imdbId = match[1].toLowerCase();
+      const targetSeason = Number.parseInt(match[2], 10);
+      const targetEpisode = Number.parseInt(match[3], 10);
+      let show = this.getSeriesByImdb(imdbId);
+      if (!show) {
+        const cm = await this._lookupCinemeta('series', imdbId, config);
+        if (cm) show = this.findByTitleYear('series', cm.name, cm.year);
+      }
+      if (!show) return [];
+      try {
+        const episodes = await this._seriesEpisodes(show, config);
+        const ep = episodes.find((e) => e.season === targetSeason && e.episode === targetEpisode);
+        if (!ep) return [];
+        return this.seriesStreams(ep.id, config, options);
+      } catch {
+        return [];
+      }
+    }
+
+    return [];
+  }
+
   moviePreview(item) {
     const meta = {
       id: item.id,
@@ -298,6 +459,7 @@ export class VodStore {
     if (item.poster) meta.poster = item.poster;
     if (item.year) meta.releaseInfo = String(item.year);
     if (item.rating) meta.imdbRating = String(item.rating);
+    if (item.imdbId) meta.imdb_id = item.imdbId;
     return meta;
   }
 
@@ -338,6 +500,7 @@ export class VodStore {
     if (item.background) meta.background = item.background;
     if (item.year) meta.releaseInfo = String(item.year);
     if (item.rating) meta.imdbRating = String(item.rating);
+    if (item.imdbId) meta.imdb_id = item.imdbId;
     if (item.cast) meta.cast = item.cast.split(',').map((s) => s.trim()).filter(Boolean);
     if (item.director) meta.director = item.director.split(',').map((s) => s.trim()).filter(Boolean);
     return meta;
@@ -422,16 +585,17 @@ export class VodStore {
     return { notWebReady: true };
   }
 
-  movieStreams(item, config = null) {
+  movieStreams(item, config = null, { relayUrlFn = null } = {}) {
     const addonName = config?.addonName || 'Doc M3U IPTV';
     const baseTitle = item.year ? `${item.name} (${item.year})` : item.name;
     const mirrors = Array.isArray(item.mirrors) && item.mirrors.length > 0
       ? item.mirrors
       : [{ portalId: item.portalId, host: '', streamUrl: item.streamUrl, ext: null, kbPerSec: item.kbPerSec || 0 }];
 
-    return mirrors
+    const out = [];
+    mirrors
       .filter((m) => m && m.streamUrl)
-      .map((mirror, idx) => {
+      .forEach((mirror, idx) => {
         const ext = (mirror.ext || String(mirror.streamUrl).match(/\.([a-z0-9]{2,5})(?:\?|$)/i)?.[1] || '').toUpperCase();
         const speedLabel = mirror.kbPerSec > 0
           ? (mirror.kbPerSec >= 1024 ? `${(mirror.kbPerSec / 1024).toFixed(1)} MB/s` : `${mirror.kbPerSec} KB/s`)
@@ -443,16 +607,28 @@ export class VodStore {
         if (mirror.host) detailParts.push(mirror.host);
         const title = detailParts.length > 0 ? `${baseTitle}\n${detailParts.join(' • ')}` : baseTitle;
         const behaviorHints = this._vodBehaviorHints(mirror.streamUrl);
-        return {
+        out.push({
           name: nameParts.join(' • '),
           title,
           url: mirror.streamUrl,
           ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
-        };
+        });
+        if (idx === 0 && typeof relayUrlFn === 'function') {
+          const relayUrl = relayUrlFn({ k: 'movie', id: item.id, m: 0 });
+          if (relayUrl) {
+            out.push({
+              name: `${addonName} • ${ext || 'VOD'} • Relay`,
+              title: `${baseTitle}\nRelayed via addon (HTTPS/headers safe)`,
+              url: relayUrl,
+              ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
+            });
+          }
+        }
       });
+    return out;
   }
 
-  seriesStreams(id, config = null) {
+  seriesStreams(id, config = null, { relayUrlFn = null } = {}) {
     const parsed = parseEpisodeId(id);
     if (!parsed) return [];
     const portal = this.portals.get(parsed.portalId);
@@ -467,11 +643,23 @@ export class VodStore {
     const addonName = config?.addonName || 'Doc M3U IPTV';
     const extLabel = parsed.extension ? parsed.extension.toUpperCase() : 'Series';
     const behaviorHints = this._vodBehaviorHints(url);
-    return [{
+    const streams = [{
       name: `${addonName} • ${extLabel}`,
       title: show?.name || 'Series episode',
       url,
       ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
     }];
+    if (typeof relayUrlFn === 'function') {
+      const relayUrl = relayUrlFn({ k: 'ep', id });
+      if (relayUrl) {
+        streams.push({
+          name: `${addonName} • ${extLabel} • Relay`,
+          title: `${show?.name || 'Series episode'}\nRelayed via addon (HTTPS/headers safe)`,
+          url: relayUrl,
+          ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
+        });
+      }
+    }
+    return streams;
   }
 }

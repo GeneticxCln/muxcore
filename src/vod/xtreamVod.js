@@ -204,6 +204,22 @@ function categoryNameMap(categories) {
   return map;
 }
 
+function parseImdbId(...values) {
+  for (const value of values) {
+    const match = String(value ?? '').trim().match(/\b(tt\d{5,10})\b/i);
+    if (match) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+function parseTmdbId(...values) {
+  for (const value of values) {
+    const s = String(value ?? '').trim();
+    if (/^\d{1,10}$/.test(s) && s !== '0') return s;
+  }
+  return null;
+}
+
 export function normalizeMovie(portal, stream, categories = new Map()) {
   const streamId = cleanId(stream?.stream_id ?? stream?.id);
   if (!streamId) return null;
@@ -217,6 +233,8 @@ export function normalizeMovie(portal, stream, categories = new Map()) {
   const rating = parseRating(stream?.rating, stream?.rating_5based);
   const poster = absoluteUrl(stream?.stream_icon, `${new URL(portal.url).origin}/`);
   const description = String(stream?.plot ?? stream?.description ?? '').trim() || null;
+  const imdbId = parseImdbId(stream?.imdb_id, stream?.imdb, stream?.info?.imdb_id);
+  const tmdbId = parseTmdbId(stream?.tmdb, stream?.tmdb_id);
 
   return {
     id: movieId(portal.id, streamId),
@@ -228,6 +246,8 @@ export function normalizeMovie(portal, stream, categories = new Map()) {
     description,
     year,
     rating,
+    imdbId,
+    tmdbId,
     streamUrl,
     isAdult: isAdultLabel(group, name),
     added: stream?.added || null
@@ -249,6 +269,8 @@ export function normalizeSeries(portal, series, categories = new Map()) {
     : series?.backdrop_path;
   const background = absoluteUrl(rawBackdrop, `${new URL(portal.url).origin}/`);
   const description = String(series?.plot ?? series?.description ?? '').trim() || null;
+  const imdbId = parseImdbId(series?.imdb_id, series?.imdb, series?.info?.imdb_id);
+  const tmdbId = parseTmdbId(series?.tmdb, series?.tmdb_id);
 
   return {
     id: seriesId(portal.id, xtreamSeriesId),
@@ -262,6 +284,8 @@ export function normalizeSeries(portal, series, categories = new Map()) {
     description,
     year,
     rating,
+    imdbId,
+    tmdbId,
     genre: String(series?.genre ?? '').trim() || null,
     cast: String(series?.cast ?? '').trim() || null,
     director: String(series?.director ?? '').trim() || null,
@@ -305,6 +329,65 @@ export async function fetchSeriesInfo(portal, xtreamSeriesId, config) {
     throw new Error(result.error || 'series info was not an object');
   }
   return result.data;
+}
+
+/**
+ * Fetches Xtream `player_api.php` (without `action`) to inspect account status,
+ * expiration date, active connections, and max_connections before importing/using a portal.
+ */
+export async function fetchXtreamAccountInfo(portalUrl, config) {
+  const u = new URL(portalUrl);
+  u.pathname = u.pathname.replace(/[^/]*$/, 'player_api.php');
+  u.searchParams.delete('type');
+  u.searchParams.delete('output');
+  u.searchParams.delete('action');
+
+  const data = await fetchJson(u, {
+    ...config,
+    vodRequestTimeoutMs: Math.min(8000, config.vodRequestTimeoutMs || 8000),
+    vodMaxBytes: Math.min(256 * 1024, config.vodMaxBytes || 256 * 1024)
+  });
+
+  const info = data?.user_info;
+  if (!info || typeof info !== 'object') {
+    return { available: false, active: true, reason: 'no user_info' };
+  }
+
+  const auth = Number(info.auth);
+  const status = String(info.status || '').trim();
+  const statusLower = status.toLowerCase();
+  const expUnix = Number.parseInt(info.exp_date, 10);
+  const expDate = Number.isFinite(expUnix) && expUnix > 0 ? new Date(expUnix * 1000).toISOString() : null;
+  const expired = Number.isFinite(expUnix) && expUnix > 0 && expUnix * 1000 < Date.now();
+  const activeCons = Number.parseInt(info.active_cons, 10);
+  const maxConnections = Number.parseInt(info.max_connections, 10);
+
+  const safeActiveCons = Number.isFinite(activeCons) && activeCons >= 0 ? activeCons : 0;
+  const safeMaxCons = Number.isFinite(maxConnections) && maxConnections > 0 ? maxConnections : 1;
+  const freeSlots = Math.max(0, safeMaxCons - safeActiveCons);
+
+  const inactive =
+    auth === 0 ||
+    expired ||
+    (statusLower && !['active', 'enabled'].includes(statusLower));
+
+  let reason = null;
+  if (auth === 0) reason = 'auth rejected (auth=0)';
+  else if (expired) reason = `account expired (${expDate.slice(0, 10)})`;
+  else if (statusLower && !['active', 'enabled'].includes(statusLower)) reason = `account status=${status}`;
+
+  return {
+    available: true,
+    active: !inactive,
+    status: status || 'unknown',
+    expDate,
+    expired,
+    activeCons: safeActiveCons,
+    maxConnections: safeMaxCons,
+    freeSlots,
+    isTrial: String(info.is_trial || '0') === '1',
+    reason
+  };
 }
 
 /**

@@ -727,9 +727,17 @@ export class AddonRepository {
   }
 
   _activeVideoClause(alias = 's') {
-    if (this.config.requireVideoStream === false) return '';
-    // Exclude streams ffprobe explicitly identified as audio-only (audio present, no video)
-    return ` AND NOT (${alias}.video_codec IS NULL AND ${alias}.audio_codec IS NOT NULL)`;
+    const clauses = [];
+    if (this.config.requireVideoStream !== false) {
+      // Exclude streams ffprobe explicitly identified as audio-only (audio present, no video)
+      clauses.push(`NOT (${alias}.video_codec IS NULL AND ${alias}.audio_codec IS NOT NULL)`);
+    }
+    const minH = Number(this.config.minLiveHeight) || 0;
+    if (minH > 0) {
+      // Enforce minimum resolution floor on streams whose resolution was detected by ffprobe
+      clauses.push(`(${alias}.resolution IS NULL OR ${alias}.resolution = '' OR CAST(${alias}.resolution AS INTEGER) >= ${Math.floor(minH)})`);
+    }
+    return clauses.length > 0 ? ` AND ${clauses.join(' AND ')}` : '';
   }
 
   // ---- Stremio Protocol Read Queries (Indexed & Bounded) ----

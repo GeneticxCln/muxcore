@@ -6,6 +6,7 @@ import { loadConfig } from './config.js';
 import { openDatabase, recoverInterruptedScans } from './db/database.js';
 import { AddonRepository } from './db/repository.js';
 import { VodStore } from './vod/vodStore.js';
+import { EpgService } from './checker/epgService.js';
 import { SourceScanner } from './checker/scanner.js';
 import { killAllPlaybackChildren } from './checker/playbackStage.js';
 import { closePinnedAgent } from './security/ssrf.js';
@@ -24,7 +25,11 @@ export function startAddonServer(env = process.env) {
   }
 
   const repo = new AddonRepository(db, config);
-  const vod = new VodStore({ cachePath: config.vodCachePath }).load();
+  const vod = new VodStore({
+    cachePath: config.vodCachePath,
+    includeLanguages: config.vodIncludeLanguages,
+    excludeLanguages: config.vodExcludeLanguages
+  }).load();
   if (vod.hasContent()) {
     const vodCounts = vod.counts();
     console.log(
@@ -67,8 +72,9 @@ export function startAddonServer(env = process.env) {
     return result;
   };
 
-  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod });
-  const app = createApp({ repo, config, scanner, dashboardRouter, vod });
+  const epg = config.enableEpg ? new EpgService(config) : null;
+  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod, epg });
+  const app = createApp({ repo, config, scanner, dashboardRouter, vod, epg });
 
   const server = http.createServer(app);
   let watcher = null;

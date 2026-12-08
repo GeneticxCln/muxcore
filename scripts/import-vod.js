@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from '../src/config.js';
 import { closePinnedAgent } from '../src/security/ssrf.js';
-import { fetchPortalCatalog, parsePortalUrls, probePortalHealth } from '../src/vod/xtreamVod.js';
+import { fetchPortalCatalog, fetchXtreamAccountInfo, parsePortalUrls, probePortalHealth } from '../src/vod/xtreamVod.js';
 
 const MAX_MIRRORS_PER_ITEM = 4;
 
@@ -131,7 +131,7 @@ async function main() {
   console.log(
     `[vod-import] ${refresh ? 'merge refresh' : 'full import'}: ` +
     `${portals.length} unique portals; concurrency=${config.vodImportConcurrency}; ` +
-    `healthCheck=${!skipHealthCheck}`
+    `healthCheck=${!skipHealthCheck}; minSpeed=${config.vodMinSpeedKbps} KB/s`
   );
   const started = Date.now();
   const fetchedPortals = [];
@@ -140,6 +140,22 @@ async function main() {
   try {
     await mapLimit(portals, config.vodImportConcurrency, async (portal, index) => {
       const fetchedAt = new Date().toISOString();
+
+      // 1. Inspect Xtream account status / expiry / max_connections before pulling huge catalogs
+      let account = { available: false, active: true, maxConnections: 1, activeCons: 0, freeSlots: 1, expDate: null, status: 'unknown' };
+      if (!skipHealthCheck) {
+        try {
+          account = await fetchXtreamAccountInfo(portal.url, config);
+        } catch {
+          // Some portals disable bare player_api.php; continue to catalog + stream probe
+        }
+        if (account.available && !account.active) {
+          deadPortalIds.add(portal.id);
+          console.log(`[vod-import] ${index + 1}/${portals.length} ${portal.host}: SKIPPED ACCOUNT — ${account.reason}`);
+          return;
+        }
+      }
+
       let result;
       try {
         result = await fetchPortalCatalog(portal, config);
@@ -170,19 +186,50 @@ async function main() {
         return;
       }
 
+      if (!skipHealthCheck && config.vodMinSpeedKbps > 0 && health.kbPerSec > 0 && health.kbPerSec < config.vodMinSpeedKbps) {
+        deadPortalIds.add(portal.id);
+        console.log(
+          `[vod-import] ${index + 1}/${portals.length} ${portal.host}: SKIPPED SLOW PORTAL ` +
+          `(${health.kbPerSec} KB/s < ${config.vodMinSpeedKbps} KB/s min; ${result.movies.length} movies)`
+        );
+        return;
+      }
+
+      const connSummary = account.available
+        ? `, conns=${account.activeCons}/${account.maxConnections}` + (account.expDate ? `, exp=${account.expDate.slice(0, 10)}` : '')
+        : '';
       console.log(
         `[vod-import] ${index + 1}/${portals.length} ${portal.host}: OK ` +
         `${result.movies.length} movies, ${result.series.length} series ` +
-        `(${health.kbPerSec} KB/s)`
+        `(${health.kbPerSec} KB/s${connSummary})`
       );
-      fetchedPortals.push({ portal: { ...portal, fetchedAt, kbPerSec: health.kbPerSec }, result, kbPerSec: health.kbPerSec });
+      fetchedPortals.push({
+        portal: {
+          ...portal,
+          fetchedAt,
+          kbPerSec: health.kbPerSec,
+          maxConnections: account.maxConnections,
+          activeCons: account.activeCons,
+          freeSlots: account.freeSlots,
+          expDate: account.expDate,
+          status: account.status
+        },
+        result,
+        kbPerSec: health.kbPerSec,
+        freeSlots: account.freeSlots,
+        maxConnections: account.maxConnections
+      });
     });
   } finally {
     await closePinnedAgent().catch(() => {});
   }
 
-  // Process fastest healthy portals first so the fastest portal is always primary
-  fetchedPortals.sort((a, b) => (b.kbPerSec || 0) - (a.kbPerSec || 0));
+  // Rank portals: free connection slots > multi-connection capacity > fastest throughput
+  fetchedPortals.sort((a, b) =>
+    ((b.freeSlots > 0 ? 1 : 0) - (a.freeSlots > 0 ? 1 : 0)) ||
+    ((b.maxConnections > 1 ? 1 : 0) - (a.maxConnections > 1 ? 1 : 0)) ||
+    ((b.kbPerSec || 0) - (a.kbPerSec || 0))
+  );
 
   const movieByKey = new Map();
   const seriesByKey = new Map();

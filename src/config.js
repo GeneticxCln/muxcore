@@ -96,6 +96,10 @@ export function loadConfig(env = process.env) {
     // Remote IPTV M3U Expansion Limits
     expandRemoteM3u: parseBool(env.EXPAND_REMOTE_M3U, true),
     xtreamJsonApi: parseBool(env.XTREAM_JSON_API, true),
+    xtreamPreferHls: parseBool(env.XTREAM_PREFER_HLS, true),
+    enableEpg: parseBool(env.ENABLE_EPG, true),
+    enableStreamRelay: parseBool(env.ENABLE_STREAM_RELAY, false),
+    enableCinemetaLookup: parseBool(env.ENABLE_CINEMETA_LOOKUP, true),
     xtreamApiMaxBytes: parseIntClamped(env.XTREAM_API_MAX_BYTES, 16 * 1024 * 1024, 512 * 1024, 64 * 1024 * 1024),
     remoteM3uMaxBytes: parseIntClamped(env.REMOTE_M3U_MAX_BYTES, 512 * 1024, 4096, 10 * 1024 * 1024),
     remoteM3uMaxChannels: parseIntClamped(env.REMOTE_M3U_MAX_CHANNELS, 5000, 1, 50000),
@@ -108,6 +112,9 @@ export function loadConfig(env = process.env) {
     vodMaxBytes: parseIntClamped(env.VOD_MAX_BYTES, 32 * 1024 * 1024, 1024 * 1024, 128 * 1024 * 1024),
     vodImportConcurrency: parseIntClamped(env.VOD_IMPORT_CONCURRENCY, 3, 1, 10),
     vodWatchCache: parseBool(env.VOD_WATCH_CACHE, true),
+    vodMinSpeedKbps: parseIntClamped(env.VOD_MIN_SPEED_KBPS, 350, 0, 50000),
+    vodIncludeLanguages: parseList(env.VOD_INCLUDE_LANGUAGES).map((s) => s.toLowerCase()),
+    vodExcludeLanguages: parseList(env.VOD_EXCLUDE_LANGUAGES).map((s) => s.toLowerCase()),
 
     // Stage 4 Playback Verification Limits
     playbackSampleMaxBytes: parseIntClamped(env.PLAYBACK_SAMPLE_MAX_BYTES, 2 * 1024 * 1024, 65536, 16 * 1024 * 1024),

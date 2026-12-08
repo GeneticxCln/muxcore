@@ -1,4 +1,6 @@
 import express from 'express';
+import { buildXtreamHlsSiblingUrl } from '../checker/epgService.js';
+import { resolveRelayBaseUrl } from './streamRelay.js';
 
 const CATALOG_ID = 'doc_tv_channels';
 const VOD_MOVIES_ID = 'doc_vod_movies';
@@ -75,7 +77,7 @@ function parseHeadersSafe(headersJson) {
   return null;
 }
 
-function buildMetaDescription(sources) {
+function buildMetaDescription(sources, epg = null) {
   if (!Array.isArray(sources) || sources.length === 0) {
     return '0 verified streams';
   }
@@ -95,10 +97,19 @@ function buildMetaDescription(sources) {
     parts.push('Last-known-good grace period');
   }
 
-  return parts.join(' • ');
+  const lines = [parts.join(' • ')];
+  if (epg?.now?.title) {
+    const windowStr = epg.now.start && epg.now.end ? ` (${epg.now.start}–${epg.now.end} UTC)` : '';
+    lines.push(`Now: ${epg.now.title}${windowStr}`);
+    if (epg.next?.title) {
+      lines.push(`Next: ${epg.next.title}`);
+    }
+  }
+
+  return lines.join('\n');
 }
 
-function buildStreamObject(source, config) {
+function buildStreamObjectsForSource(source, config, { relayUrlFn = null } = {}) {
   const isGrace = source.consecutive_failures > 0 || source.present_in_doc === 0;
   const nameParts = [config.addonName];
   if (source.resolution) nameParts.push(source.resolution);
@@ -129,18 +140,53 @@ function buildStreamObject(source, config) {
     };
   }
 
-  return {
+  const results = [];
+
+  // For Xtream raw .ts streams, also offer the HLS (.m3u8) sibling first when XTREAM_PREFER_HLS=true
+  // because Stremio's player handles HLS much more reliably than continuous MPEG-TS.
+  const hlsSibling = config.xtreamPreferHls && source.source_type === 'direct_media'
+    ? buildXtreamHlsSiblingUrl(source.url)
+    : null;
+
+  if (hlsSibling) {
+    const hlsHints = {};
+    if (Boolean(customHeaders) || nonWebCodec) hlsHints.notWebReady = true;
+    if (customHeaders) hlsHints.proxyHeaders = { request: customHeaders };
+    const hlsMeta = ['HLS', ...metaParts.filter((p) => p !== 'Direct')];
+    results.push({
+      name: [...nameParts, 'HLS'].join(' • '),
+      title: `${source.raw_name}\n${hlsMeta.join(' • ')}`,
+      url: hlsSibling,
+      ...(Object.keys(hlsHints).length > 0 ? { behaviorHints: hlsHints } : {})
+    });
+  }
+
+  results.push({
     name: nameParts.join(' • '),
     title: titleLine,
     url: source.url,
     ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
-  };
+  });
+
+  if (typeof relayUrlFn === 'function') {
+    const relayUrl = relayUrlFn({ k: 'tv', id: source.id, hls: Boolean(hlsSibling) });
+    if (relayUrl) {
+      results.push({
+        name: [...nameParts, 'Relay'].join(' • '),
+        title: `${source.raw_name}\nRelayed via addon (HTTPS/headers safe)`,
+        url: relayUrl,
+        ...(nonWebCodec || !hlsSibling ? { behaviorHints: { notWebReady: true } } : {})
+      });
+    }
+  }
+
+  return results;
 }
 
 /**
  * Stremio Addon Protocol router (strictly read-only, with route-scoped CORS *).
  */
-export function createStremioRouter(repo, config, vod = null) {
+export function createStremioRouter(repo, config, vod = null, { epg = null, relaySigner = null } = {}) {
   const router = express.Router();
 
   // Route-scoped CORS middleware applied ONLY to Stremio protocol paths (never falls through to /api/* or /)
@@ -178,7 +224,8 @@ export function createStremioRouter(repo, config, vod = null) {
 
     if (hasVod) {
       types.push('movie', 'series');
-      idPrefixes.push('docvod_', 'docseries_', 'docsep_');
+      // Include 'tt' so Stremio also queries our VOD mirrors from Cinemeta/IMDb pages (with OpenSubtitles!)
+      idPrefixes.push('docvod_', 'docseries_', 'docsep_', 'tt');
 
       catalogs.push({
         type: 'movie',
@@ -323,13 +370,14 @@ export function createStremioRouter(repo, config, vod = null) {
       }
 
       const { channel, sources } = result;
+      const epgInfo = epg ? await epg.getChannelEpg(sources).catch(() => null) : null;
       const meta = {
         id: channel.id,
         type: 'tv',
         name: channel.display_name,
         posterShape: 'square',
         genres: channel.group_name ? [channel.group_name] : [],
-        description: buildMetaDescription(sources)
+        description: buildMetaDescription(sources, epgInfo)
       };
       if (channel.logo_url) {
         meta.poster = channel.logo_url;
@@ -345,33 +393,49 @@ export function createStremioRouter(repo, config, vod = null) {
 
   // GET /stream/:type/:id.json
   router.options('/stream/:type/:id.json', stremioCors);
-  router.get('/stream/:type/:id.json', stremioCors, (req, res) => {
-    const type = req.params.type;
-    const itemId = String(req.params.id || '').replace(/\.json$/i, '');
+  router.get('/stream/:type/:id.json', stremioCors, async (req, res, next) => {
+    try {
+      const type = req.params.type;
+      const itemId = String(req.params.id || '').replace(/\.json$/i, '');
+      const relayBase = config.enableStreamRelay && relaySigner ? resolveRelayBaseUrl(req, config) : null;
+      const relayUrlFn = relayBase
+        ? (payload) => `${relayBase}/play/${relaySigner.sign(payload)}`
+        : null;
 
-    if (vod && type === 'movie' && itemId.startsWith('docvod_')) {
-      const item = vod.getMovie(itemId);
+      if (vod && type === 'movie' && itemId.startsWith('docvod_')) {
+        const item = vod.getMovie(itemId);
+        res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+        res.json({ streams: item ? vod.movieStreams(item, config, { relayUrlFn }) : [] });
+        return;
+      }
+
+      if (vod && type === 'series' && itemId.startsWith('docsep_')) {
+        res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+        res.json({ streams: vod.seriesStreams(itemId, config, { relayUrlFn }) });
+        return;
+      }
+
+      // IMDb / Cinemeta integration: serve matching VOD mirrors on `tt...` movie & `tt...:S:E` series pages
+      if (vod && (type === 'movie' || type === 'series') && /^tt\d+/i.test(itemId)) {
+        const streams = await vod.resolveImdbStreams(type, itemId, config, { relayUrlFn });
+        res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
+        res.json({ streams });
+        return;
+      }
+
+      if (type !== 'tv' || !itemId.startsWith(config.idPrefix)) {
+        res.json({ streams: [] });
+        return;
+      }
+
+      const sources = repo.getActiveStreamsForChannel(itemId);
+      const streams = sources.flatMap((s) => buildStreamObjectsForSource(s, config, { relayUrlFn }));
+
       res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
-      res.json({ streams: item ? vod.movieStreams(item, config) : [] });
-      return;
+      res.json({ streams });
+    } catch (err) {
+      next(err);
     }
-
-    if (vod && type === 'series' && itemId.startsWith('docsep_')) {
-      res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
-      res.json({ streams: vod.seriesStreams(itemId, config) });
-      return;
-    }
-
-    if (type !== 'tv' || !itemId.startsWith(config.idPrefix)) {
-      res.json({ streams: [] });
-      return;
-    }
-
-    const sources = repo.getActiveStreamsForChannel(itemId);
-    const streams = sources.map((s) => buildStreamObject(s, config));
-
-    res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
-    res.json({ streams });
   });
 
   return router;

@@ -33,7 +33,8 @@ const allowed = (p) =>
   p === '/manifest.json' ||
   p.startsWith('/catalog/') ||
   p.startsWith('/meta/') ||
-  p.startsWith('/stream/');
+  p.startsWith('/stream/') ||
+  p.startsWith('/play/');
 
 const server = http.createServer((req, res) => {
   if (!ALLOWED_METHODS.has(req.method)) {
@@ -62,12 +63,21 @@ const server = http.createServer((req, res) => {
   }
 
   const started = Date.now();
+  const forwardedProto = req.headers['x-forwarded-proto'] || 'https';
+  const forwardedHost = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const relayHeaders = forwardedHost
+    ? {
+        'x-forwarded-proto': forwardedProto,
+        'x-forwarded-host': forwardedHost,
+        'x-forwarded-prefix': prefix
+      }
+    : {};
   const upstream = http.request({
     host: '127.0.0.1',
     port: targetPort,
     path: stripped + parsed.search,
     method: req.method,
-    headers: { ...req.headers, host: `127.0.0.1:${targetPort}` }
+    headers: { ...req.headers, ...relayHeaders, host: `127.0.0.1:${targetPort}` }
   }, (up) => {
     res.writeHead(up.statusCode || 502, up.headers);
     up.pipe(res);

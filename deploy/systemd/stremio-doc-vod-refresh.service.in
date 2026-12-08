@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=@PROJECT_ROOT@
+Environment="VOD_MIN_SPEED_KBPS=350"
 ExecStart=@NODE_BIN@ scripts/import-vod.js --refresh
 Nice=10
 IOSchedulingClass=idle

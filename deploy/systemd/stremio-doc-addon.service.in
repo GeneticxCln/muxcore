@@ -8,6 +8,11 @@ Type=simple
 WorkingDirectory=@PROJECT_ROOT@
 ExecStart=@NODE_BIN@ src/index.js
 Environment="PORT=@ADDON_PORT@"
+Environment="MIN_LIVE_HEIGHT=720"
+Environment="ENABLE_STREAM_RELAY=true"
+Environment="XTREAM_PREFER_HLS=true"
+Environment="ENABLE_EPG=true"
+Environment="VOD_MIN_SPEED_KBPS=350"
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20

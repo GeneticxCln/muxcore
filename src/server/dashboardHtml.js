@@ -542,6 +542,25 @@ export function renderDashboardHtml(config) {
         </div>
       </div>
 
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>VOD Portals — Speed &amp; Connection Capacity</h2>
+            <div class="card-sub">Measured throughput, active/max connections, and expiry from the latest VOD import</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Portal Host</th><th>Speed</th><th>Active / Max Conns</th><th>Status</th><th>Expires</th>
+              </tr>
+            </thead>
+            <tbody id="vodPortalsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <div class="card-head"><h2>Providers by Active Channels</h2></div>
@@ -825,9 +844,10 @@ export function renderDashboardHtml(config) {
 
       document.getElementById('configSummary').textContent =
         '• Grouping: ' + data.config.groupingMode +
-        ' • HTTP: ' + data.config.httpConcurrency + ' (' + data.config.httpPerHost + '/host)' +
-        ' • Stage 4: ' + data.config.playbackConcurrency + ' (' + data.config.playbackPerHost + '/host)' +
-        ' • Xtream API: ' + (data.config.xtreamJsonApi ? 'on' : 'off');
+        ' • HLS Pref: ' + (data.config.xtreamPreferHls ? 'on' : 'off') +
+        ' • Relay: ' + (data.config.enableStreamRelay ? 'on' : 'off') +
+        ' • EPG: ' + (data.config.enableEpg ? 'on' : 'off') +
+        (data.config.minLiveHeight > 0 ? ' • MinRes: ' + data.config.minLiveHeight + 'p' : '');
 
       // Tunnel copy button
       state.tunnelUrl = data.tunnel?.manifestUrl || null;
@@ -952,6 +972,17 @@ export function renderDashboardHtml(config) {
             '</tr>'
           ).join('')
         : '<tr><td colspan="5" class="muted">No playlists hit the parse or byte cap</td></tr>';
+
+      // VOD Portal Telemetry
+      document.getElementById('vodPortalsBody').innerHTML = (v.portalTelemetry || []).map((vp) =>
+        '<tr>' +
+          '<td>' + esc(vp.host) + '</td>' +
+          '<td>' + (vp.kbPerSec != null ? esc(vp.kbPerSec >= 1024 ? (vp.kbPerSec / 1024).toFixed(1) + ' MB/s' : vp.kbPerSec + ' KB/s') : '-') + '</td>' +
+          '<td>' + (vp.maxConnections != null ? esc((vp.activeCons ?? 0) + ' / ' + vp.maxConnections) : '-') + '</td>' +
+          '<td>' + esc(vp.status || '-') + '</td>' +
+          '<td class="muted">' + esc(vp.expDate ? vp.expDate.slice(0, 10) : '-') + '</td>' +
+        '</tr>'
+      ).join('') || '<tr><td colspan="5" class="muted">No VOD portal telemetry yet — run npm run import:vod</td></tr>';
 
       // Providers by Active Channels
       document.getElementById('providersBody').innerHTML = (data.providerBreakdown || []).map((pr) =>

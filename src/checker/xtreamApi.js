@@ -26,7 +26,7 @@ export function buildXtreamApiUrl(sourceUrl, action) {
   return u;
 }
 
-export function buildXtreamStreamUrl(sourceUrl, stream) {
+export function buildXtreamStreamUrl(sourceUrl, stream, { preferHls = false } = {}) {
   const u = new URL(sourceUrl);
   const direct = String(stream?.direct_source || '').trim();
   if (direct) {
@@ -44,7 +44,13 @@ export function buildXtreamStreamUrl(sourceUrl, stream) {
   if (!username || !password || !streamId || streamId === '0') return null;
 
   const output = (u.searchParams.get('output') || '').toLowerCase();
-  const extension = output.includes('m3u8') ? 'm3u8' : 'ts';
+  const extension = output.includes('m3u8')
+    ? 'm3u8'
+    : output.includes('ts')
+      ? 'ts'
+      : preferHls
+        ? 'm3u8'
+        : 'ts';
   return `${u.origin}/live/${encodeURIComponent(username)}/${encodeURIComponent(password)}/${encodeURIComponent(streamId)}.${extension}`;
 }
 
@@ -158,7 +164,7 @@ export async function fetchXtreamLiveEntries(
     const streamId = String(stream.stream_id ?? '').trim();
     if (!streamId || streamId === '0') continue;
 
-    const url = buildXtreamStreamUrl(source.url, stream);
+    const url = buildXtreamStreamUrl(source.url, stream, { preferHls: Boolean(config?.xtreamPreferHls) });
     if (!url || seenUrls.has(url)) continue;
     seenUrls.add(url);
     total += 1;

@@ -1,13 +1,23 @@
 import express from 'express';
+import { EpgService } from '../checker/epgService.js';
 import { createStremioRouter } from './stremioRoutes.js';
+import { createRelayTokenSigner, createStreamRelayRouter } from './streamRelay.js';
 
-export function createApp({ repo, config, scanner = null, dashboardRouter = null, vod = null }) {
+export function createApp({ repo, config, scanner = null, dashboardRouter = null, vod = null, epg = null }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
+  const epgService = epg || (config.enableEpg ? new EpgService(config) : null);
+  const relaySigner = config.enableStreamRelay ? createRelayTokenSigner(config.adminToken || null) : null;
+
   // Mount Stremio protocol endpoints (route-scoped CORS *)
-  app.use(createStremioRouter(repo, config, vod));
+  app.use(createStremioRouter(repo, config, vod, { epg: epgService, relaySigner }));
+
+  // Mount opt-in HMAC-signed SSRF-safe stream relay (/play/:token)
+  if (config.enableStreamRelay && relaySigner) {
+    app.use(createStreamRelayRouter({ repo, vod, config, signer: relaySigner }));
+  }
 
   // Mount localhost dashboard & protected control endpoints (no wildcard CORS)
   if (dashboardRouter) {
