@@ -6,7 +6,14 @@ import { createRelayTokenSigner, createStreamRelayRouter } from './streamRelay.j
 export function createApp({ repo, config, scanner = null, dashboardRouter = null, vod = null, epg = null }) {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
+  const defaultJson = express.json({ limit: '64kb' });
+  const uploadJson = express.json({ limit: '16mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/doc/scan-to-working') {
+      return uploadJson(req, res, next);
+    }
+    return defaultJson(req, res, next);
+  });
 
   const epgService = epg || (config.enableEpg ? new EpgService(config) : null);
   const relaySigner = config.enableStreamRelay ? createRelayTokenSigner(config.adminToken || null) : null;

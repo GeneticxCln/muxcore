@@ -6,6 +6,12 @@ import { HostLimiter } from '../checker/hostLimiter.js';
 import { probeHttpStages } from '../checker/httpStages.js';
 import { verifyStage4Playable } from '../checker/playbackStage.js';
 import { pickBestPerChannel, regenerateDoc, renderPlaylist } from '../docRegenerator.js';
+import {
+  SUPPORTED_DOC_EXTS,
+  buildWorkingDocFilename,
+  listWorkingDocs,
+  scanDocToWorkingFile
+} from '../docCleaner.js';
 import { renderDashboardHtml } from './dashboardHtml.js';
 
 function readJsonSafe(filePath) {
@@ -193,6 +199,17 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
   };
   logActivity('Dashboard router initialized', 'ok');
 
+  const workingDocsDir = config.workingDocsDir || path.join(config.docDir, 'working');
+  const docCleanJob = {
+    running: false,
+    inputFile: null,
+    format: 'm3u',
+    startedAt: null,
+    progress: null,
+    lastResult: null,
+    lastError: null
+  };
+
   router.get('/', htmlGuard, (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -278,7 +295,8 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
         minLiveHeight: config.minLiveHeight,
         vodMinSpeedKbps: config.vodMinSpeedKbps,
         removedFromDocPolicy: config.removedFromDocPolicy,
-        autoRegenerateDoc: config.autoRegenerateDoc
+        autoRegenerateDoc: config.autoRegenerateDoc,
+        autoGenerateWorkingDocs: config.autoGenerateWorkingDocs
       }
     });
   });
@@ -297,6 +315,8 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
       tunnel: readTunnelInfo(config.dataDir),
       vodRefreshReport: readJsonSafe(path.join(config.dataDir, 'vod-refresh-report.json')),
       docFiles: listDocFiles(config.docDir),
+      workingDocs: listWorkingDocs(workingDocsDir),
+      docCleanJob: { ...docCleanJob },
       backupCount: countBackups(config.dataDir)
     });
   });
@@ -571,6 +591,149 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     }
     logActivity(`VOD cache reloaded: ${result.counts.movies} movies, ${result.counts.series} series`, 'ok');
     res.json(result);
+  });
+
+  router.get('/api/working-docs', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      files: listWorkingDocs(workingDocsDir),
+      job: { ...docCleanJob }
+    });
+  });
+
+  router.get('/api/working-docs/:filename/download', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const raw = String(req.params.filename || '');
+    const safe = path.basename(raw);
+    if (!safe || safe !== raw || safe.startsWith('.') || safe.includes('..')) {
+      res.status(400).json({ error: 'Invalid filename' });
+      return;
+    }
+    const resolvedDir = path.resolve(workingDocsDir);
+    const resolvedFile = path.resolve(resolvedDir, safe);
+    if (!resolvedFile.startsWith(resolvedDir + path.sep) || !fs.existsSync(resolvedFile)) {
+      res.status(404).json({ error: 'Working doc not found' });
+      return;
+    }
+    const isTxt = path.extname(safe).toLowerCase() === '.txt';
+    res.setHeader('Content-Type', isTxt ? 'text/plain; charset=utf-8' : 'audio/x-mpegurl; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safe.replace(/"/g, '')}"`);
+    res.sendFile(resolvedFile);
+  });
+
+  router.post('/api/doc/scan-to-working', controlGuard, (req, res) => {
+    if (docCleanJob.running) {
+      res.status(409).json({ error: 'A doc scan-to-working job is already running', job: { ...docCleanJob } });
+      return;
+    }
+
+    const body = req.body || {};
+    const format = body.format === 'txt' ? 'txt' : 'm3u';
+    const onePerChannel = Boolean(body.onePerChannel);
+    const saveInputToDoc = Boolean(body.saveInputToDoc);
+
+    let inputPath = null;
+    let content = null;
+    let filename = null;
+
+    if (typeof body.docFile === 'string' && body.docFile.trim()) {
+      const safe = path.basename(body.docFile.trim());
+      if (safe !== body.docFile.trim() || safe.startsWith('.')) {
+        res.status(400).json({ error: 'Invalid docFile name' });
+        return;
+      }
+      const candidate = path.resolve(config.docDir, safe);
+      if (!candidate.startsWith(path.resolve(config.docDir) + path.sep) || !fs.existsSync(candidate)) {
+        res.status(404).json({ error: `File not found in doc/: ${safe}` });
+        return;
+      }
+      inputPath = candidate;
+      filename = safe;
+    } else if (typeof body.contentBase64 === 'string' && body.contentBase64.length > 0) {
+      const safe = path.basename(String(body.filename || 'uploaded-links.txt').trim());
+      const ext = path.extname(safe).toLowerCase();
+      if (!SUPPORTED_DOC_EXTS.has(ext)) {
+        res.status(400).json({ error: `Unsupported file extension "${ext}". Supported: ${[...SUPPORTED_DOC_EXTS].join(', ')}` });
+        return;
+      }
+      const buf = Buffer.from(body.contentBase64, 'base64');
+      if (buf.length > 12 * 1024 * 1024) {
+        res.status(413).json({ error: 'Uploaded file exceeds 12 MB limit' });
+        return;
+      }
+      content = buf;
+      filename = safe;
+    } else if (typeof body.contentText === 'string' && body.contentText.trim().length > 0) {
+      const safe = path.basename(String(body.filename || 'pasted-links.txt').trim());
+      const ext = path.extname(safe).toLowerCase();
+      const finalName = SUPPORTED_DOC_EXTS.has(ext) ? safe : `${safe}.txt`;
+      content = Buffer.from(body.contentText, 'utf8');
+      filename = finalName;
+    } else {
+      res.status(400).json({ error: 'Select a file in doc/, upload a file, or paste links to scan.' });
+      return;
+    }
+
+    if (saveInputToDoc && content && filename) {
+      try {
+        fs.mkdirSync(config.docDir, { recursive: true });
+        const safeDest = path.resolve(config.docDir, path.basename(filename));
+        if (safeDest.startsWith(path.resolve(config.docDir) + path.sep)) {
+          fs.writeFileSync(safeDest, content);
+        }
+      } catch (err) {
+        res.status(500).json({ error: `Could not save uploaded file to doc/: ${err.message}` });
+        return;
+      }
+    }
+
+    let outputPath = null;
+    if (typeof body.outputName === 'string' && body.outputName.trim()) {
+      const safeOut = buildWorkingDocFilename(body.outputName.trim(), format);
+      outputPath = path.join(workingDocsDir, safeOut);
+    }
+
+    docCleanJob.running = true;
+    docCleanJob.inputFile = filename;
+    docCleanJob.format = format;
+    docCleanJob.startedAt = new Date().toISOString();
+    docCleanJob.progress = { running: true, phase: 'parsing', totalQueued: 0, httpCompleted: 0, playbackQueued: 0, playbackCompleted: 0, playableFound: 0 };
+    docCleanJob.lastError = null;
+
+    logActivity(`Started Scan-to-Working-Doc for ${filename} (${format.toUpperCase()})`, 'info');
+
+    const ssrfOptions = scanner?.ssrfOptions || {};
+    scanDocToWorkingFile({
+      inputPath,
+      content,
+      filename,
+      config,
+      outputPath,
+      outputDir: workingDocsDir,
+      format,
+      onePerChannel,
+      ssrfOptions,
+      onProgress: (p) => {
+        docCleanJob.progress = p;
+      }
+    }).then((result) => {
+      docCleanJob.running = false;
+      docCleanJob.lastResult = result;
+      docCleanJob.progress = null;
+      logActivity(
+        result.written
+          ? `Working doc generated: ${result.outputFile} (${result.workingStreams} working / ${result.testedUrls} tested)`
+          : `Doc scan finished for ${filename}: 0 working links found (${result.testedUrls} tested)`,
+        result.written ? 'ok' : 'warn'
+      );
+    }).catch((err) => {
+      docCleanJob.running = false;
+      docCleanJob.lastError = err.message;
+      docCleanJob.progress = null;
+      logActivity(`Scan-to-Working-Doc failed for ${filename}: ${err.message}`, 'bad');
+    });
+
+    res.status(202).json({ status: 'started', job: { ...docCleanJob } });
   });
 
   return router;

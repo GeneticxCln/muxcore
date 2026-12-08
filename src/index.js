@@ -13,6 +13,7 @@ import { closePinnedAgent } from './security/ssrf.js';
 import { createDashboardRouter } from './server/dashboardRoutes.js';
 import { createApp } from './server/index.js';
 import { regenerateDoc } from './docRegenerator.js';
+import { generateWorkingDocsFromDb } from './docCleaner.js';
 
 export function startAddonServer(env = process.env) {
   const config = loadConfig(env);
@@ -53,8 +54,27 @@ export function startAddonServer(env = process.env) {
   let suppressWatchUntil = 0;
 
   scanner.onScanCommitted = async (summary) => {
-    if (!config.autoRegenerateDoc) return null;
     if (!summary.docSnapshotComplete) return { skipped: 'incomplete-doc-snapshot' };
+    const out = {};
+
+    if (config.autoGenerateWorkingDocs) {
+      try {
+        const workRes = generateWorkingDocsFromDb({ db, config });
+        out.workingDocs = workRes.generated;
+        for (const item of workRes.generated) {
+          const verb = item.unchanged ? 'unchanged' : `wrote ${item.bytes} bytes`;
+          console.log(
+            `[working-doc] Scan #${summary.scanId}: ${item.sourceFile} -> ${item.relativeOutput} ` +
+            `(${item.streams} working streams / ${item.channels} channels, ${verb})`
+          );
+        }
+      } catch (err) {
+        out.workingDocsError = err.message;
+        console.warn(`[working-doc] ${err.message}`);
+      }
+    }
+
+    if (!config.autoRegenerateDoc) return out;
 
     // The regenerated doc is written by us, not a user edit; suppress watcher events
     // only for the regenerated filename (and its temp sibling) across the write.
@@ -69,7 +89,7 @@ export function startAddonServer(env = process.env) {
       `[doc-regen] Scan #${summary.scanId}: ${result.streamUrls} streams / ` +
       `${result.channels} channels -> ${result.output} (${outcome})`
     );
-    return result;
+    return { ...result, ...out };
   };
 
   const epg = config.enableEpg ? new EpgService(config) : null;
@@ -120,6 +140,7 @@ export function startAddonServer(env = process.env) {
     try {
       watcher = fs.watch(config.docDir, { persistent: false }, (_eventType, filename) => {
         if (filename && filename.startsWith('.')) return;
+        if (filename && (filename === 'working' || filename.startsWith('working/') || filename.startsWith('working\\'))) return;
         if (filename && /\.tmp-\d+$/i.test(filename)) return;
         if (
           Date.now() < suppressWatchUntil &&

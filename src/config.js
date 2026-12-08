@@ -58,6 +58,7 @@ export function loadConfig(env = process.env) {
   return {
     rootDir: ROOT_DIR,
     docDir,
+    workingDocsDir: path.resolve(docDir, env.WORKING_DOCS_SUBDIR || 'working'),
     dataDir,
     dbPath,
     vodPortalsPath: path.join(dataDir, 'portals.txt'),
@@ -139,6 +140,7 @@ export function loadConfig(env = process.env) {
     watchDocDir: parseBool(env.WATCH_DOC_DIR, true),
     watchDebounceMs: parseIntClamped(env.WATCH_DEBOUNCE_MS, 2000, 200, 30000),
     autoRegenerateDoc: parseBool(env.AUTO_REGENERATE_DOC, true),
+    autoGenerateWorkingDocs: parseBool(env.AUTO_GENERATE_WORKING_DOCS, true),
     skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false)
   };
 }

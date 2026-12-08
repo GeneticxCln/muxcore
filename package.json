@@ -9,6 +9,7 @@
     "acceptance": "node scripts/acceptance-fixture.js",
     "acceptance:ci": "node scripts/acceptance-fixture.js --ci",
     "regen:doc": "node scripts/regenerate-doc.js",
+    "scan:doc": "node scripts/scan-doc.js",
     "import:vod": "node scripts/import-vod.js",
     "refresh:vod": "node scripts/import-vod.js --refresh",
     "tunnel": "node scripts/tunnel.js",
