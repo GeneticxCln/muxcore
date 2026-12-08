@@ -139,6 +139,12 @@ describe('Built-in Local Xtream Codes API Server (IPTVnator / TiviMate / Kodi)',
       assert.equal(moviePlay.status, 206);
       assert.equal((await moviePlay.arrayBuffer()).byteLength, 16);
 
+      // String docvod_ movie ID (used by Kodi plugin.video.doc.iptv) also streams via relay
+      const docvodId = vod.movies[0].id;
+      const kodiMoviePlay = await fetch(`${base}/movie/local/iptvnator-pass/${docvodId}.mp4`, { headers: { Range: 'bytes=0-15' } });
+      assert.equal(kodiMoviePlay.status, 206);
+      assert.equal((await kodiMoviePlay.arrayBuffer()).byteLength, 16);
+
       // VOD Series: categories, list, get_series_info, and episode playback
       const seriesList = await (await fetch(`${base}/player_api.php?${authQs}&action=get_series`)).json();
       assert.equal(seriesList.length, 1);

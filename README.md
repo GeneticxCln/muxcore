@@ -175,6 +175,15 @@ This addon includes a **built-in loopback-guarded Xtream Codes API v2 server** s
 >
 > **Prefer plain M3U (Live TV only)?** Use **Add via URL** with `http://127.0.0.1:7000/api/export/m3u?onePerChannel=1` or `http://127.0.0.1:7000/get.php?username=local&password=local`.
 
+### Native Kodi 20 / 21 Video Add-on (`plugin.video.doc.iptv.zip`)
+
+For **Kodi 20 (Nexus)** and **Kodi 21 (Omega)**, a lightweight zero-dependency native Kodi add-on is included right in `kodi/plugin.video.doc.iptv.zip` (and downloadable from the dashboard's **Tools & Export** tab at `http://127.0.0.1:7000/api/kodi-addon.zip`). Because it queries the server's paginated SQLite FTS5 API directly, browsing and searching 80k+ movies and 13k+ TV shows is instant with zero RAM lag:
+
+1. In Kodi → **Settings** → **System** → **Add-ons** → enable **Unknown sources**.
+2. Go to **Add-ons** → **Install from zip file** → select `kodi/plugin.video.doc.iptv.zip`.
+3. Open **Video Add-ons → Doc M3U IPTV** — works out of the box on `http://127.0.0.1:7000` (or open **Add-on Settings** to point at your LAN PC IP + `ADMIN_TOKEN`, or toggle **Show NSFW Catalogs**).
+4. Rebuild the zip anytime after editing `kodi/plugin.video.doc.iptv/` with `npm run build:kodi`.
+
 ---
 
 ### Step 6 (Optional) — Add Movies, TV Shows & NSFW Catalogs (Xtream VOD)

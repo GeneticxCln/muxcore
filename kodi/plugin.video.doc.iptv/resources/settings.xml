@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<settings>
+  <category label="Connection">
+    <setting id="server_url" type="text" label="Server URL (e.g. http://127.0.0.1:7000)" default="http://127.0.0.1:7000"/>
+    <setting id="admin_token" type="text" option="hidden" label="Password / ADMIN_TOKEN (optional on localhost)" default=""/>
+  </category>
+  <category label="Catalog">
+    <setting id="page_size" type="slider" label="Items per page" default="60" range="20,10,100" option="int"/>
+    <setting id="show_nsfw" type="bool" label="Show NSFW (18+) Movies &amp; TV Shows" default="false"/>
+  </category>
+</settings>

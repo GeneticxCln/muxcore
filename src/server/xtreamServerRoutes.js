@@ -500,8 +500,10 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, config,
       res.status(404).end('VOD unavailable');
       return;
     }
-    const numId = Number.parseInt(stripExt(req.params.streamSpec), 10);
-    const movie = vod.getItemByNumId('movie', numId);
+    const rawId = stripExt(req.params.streamSpec);
+    const movie = rawId.startsWith('docvod_')
+      ? vod.getMovie(rawId)
+      : vod.getItemByNumId('movie', Number.parseInt(rawId, 10));
     if (!movie) {
       res.status(404).end('Movie not found');
       return;

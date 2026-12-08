@@ -657,6 +657,17 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     res.json(result);
   });
 
+  router.get('/api/kodi-addon.zip', apiReadGuard, (req, res) => {
+    const zipPath = path.join(config.rootDir, 'kodi', 'plugin.video.doc.iptv.zip');
+    if (!fs.existsSync(zipPath)) {
+      res.status(404).json({ error: 'Kodi add-on zip not built — run npm run build:kodi' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="plugin.video.doc.iptv.zip"');
+    res.sendFile(zipPath);
+  });
+
   router.get('/api/working-docs', apiReadGuard, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
