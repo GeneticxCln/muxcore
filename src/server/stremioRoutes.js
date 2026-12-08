@@ -117,9 +117,12 @@ function buildStreamObject(source, config) {
     : source.raw_name;
 
   const customHeaders = parseHeadersSafe(source.headers_json);
-  const behaviorHints = {
-    notWebReady: true
-  };
+  const nonWebCodec = ['hevc', 'h265', 'eac3', 'ac3', 'mp2', 'mpeg2video'].includes(
+    String(source.video_codec || '').toLowerCase()
+  ) || ['eac3', 'ac3', 'mp2'].includes(String(source.audio_codec || '').toLowerCase());
+  const needsNative = Boolean(customHeaders) || source.source_type !== 'hls' || nonWebCodec;
+  const behaviorHints = {};
+  if (needsNative) behaviorHints.notWebReady = true;
   if (customHeaders) {
     behaviorHints.proxyHeaders = {
       request: customHeaders
@@ -130,7 +133,7 @@ function buildStreamObject(source, config) {
     name: nameParts.join(' • '),
     title: titleLine,
     url: source.url,
-    behaviorHints
+    ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
   };
 }
 

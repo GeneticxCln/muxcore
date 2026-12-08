@@ -3,7 +3,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from '../src/config.js';
 import { closePinnedAgent } from '../src/security/ssrf.js';
-import { fetchPortalCatalog, parsePortalUrls } from '../src/vod/xtreamVod.js';
+import { fetchPortalCatalog, parsePortalUrls, probePortalHealth } from '../src/vod/xtreamVod.js';
+
+const MAX_MIRRORS_PER_ITEM = 4;
 
 export function dedupeKey(kind, item) {
   const name = String(item.name || '')
@@ -14,6 +16,79 @@ export function dedupeKey(kind, item) {
     .trim();
   const normalized = name || String(item.id || '');
   return `${kind}|${normalized}|${item.year || ''}`;
+}
+
+function extractExtension(url) {
+  const match = String(url || '').match(/\.([a-z0-9]{2,5})(?:\?|$)/i);
+  return match ? match[1].toLowerCase() : 'mp4';
+}
+
+function makeMovieMirror(movie, portal, kbPerSec) {
+  return {
+    portalId: portal.id,
+    host: portal.host,
+    streamUrl: movie.streamUrl,
+    ext: extractExtension(movie.streamUrl),
+    kbPerSec: Number.isFinite(kbPerSec) ? kbPerSec : 0
+  };
+}
+
+function makeSeriesMirror(show, portal, kbPerSec) {
+  return {
+    portalId: portal.id,
+    host: portal.host,
+    xtreamSeriesId: show.xtreamSeriesId,
+    kbPerSec: Number.isFinite(kbPerSec) ? kbPerSec : 0
+  };
+}
+
+function mergeMovieMirrors(existing, incoming, portal, kbPerSec) {
+  const mirrors = Array.isArray(existing.mirrors) && existing.mirrors.length > 0
+    ? [...existing.mirrors]
+    : [{ portalId: existing.portalId, host: existing.portalHost || '', streamUrl: existing.streamUrl, ext: extractExtension(existing.streamUrl), kbPerSec: existing.kbPerSec || 0 }];
+
+  const nextMirror = makeMovieMirror(incoming, portal, kbPerSec);
+  const idx = mirrors.findIndex((m) => m.portalId === portal.id || m.streamUrl === nextMirror.streamUrl);
+  if (idx >= 0) {
+    mirrors[idx] = nextMirror;
+  } else {
+    mirrors.push(nextMirror);
+  }
+  mirrors.sort((a, b) => (b.kbPerSec || 0) - (a.kbPerSec || 0));
+  const bounded = mirrors.slice(0, MAX_MIRRORS_PER_ITEM);
+  const primary = bounded[0];
+  existing.mirrors = bounded;
+  existing.portalId = primary.portalId;
+  existing.streamUrl = primary.streamUrl;
+  existing.kbPerSec = primary.kbPerSec;
+  if (!existing.poster && incoming.poster) existing.poster = incoming.poster;
+  if (!existing.description && incoming.description) existing.description = incoming.description;
+  if (!existing.rating && incoming.rating) existing.rating = incoming.rating;
+}
+
+function mergeSeriesMirrors(existing, incoming, portal, kbPerSec) {
+  const mirrors = Array.isArray(existing.mirrors) && existing.mirrors.length > 0
+    ? [...existing.mirrors]
+    : [{ portalId: existing.portalId, host: existing.portalHost || '', xtreamSeriesId: existing.xtreamSeriesId, kbPerSec: existing.kbPerSec || 0 }];
+
+  const nextMirror = makeSeriesMirror(incoming, portal, kbPerSec);
+  const idx = mirrors.findIndex((m) => m.portalId === portal.id);
+  if (idx >= 0) {
+    mirrors[idx] = nextMirror;
+  } else {
+    mirrors.push(nextMirror);
+  }
+  mirrors.sort((a, b) => (b.kbPerSec || 0) - (a.kbPerSec || 0));
+  const bounded = mirrors.slice(0, MAX_MIRRORS_PER_ITEM);
+  const primary = bounded[0];
+  existing.mirrors = bounded;
+  existing.portalId = primary.portalId;
+  existing.xtreamSeriesId = primary.xtreamSeriesId;
+  existing.kbPerSec = primary.kbPerSec;
+  if (!existing.poster && incoming.poster) existing.poster = incoming.poster;
+  if (!existing.background && incoming.background) existing.background = incoming.background;
+  if (!existing.description && incoming.description) existing.description = incoming.description;
+  if (!existing.rating && incoming.rating) existing.rating = incoming.rating;
 }
 
 async function mapLimit(items, limit, fn) {
@@ -33,6 +108,7 @@ async function mapLimit(items, limit, fn) {
 async function main() {
   const config = loadConfig();
   const refresh = process.argv.includes('--refresh');
+  const skipHealthCheck = process.argv.includes('--skip-health-check');
   const portalsPath = config.vodPortalsPath;
   if (!fs.existsSync(portalsPath)) {
     throw new Error(`Missing ${portalsPath}; add credentialed Xtream portal URLs (one per line) first.`);
@@ -54,29 +130,12 @@ async function main() {
 
   console.log(
     `[vod-import] ${refresh ? 'merge refresh' : 'full import'}: ` +
-    `${portals.length} unique portals; concurrency=${config.vodImportConcurrency}`
+    `${portals.length} unique portals; concurrency=${config.vodImportConcurrency}; ` +
+    `healthCheck=${!skipHealthCheck}`
   );
   const started = Date.now();
-  const movieByKey = new Map();
-  const seriesByKey = new Map();
-  const usedPortals = new Map();
-  const newMovies = [];
-  const newSeries = [];
-
-  if (previous) {
-    for (const movie of Array.isArray(previous.movies) ? previous.movies : []) {
-      movieByKey.set(dedupeKey('movie', movie), movie);
-    }
-    for (const show of Array.isArray(previous.series) ? previous.series : []) {
-      seriesByKey.set(dedupeKey('series', show), show);
-    }
-    for (const portal of Array.isArray(previous.portals) ? previous.portals : []) {
-      if (portal?.id && portal?.url) usedPortals.set(portal.id, portal);
-    }
-  }
-  const initialMovies = movieByKey.size;
-  const initialSeries = seriesByKey.size;
-  const activePortalIds = new Set(portals.map((p) => p.id));
+  const fetchedPortals = [];
+  const deadPortalIds = new Set();
 
   try {
     await mapLimit(portals, config.vodImportConcurrency, async (portal, index) => {
@@ -85,82 +144,156 @@ async function main() {
       try {
         result = await fetchPortalCatalog(portal, config);
       } catch (err) {
-        console.log(`[vod-import] ${index + 1}/${portals.length} ${portal.host}: failed (${err.message})`);
+        console.log(`[vod-import] ${index + 1}/${portals.length} ${portal.host}: fetch failed (${err.message})`);
         return;
       }
 
-      let addedMovies = 0;
-      let addedSeries = 0;
-      let updatedPortalRefs = 0;
-      for (const movie of result.movies) {
-        const key = dedupeKey('movie', movie);
-        const existing = movieByKey.get(key);
-        if (!existing) {
-          movieByKey.set(key, movie);
-          addedMovies += 1;
-          if (refresh) {
-            newMovies.push({
-              id: movie.id,
-              name: movie.name,
-              group: movie.group,
-              year: movie.year,
-              isAdult: movie.isAdult
-            });
-          }
-        } else if (existing.portalId !== movie.portalId && !activePortalIds.has(existing.portalId)) {
-          // Rotate stale/removed portal credentials onto the fresh working portal entry
-          movieByKey.set(key, movie);
-          updatedPortalRefs += 1;
-        }
-      }
-      for (const show of result.series) {
-        const key = dedupeKey('series', show);
-        const existing = seriesByKey.get(key);
-        if (!existing) {
-          seriesByKey.set(key, show);
-          addedSeries += 1;
-          if (refresh) {
-            newSeries.push({
-              id: show.id,
-              name: show.name,
-              group: show.group,
-              year: show.year,
-              isAdult: show.isAdult
-            });
-          }
-        } else if (existing.portalId !== show.portalId && !activePortalIds.has(existing.portalId)) {
-          seriesByKey.set(key, show);
-          updatedPortalRefs += 1;
-        }
-      }
-      if (addedMovies > 0 || addedSeries > 0 || updatedPortalRefs > 0 || usedPortals.has(portal.id)) {
-        usedPortals.set(portal.id, { ...portal, fetchedAt });
+      if (result.movies.length === 0 && result.series.length === 0) {
+        const errors = Object.entries(result.errors).filter(([, v]) => v).map(([k, v]) => `${k}:${v}`).join(',');
+        console.log(`[vod-import] ${index + 1}/${portals.length} ${portal.host}: 0 movies, 0 series${errors ? ` [${errors}]` : ''}`);
+        return;
       }
 
-      const errors = Object.entries(result.errors)
-        .filter(([, value]) => value)
-        .map(([name, value]) => `${name}:${value}`)
-        .join(',');
+      let health = { healthy: true, kbPerSec: 0, latencyMs: null, reason: null };
+      if (!skipHealthCheck && result.movies.length > 0) {
+        const nonAdultSamples = result.movies.filter((m) => !m.isAdult).slice(0, 2);
+        const samples = nonAdultSamples.length > 0 ? nonAdultSamples : result.movies.slice(0, 2);
+        health = await probePortalHealth(portal, samples, config);
+      }
+
+      if (!health.healthy) {
+        deadPortalIds.add(portal.id);
+        console.log(
+          `[vod-import] ${index + 1}/${portals.length} ${portal.host}: SKIPPED DEAD PORTAL ` +
+          `(${result.movies.length} movies, ${result.series.length} series) — ${health.reason}`
+        );
+        return;
+      }
+
       console.log(
-        `[vod-import] ${index + 1}/${portals.length} ${portal.host}: ` +
-        `${result.movies.length} movies, ${result.series.length} series` +
-        (addedMovies !== result.movies.length || addedSeries !== result.series.length
-          ? ` (${addedMovies}/${addedSeries} new after dedupe)`
-          : '') +
-        (errors ? ` [${errors}]` : '')
+        `[vod-import] ${index + 1}/${portals.length} ${portal.host}: OK ` +
+        `${result.movies.length} movies, ${result.series.length} series ` +
+        `(${health.kbPerSec} KB/s)`
       );
+      fetchedPortals.push({ portal: { ...portal, fetchedAt, kbPerSec: health.kbPerSec }, result, kbPerSec: health.kbPerSec });
     });
   } finally {
     await closePinnedAgent().catch(() => {});
   }
 
+  // Process fastest healthy portals first so the fastest portal is always primary
+  fetchedPortals.sort((a, b) => (b.kbPerSec || 0) - (a.kbPerSec || 0));
+
+  const movieByKey = new Map();
+  const seriesByKey = new Map();
+  const usedPortals = new Map();
+  const newMovies = [];
+  const newSeries = [];
+
+  if (previous) {
+    // Preserve previous items ONLY from portals not confirmed dead during this refresh
+    for (const portal of Array.isArray(previous.portals) ? previous.portals : []) {
+      if (portal?.id && portal?.url && !deadPortalIds.has(portal.id)) {
+        usedPortals.set(portal.id, portal);
+      }
+    }
+    for (const movie of Array.isArray(previous.movies) ? previous.movies : []) {
+      const mirrors = Array.isArray(movie.mirrors)
+        ? movie.mirrors.filter((m) => !deadPortalIds.has(m.portalId))
+        : (deadPortalIds.has(movie.portalId) ? [] : null);
+      if (mirrors && mirrors.length === 0) continue;
+      if (mirrors && mirrors.length > 0) {
+        movie.mirrors = mirrors;
+        movie.portalId = mirrors[0].portalId;
+        movie.streamUrl = mirrors[0].streamUrl;
+      } else if (deadPortalIds.has(movie.portalId)) {
+        continue;
+      }
+      movieByKey.set(dedupeKey('movie', movie), movie);
+    }
+    for (const show of Array.isArray(previous.series) ? previous.series : []) {
+      const mirrors = Array.isArray(show.mirrors)
+        ? show.mirrors.filter((m) => !deadPortalIds.has(m.portalId))
+        : (deadPortalIds.has(show.portalId) ? [] : null);
+      if (mirrors && mirrors.length === 0) continue;
+      if (mirrors && mirrors.length > 0) {
+        show.mirrors = mirrors;
+        show.portalId = mirrors[0].portalId;
+        show.xtreamSeriesId = mirrors[0].xtreamSeriesId;
+      } else if (deadPortalIds.has(show.portalId)) {
+        continue;
+      }
+      seriesByKey.set(dedupeKey('series', show), show);
+    }
+  }
+
+  const initialMovies = movieByKey.size;
+  const initialSeries = seriesByKey.size;
+
+  for (const { portal, result, kbPerSec } of fetchedPortals) {
+    let contributed = false;
+    for (const movie of result.movies) {
+      const key = dedupeKey('movie', movie);
+      const existing = movieByKey.get(key);
+      if (!existing) {
+        movie.kbPerSec = kbPerSec;
+        movie.mirrors = [makeMovieMirror(movie, portal, kbPerSec)];
+        movieByKey.set(key, movie);
+        contributed = true;
+        if (refresh) {
+          newMovies.push({
+            id: movie.id,
+            name: movie.name,
+            group: movie.group,
+            year: movie.year,
+            isAdult: movie.isAdult
+          });
+        }
+      } else {
+        mergeMovieMirrors(existing, movie, portal, kbPerSec);
+        contributed = true;
+      }
+    }
+    for (const show of result.series) {
+      const key = dedupeKey('series', show);
+      const existing = seriesByKey.get(key);
+      if (!existing) {
+        show.kbPerSec = kbPerSec;
+        show.mirrors = [makeSeriesMirror(show, portal, kbPerSec)];
+        seriesByKey.set(key, show);
+        contributed = true;
+        if (refresh) {
+          newSeries.push({
+            id: show.id,
+            name: show.name,
+            group: show.group,
+            year: show.year,
+            isAdult: show.isAdult
+          });
+        }
+      } else {
+        mergeSeriesMirrors(existing, show, portal, kbPerSec);
+        contributed = true;
+      }
+    }
+    if (contributed) {
+      usedPortals.set(portal.id, portal);
+    }
+  }
+
   const movies = [...movieByKey.values()];
   const series = [...seriesByKey.values()];
-  // Retain only portals still referenced by at least one cached movie or series
-  const referencedPortalIds = new Set([
-    ...movies.map((m) => m.portalId),
-    ...series.map((s) => s.portalId)
-  ]);
+  // Retain every portal referenced by any primary or backup mirror
+  const referencedPortalIds = new Set();
+  for (const m of movies) {
+    referencedPortalIds.add(m.portalId);
+    for (const mir of m.mirrors || []) referencedPortalIds.add(mir.portalId);
+  }
+  for (const s of series) {
+    referencedPortalIds.add(s.portalId);
+    for (const mir of s.mirrors || []) referencedPortalIds.add(mir.portalId);
+  }
+
   const cache = {
     version: 1,
     generatedAt: new Date().toISOString(),
@@ -192,6 +325,7 @@ async function main() {
       mode: 'merge-refresh',
       addedMovies: newMovies.length,
       addedSeries: newSeries.length,
+      skippedDeadPortals: deadPortalIds.size,
       totals: {
         movies: movies.length,
         series: series.length,
@@ -218,11 +352,13 @@ async function main() {
 
   const adultMovies = movies.filter((item) => item.isAdult).length;
   const adultSeries = series.filter((item) => item.isAdult).length;
+  const multiMirrorMovies = movies.filter((item) => (item.mirrors?.length || 1) > 1).length;
   console.log(
     `[vod-import] wrote ${config.vodCachePath}: ` +
-    `${movies.length} movies (${adultMovies} adult), ${series.length} series (${adultSeries} adult), ` +
-    `${cache.portals.length} portals with data, ` +
-    (refresh ? `+${movies.length - initialMovies} movies / +${series.length - initialSeries} series new, ` : '') +
+    `${movies.length} movies (${adultMovies} adult, ${multiMirrorMovies} with backup mirrors), ` +
+    `${series.length} series (${adultSeries} adult), ` +
+    `${cache.portals.length} healthy portals (${deadPortalIds.size} dead skipped), ` +
+    (refresh ? `+${movies.length - initialMovies} movies / +${series.length - initialSeries} series net, ` : '') +
     `${Math.round((Date.now() - started) / 1000)}s`
   );
 }

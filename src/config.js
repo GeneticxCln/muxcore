@@ -114,6 +114,8 @@ export function loadConfig(env = process.env) {
     playbackSampleFetchMs: parseIntClamped(env.PLAYBACK_SAMPLE_FETCH_MS, 5000, 500, 30000),
     playbackTimeoutMs: parseIntClamped(env.PLAYBACK_TIMEOUT_MS, 8000, 1000, 30000),
     playbackDecodeSeconds: parseFloatClamped(env.PLAYBACK_DECODE_SECONDS, 1.0, 0.2, 5.0),
+    requireVideoStream: parseBool(env.REQUIRE_VIDEO_STREAM, true),
+    minLiveHeight: parseIntClamped(env.MIN_LIVE_HEIGHT, 0, 0, 2160),
     ffprobePath: env.FFPROBE_PATH || 'ffprobe',
     ffmpegPath: env.FFMPEG_PATH || 'ffmpeg',
 

@@ -216,8 +216,8 @@ describe('Audit regression tests', () => {
     store.portals.set(portal.id, portal);
     store.movies = [movie];
     store.series = [show];
-    assert.equal(store.movieStreams(movie, { addonName: 'Custom Addon' })[0].name, 'Custom Addon • VOD');
-    assert.equal(store.seriesStreams(epId, { addonName: 'Custom Addon' })[0].name, 'Custom Addon • Series');
+    assert.equal(store.movieStreams(movie, { addonName: 'Custom Addon' })[0].name, 'Custom Addon • MP4');
+    assert.equal(store.seriesStreams(epId, { addonName: 'Custom Addon' })[0].name, 'Custom Addon • VERYLONG');
   });
 
   it('trips circuit breaker when all baseline active sources fail despite newly promoted sources, cascades orphan removal, preserves valid_media grace, and handles ID_PREFIX migration', () => {

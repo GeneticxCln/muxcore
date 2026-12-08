@@ -307,6 +307,92 @@ export async function fetchSeriesInfo(portal, xtreamSeriesId, config) {
   return result.data;
 }
 
+/**
+ * Probes up to 2 sample movie URLs on an Xtream portal using a bounded 512 KB Range GET
+ * through the SSRF-protected client to verify the portal actually serves playable media
+ * (not 401/403/502/HTML/empty) and measure download speed (kbPerSec).
+ */
+export async function probePortalHealth(portal, sampleMovies, config) {
+  const candidates = (Array.isArray(sampleMovies) ? sampleMovies : [])
+    .filter((m) => m && m.streamUrl)
+    .slice(0, 2);
+
+  if (candidates.length === 0) {
+    return { healthy: true, kbPerSec: 0, latencyMs: null, reason: 'no-movie-samples' };
+  }
+
+  const timeoutMs = Math.min(8000, config.vodRequestTimeoutMs || 8000);
+  const sampleBytes = 512 * 1024;
+  let lastReason = 'probe failed';
+
+  for (const movie of candidates) {
+    const started = Date.now();
+    try {
+      const res = await safeHttpRequest(
+        movie.streamUrl,
+        {
+          headers: {
+            'user-agent': config.defaultUserAgent,
+            range: `bytes=0-${sampleBytes - 1}`
+          },
+          timeoutMs
+        },
+        {
+          allowPrivateHosts: config.allowPrivateHosts,
+          trustedPrivateCidrs: config.trustedPrivateCidrs,
+          maxRedirects: config.maxRedirects
+        }
+      );
+
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.body.on('error', () => {});
+        res.body.destroy();
+        lastReason = `HTTP ${res.statusCode}`;
+        continue;
+      }
+
+      const ct = String(res.headers['content-type'] || '').toLowerCase();
+      if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) {
+        res.body.on('error', () => {});
+        res.body.destroy();
+        lastReason = `non-media content-type (${ct.split(';')[0]})`;
+        continue;
+      }
+
+      const read = await readBoundedBody(res.body, { maxBytes: sampleBytes, timeoutMs });
+      const elapsedMs = Math.max(1, Date.now() - started);
+      if (read.buffer.length < 1024) {
+        lastReason = `empty/tiny payload (${read.buffer.length}B)`;
+        continue;
+      }
+
+      const head = read.buffer.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+      if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{')) {
+        lastReason = 'HTML/JSON body returned on 200';
+        continue;
+      }
+
+      const kbPerSec = Math.round((read.buffer.length / 1024) / (elapsedMs / 1000));
+      return {
+        healthy: true,
+        statusCode: res.statusCode,
+        kbPerSec,
+        latencyMs: elapsedMs,
+        reason: null
+      };
+    } catch (err) {
+      lastReason = err.code || err.message || 'network error';
+    }
+  }
+
+  return {
+    healthy: false,
+    kbPerSec: 0,
+    latencyMs: null,
+    reason: lastReason
+  };
+}
+
 export function flattenSeriesEpisodes(seriesInfo) {
   const episodes = [];
   const raw = seriesInfo?.episodes;

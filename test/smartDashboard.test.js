@@ -9,6 +9,7 @@ import { loadConfig } from '../src/config.js';
 import { openDatabase } from '../src/db/database.js';
 import { AddonRepository } from '../src/db/repository.js';
 import { VodStore } from '../src/vod/vodStore.js';
+import { probePortalHealth } from '../src/vod/xtreamVod.js';
 import { createDashboardRouter } from '../src/server/dashboardRoutes.js';
 import { createApp } from '../src/server/index.js';
 import { verifyStage4Playable, killAllPlaybackChildren } from '../src/checker/playbackStage.js';
@@ -278,6 +279,71 @@ describe('Smart Dashboard APIs & Content Surfacing', () => {
       assert.equal(res.videoCodec, 'h264');
     } finally {
       hlsServer.close();
+    }
+  });
+
+  it('excludes audio-only Live TV sources, omits notWebReady on MP4 VOD, exposes multi-portal VOD mirrors, and probes VOD portal health', async () => {
+    // 1. Audio-only Live TV source (video_codec=NULL, audio_codec='aac') must not surface in Stremio
+    const [audioOnly] = repo.upsertChannelsAndSourcesBatch([{
+      channelId: 'docsrc_radio', canonicalKey: 'tvg:radio', displayName: 'Audio Only Radio', groupName: 'Radio',
+      logoUrl: null, url: 'https://cdn.example/radio.ts', originType: 'local_doc', parentSourceId: null,
+      sourceFile: 'tv.txt', rawName: 'Audio Only Radio', rawGroup: 'Radio', rawTvgId: 'radio', rawTvgName: 'Radio', rawLogo: null, headers: null
+    }]);
+    db.prepare(`UPDATE sources SET is_active = 1, stage = 'playable', source_type = 'direct_media', video_codec = NULL, audio_codec = 'aac' WHERE id = ?`).run(audioOnly.sourceId);
+
+    const radioCatalog = await (await fetch(`${baseUrl}/catalog/tv/doc_tv_channels/search=Audio%20Only.json`)).json();
+    assert.equal(radioCatalog.metas.length, 0);
+    const radioStreams = await (await fetch(`${baseUrl}/stream/tv/docsrc_radio.json`)).json();
+    assert.equal(radioStreams.streams.length, 0);
+
+    // 2. Multi-portal VOD mirrors + smart notWebReady (.mp4 web-ready, .mkv notWebReady)
+    const store = new VodStore({ cachePath: null });
+    const multiMovie = {
+      id: 'docvod_p1_10', kind: 'movie', portalId: 'p1', name: 'Dune', year: 2021,
+      streamUrl: 'https://fast.example/movie/u/p/10.mp4',
+      mirrors: [
+        { portalId: 'p1', host: 'fast.example', streamUrl: 'https://fast.example/movie/u/p/10.mp4', ext: 'mp4', kbPerSec: 2048 },
+        { portalId: 'p2', host: 'backup.example', streamUrl: 'https://backup.example/movie/u/p/20.mkv', ext: 'mkv', kbPerSec: 512 }
+      ]
+    };
+    const streams = store.movieStreams(multiMovie, { addonName: 'MyAddon' });
+    assert.equal(streams.length, 2);
+    assert.equal(streams[0].name, 'MyAddon • MP4 • 2.0 MB/s');
+    assert.equal(streams[0].behaviorHints, undefined);
+    assert.equal(streams[1].name, 'MyAddon • MKV • 512 KB/s');
+    assert.equal(streams[1].behaviorHints.notWebReady, true);
+
+    // 3. probePortalHealth accepts valid binary media and rejects 401 & HTML-200
+    const mockVod = http.createServer((req, res) => {
+      if (req.url === '/ok.mp4') {
+        res.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Range': 'bytes 0-4095/4096' });
+        res.end(Buffer.alloc(4096, 0x11));
+        return;
+      }
+      if (req.url === '/unauth.mp4') {
+        res.writeHead(401, { 'Content-Type': 'text/html' });
+        res.end('Unauthorized');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><body>Error</body></html>');
+    });
+    await new Promise((r) => mockVod.listen(0, '127.0.0.1', r));
+    const vodBase = `http://127.0.0.1:${mockVod.address().port}`;
+    const probeCfg = loadConfig({ DB_PATH: ':memory:', TRUSTED_PRIVATE_CIDRS: '127.0.0.1/32' });
+    try {
+      const ok = await probePortalHealth({ id: 'a', host: '127.0.0.1' }, [{ streamUrl: `${vodBase}/ok.mp4` }], probeCfg);
+      assert.equal(ok.healthy, true);
+      assert.ok(ok.kbPerSec > 0);
+
+      const unauth = await probePortalHealth({ id: 'b', host: '127.0.0.1' }, [{ streamUrl: `${vodBase}/unauth.mp4` }], probeCfg);
+      assert.equal(unauth.healthy, false);
+      assert.match(unauth.reason, /401/);
+
+      const html = await probePortalHealth({ id: 'c', host: '127.0.0.1' }, [{ streamUrl: `${vodBase}/html.mp4` }], probeCfg);
+      assert.equal(html.healthy, false);
+    } finally {
+      mockVod.close();
     }
   });
 });

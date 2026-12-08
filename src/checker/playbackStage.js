@@ -306,6 +306,12 @@ export async function verifyStage4Playable(sampleTarget, config, ssrfOptions = {
     if (!videoStream && !audioStream) {
       return { playable: false, error: 'ffprobe detected no decodable video or audio streams' };
     }
+    if (config.requireVideoStream !== false && !videoStream) {
+      return { playable: false, error: 'Audio-only stream rejected (no video track detected)' };
+    }
+    if (config.minLiveHeight > 0 && videoStream && Number.isFinite(videoStream.height) && videoStream.height > 0 && videoStream.height < config.minLiveHeight) {
+      return { playable: false, error: `Video resolution ${videoStream.height}p below MIN_LIVE_HEIGHT=${config.minLiveHeight}p` };
+    }
 
     // 3 & 4. Run bounded ffmpeg decode check strictly on local file.
     // Try strict -xerror first; if a live MPEG-TS sample only hits benign mid-GOP or

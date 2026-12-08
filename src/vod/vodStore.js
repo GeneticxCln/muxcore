@@ -344,62 +344,112 @@ export class VodStore {
   }
 
   async _seriesEpisodes(item, config) {
-    const key = `${item.portalId}:${item.xtreamSeriesId}`;
-    const cached = this.seriesInfoCache.get(key);
-    if (cached && Date.now() - cached.at < this.seriesInfoTtlMs) return cached.episodes;
+    const candidates = Array.isArray(item.mirrors) && item.mirrors.length > 0
+      ? item.mirrors
+      : [{ portalId: item.portalId, xtreamSeriesId: item.xtreamSeriesId }];
 
-    const portal = this.portals.get(item.portalId);
-    if (!portal) throw new Error('portal missing from VOD cache');
+    let lastErr = null;
+    for (const candidate of candidates) {
+      const key = `${candidate.portalId}:${candidate.xtreamSeriesId}`;
+      const cached = this.seriesInfoCache.get(key);
+      if (cached && Date.now() - cached.at < this.seriesInfoTtlMs) return cached.episodes;
 
-    const info = await fetchSeriesInfo(portal, item.xtreamSeriesId, config);
-    const rawEpisodes = flattenSeriesEpisodes(info);
-    const episodes = rawEpisodes
-      .map((raw) => {
-        const xtreamEpisodeId = String(raw.id ?? raw.episode_id ?? '').trim();
-        if (!xtreamEpisodeId) return null;
-        const parsedSeason = Number.parseInt(raw.season, 10);
-        const season = Number.isInteger(parsedSeason) && parsedSeason >= 0 ? parsedSeason : 1;
-        const parsedEp = Number.parseInt(raw.episode_num, 10);
-        const episodeNumber = Number.isInteger(parsedEp) && parsedEp >= 0 ? parsedEp : 0;
-        const ext = String(raw.container_extension || 'mp4').trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'mp4';
-        return {
-          id: episodeId(item.portalId, item.xtreamSeriesId, xtreamEpisodeId, ext),
-          xtreamEpisodeId,
-          title: String(raw.title || raw.info?.name || `Episode ${episodeNumber}`).trim(),
-          season,
-          episode: episodeNumber,
-          overview: String(raw.info?.plot || raw.info?.description || '').trim(),
-          thumbnail: raw.info?.movie_image || null,
-          released: isoFromUnix(raw.added),
-          extension: ext
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.season - b.season || a.episode - b.episode);
-
-    const now = Date.now();
-    if (this.seriesInfoCache.size >= this.seriesInfoMaxEntries) {
-      for (const [k, entry] of this.seriesInfoCache.entries()) {
-        if (now - entry.at >= this.seriesInfoTtlMs) this.seriesInfoCache.delete(k);
+      const portal = this.portals.get(candidate.portalId);
+      if (!portal) {
+        lastErr = new Error('portal missing from VOD cache');
+        continue;
       }
-      while (this.seriesInfoCache.size >= this.seriesInfoMaxEntries) {
-        const oldestKey = this.seriesInfoCache.keys().next().value;
-        if (oldestKey === undefined) break;
-        this.seriesInfoCache.delete(oldestKey);
+
+      try {
+        const info = await fetchSeriesInfo(portal, candidate.xtreamSeriesId, config);
+        const rawEpisodes = flattenSeriesEpisodes(info);
+        const episodes = rawEpisodes
+          .map((raw) => {
+            const xtreamEpisodeId = String(raw.id ?? raw.episode_id ?? '').trim();
+            if (!xtreamEpisodeId) return null;
+            const parsedSeason = Number.parseInt(raw.season, 10);
+            const season = Number.isInteger(parsedSeason) && parsedSeason >= 0 ? parsedSeason : 1;
+            const parsedEp = Number.parseInt(raw.episode_num, 10);
+            const episodeNumber = Number.isInteger(parsedEp) && parsedEp >= 0 ? parsedEp : 0;
+            const ext = String(raw.container_extension || 'mp4').trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'mp4';
+            return {
+              id: episodeId(candidate.portalId, candidate.xtreamSeriesId, xtreamEpisodeId, ext),
+              xtreamEpisodeId,
+              title: String(raw.title || raw.info?.name || `Episode ${episodeNumber}`).trim(),
+              season,
+              episode: episodeNumber,
+              overview: String(raw.info?.plot || raw.info?.description || '').trim(),
+              thumbnail: raw.info?.movie_image || null,
+              released: isoFromUnix(raw.added),
+              extension: ext
+            };
+          })
+          .filter(Boolean)
+          .sort((a, b) => a.season - b.season || a.episode - b.episode);
+
+        if (episodes.length === 0 && candidates.length > 1) {
+          lastErr = new Error('portal returned zero episodes');
+          continue;
+        }
+
+        const now = Date.now();
+        if (this.seriesInfoCache.size >= this.seriesInfoMaxEntries) {
+          for (const [k, entry] of this.seriesInfoCache.entries()) {
+            if (now - entry.at >= this.seriesInfoTtlMs) this.seriesInfoCache.delete(k);
+          }
+          while (this.seriesInfoCache.size >= this.seriesInfoMaxEntries) {
+            const oldestKey = this.seriesInfoCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            this.seriesInfoCache.delete(oldestKey);
+          }
+        }
+        this.seriesInfoCache.set(key, { at: now, episodes });
+        return episodes;
+      } catch (err) {
+        lastErr = err;
       }
     }
-    this.seriesInfoCache.set(key, { at: now, episodes });
-    return episodes;
+
+    throw lastErr || new Error('series metadata unavailable');
+  }
+
+  _vodBehaviorHints(url) {
+    const ext = (String(url || '').match(/\.([a-z0-9]{2,5})(?:\?|$)/i)?.[1] || '').toLowerCase();
+    // Standard MP4 and HLS playlists can play natively without forcing transcoding
+    if (ext === 'mp4' || ext === 'm3u8' || ext === 'webm') {
+      return {};
+    }
+    return { notWebReady: true };
   }
 
   movieStreams(item, config = null) {
     const addonName = config?.addonName || 'Doc M3U IPTV';
-    return [{
-      name: `${addonName} • VOD`,
-      title: item.year ? `${item.name} (${item.year})` : item.name,
-      url: item.streamUrl,
-      behaviorHints: { notWebReady: true }
-    }];
+    const baseTitle = item.year ? `${item.name} (${item.year})` : item.name;
+    const mirrors = Array.isArray(item.mirrors) && item.mirrors.length > 0
+      ? item.mirrors
+      : [{ portalId: item.portalId, host: '', streamUrl: item.streamUrl, ext: null, kbPerSec: item.kbPerSec || 0 }];
+
+    return mirrors
+      .filter((m) => m && m.streamUrl)
+      .map((mirror, idx) => {
+        const ext = (mirror.ext || String(mirror.streamUrl).match(/\.([a-z0-9]{2,5})(?:\?|$)/i)?.[1] || '').toUpperCase();
+        const speedLabel = mirror.kbPerSec > 0
+          ? (mirror.kbPerSec >= 1024 ? `${(mirror.kbPerSec / 1024).toFixed(1)} MB/s` : `${mirror.kbPerSec} KB/s`)
+          : null;
+        const nameParts = [addonName, ext || 'VOD'];
+        if (speedLabel) nameParts.push(speedLabel);
+        const detailParts = [];
+        if (mirrors.length > 1) detailParts.push(`Mirror ${idx + 1}/${mirrors.length}`);
+        if (mirror.host) detailParts.push(mirror.host);
+        const title = detailParts.length > 0 ? `${baseTitle}\n${detailParts.join(' • ')}` : baseTitle;
+        const behaviorHints = this._vodBehaviorHints(mirror.streamUrl);
+        return {
+          name: nameParts.join(' • '),
+          title,
+          url: mirror.streamUrl,
+          ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
+        };
+      });
   }
 
   seriesStreams(id, config = null) {
@@ -411,14 +461,17 @@ export class VodStore {
     if (!url) return [];
 
     const show = this.series.find((item) =>
-      item.portalId === parsed.portalId && item.xtreamSeriesId === parsed.seriesId
+      (item.portalId === parsed.portalId && item.xtreamSeriesId === parsed.seriesId) ||
+      (Array.isArray(item.mirrors) && item.mirrors.some((m) => m.portalId === parsed.portalId && m.xtreamSeriesId === parsed.seriesId))
     );
     const addonName = config?.addonName || 'Doc M3U IPTV';
+    const extLabel = parsed.extension ? parsed.extension.toUpperCase() : 'Series';
+    const behaviorHints = this._vodBehaviorHints(url);
     return [{
-      name: `${addonName} • Series`,
+      name: `${addonName} • ${extLabel}`,
       title: show?.name || 'Series episode',
       url,
-      behaviorHints: { notWebReady: true }
+      ...(Object.keys(behaviorHints).length > 0 ? { behaviorHints } : {})
     }];
   }
 }

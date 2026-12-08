@@ -726,15 +726,22 @@ export class AddonRepository {
     });
   }
 
+  _activeVideoClause(alias = 's') {
+    if (this.config.requireVideoStream === false) return '';
+    // Exclude streams ffprobe explicitly identified as audio-only (audio present, no video)
+    return ` AND NOT (${alias}.video_codec IS NULL AND ${alias}.audio_codec IS NOT NULL)`;
+  }
+
   // ---- Stremio Protocol Read Queries (Indexed & Bounded) ----
 
   getActiveGenres() {
+    const videoClause = this._activeVideoClause('s');
     return this.db
       .prepare(`
         SELECT DISTINCT c.group_name
         FROM channels c
         WHERE EXISTS (
-          SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1
+          SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause}
         )
         ORDER BY c.group_name COLLATE NOCASE ASC
       `)
@@ -745,9 +752,11 @@ export class AddonRepository {
   queryActiveCatalog({ genre = null, search = null, skip = 0, limit = 100 } = {}) {
     const safeSkip = Math.max(0, Number.parseInt(skip, 10) || 0);
     const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 100));
+    const videoClause = this._activeVideoClause('s');
+    const mirrorVideoClause = this._activeVideoClause('sm');
 
     const where = [
-      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1)`
+      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})`
     ];
     const params = [];
 
@@ -763,7 +772,7 @@ export class AddonRepository {
         OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
         OR EXISTS (
           SELECT 1 FROM sources sm
-          WHERE sm.channel_id = c.id AND sm.is_active = 1
+          WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
             AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
         )
       )`);
@@ -794,13 +803,14 @@ export class AddonRepository {
   }
 
   getActiveStreamsForChannel(channelId) {
+    const videoClause = this._activeVideoClause('sources');
     const rows = this.db
       .prepare(`
         SELECT id, url, raw_name, raw_group, headers_json, source_type, stage,
                latency_ms, resolution, video_codec, audio_codec,
                consecutive_failures, playable_verified_at, present_in_doc
         FROM sources
-        WHERE channel_id = ? AND is_active = 1
+        WHERE channel_id = ? AND is_active = 1${videoClause}
       `)
       .all(channelId);
 
@@ -910,10 +920,11 @@ export class AddonRepository {
       FROM sources
     `).get();
 
+    const videoClause = this._activeVideoClause('s');
     const channelsRow = this.db.prepare(`
       SELECT COUNT(*) AS active_channels
       FROM channels c
-      WHERE EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1)
+      WHERE EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})
     `).get();
 
     return {
@@ -1039,9 +1050,11 @@ export class AddonRepository {
     const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
     const safeSize = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 24));
     const offset = (safePage - 1) * safeSize;
+    const videoClause = this._activeVideoClause('s');
+    const mirrorVideoClause = this._activeVideoClause('sm');
 
     const where = [
-      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1)`
+      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})`
     ];
     const params = [];
 
@@ -1056,7 +1069,7 @@ export class AddonRepository {
         OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
         OR EXISTS (
           SELECT 1 FROM sources sm
-          WHERE sm.channel_id = c.id AND sm.is_active = 1
+          WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
             AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
         )
       )`);
