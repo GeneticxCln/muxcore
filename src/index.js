@@ -7,6 +7,7 @@ import { openDatabase, recoverInterruptedScans } from './db/database.js';
 import { AddonRepository } from './db/repository.js';
 import { VodStore } from './vod/vodStore.js';
 import { EpgService } from './checker/epgService.js';
+import { XmltvService } from './checker/xmltvService.js';
 import { SourceScanner } from './checker/scanner.js';
 import { killAllPlaybackChildren } from './checker/playbackStage.js';
 import { closePinnedAgent } from './security/ssrf.js';
@@ -99,29 +100,48 @@ export function startAddonServer(env = process.env) {
     return { ...result, ...out };
   };
 
-  const epg = config.enableEpg ? new EpgService(config) : null;
-  const updater = new AutoUpdater({
-    config,
-    logActivity: (msg, level) => {
-      try { repo.appendActivity(msg, level); } catch { /* ignore */ }
-    }
-  });
+  const logActivity = (msg, level = 'info') => {
+    try { repo.appendActivity(msg, level); } catch { /* ignore */ }
+  };
+  const epg = new EpgService(config);
+  const xmltv = new XmltvService({ repo, config, logActivity });
+  const updater = new AutoUpdater({ config, logActivity });
   if (config.dbPath !== ':memory:') {
     updater.startScheduler();
+    xmltv.startScheduler(12);
   }
-  const webRemux = new WebRemuxManager({
-    config,
-    logActivity: (msg, level) => {
-      try { repo.appendActivity(msg, level); } catch { /* ignore */ }
+  const webRemux = new WebRemuxManager({ config, logActivity });
+  let intervalTimer = null;
+  const rescheduleScanInterval = () => {
+    if (intervalTimer) {
+      clearInterval(intervalTimer);
+      intervalTimer = null;
     }
+    if (config.scanIntervalMinutes > 0) {
+      intervalTimer = setInterval(() => {
+        scanner.runScan({ trigger: 'scheduled', includeRecentlyDead: false }).catch((err) => {
+          console.error('[scanner] Scheduled scan error:', err);
+        });
+      }, config.scanIntervalMinutes * 60 * 1000);
+      intervalTimer.unref();
+    }
+  };
+  const dashboardRouter = createDashboardRouter({
+    repo,
+    scanner,
+    config,
+    vod,
+    epg,
+    xmltv,
+    updater,
+    webRemux,
+    rescheduleScanInterval
   });
-  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod, epg, updater, webRemux });
-  const app = createApp({ repo, config, scanner, dashboardRouter, vod, epg });
+  const app = createApp({ repo, config, scanner, dashboardRouter, vod, epg, xmltv });
 
   const server = http.createServer(app);
   let watcher = null;
   let watchTimer = null;
-  let intervalTimer = null;
 
   server.listen(config.port, config.host, () => {
     const counts = repo.getSummaryCounts();
@@ -182,7 +202,7 @@ export function startAddonServer(env = process.env) {
         .catch((err) => {
           console.error('[scanner] Startup scan error:', err);
         });
-    } else {
+    } else if (config.skipStartupScan) {
       console.log('[scanner] Startup scan skipped by SKIP_STARTUP_SCAN');
     }
   });
@@ -226,15 +246,8 @@ export function startAddonServer(env = process.env) {
     }
   }
 
-  // Periodic incremental re-validation
-  if (config.scanIntervalMinutes > 0) {
-    intervalTimer = setInterval(() => {
-      scanner.runScan({ trigger: 'scheduled', includeRecentlyDead: false }).catch((err) => {
-        console.error('[scanner] Scheduled scan error:', err);
-      });
-    }, config.scanIntervalMinutes * 60 * 1000);
-    intervalTimer.unref();
-  }
+  // Periodic incremental re-validation (dynamically reschedulable from Settings Studio)
+  rescheduleScanInterval();
 
   let shutdownPromise = null;
   const shutdown = (signal = 'shutdown', { exitProcess = false } = {}) => {
@@ -244,6 +257,7 @@ export function startAddonServer(env = process.env) {
       clearTimeout(watchTimer);
       if (intervalTimer) clearInterval(intervalTimer);
       updater.stopScheduler();
+      xmltv.stopScheduler();
       webRemux.stopAll({ sync: true });
       process.off('SIGINT', onSigInt);
       process.off('SIGTERM', onSigTerm);

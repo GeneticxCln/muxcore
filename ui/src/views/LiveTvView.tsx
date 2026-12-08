@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CalendarClock,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
   FolderCog,
+  Layers,
+  Pencil,
   Play,
   RefreshCw,
+  Save,
   Search,
   Star,
   Tv,
@@ -17,6 +18,7 @@ import {
 import type { ChannelItem, GroupStat } from '../types';
 import { apiFetch, avatarGradient, cleanDisplayName, fmtNum, makeInitials } from '../lib/api';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
+import { PaginationBar } from '../components/PaginationBar';
 
 interface LiveTvViewProps {
   onPreview: (target: PreviewTarget) => void;
@@ -49,10 +51,30 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [loading, setLoading] = useState(true);
   const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
+  const [groupSearch, setGroupSearch] = useState('');
   const [epgChannel, setEpgChannel] = useState<{ ch: ChannelItem; loading: boolean; data: EpgPayload | null } | null>(null);
+  const [editChannel, setEditChannel] = useState<{
+    ch: ChannelItem;
+    name: string;
+    group: string;
+    logo: string;
+    epgTvgId: string;
+    saving: boolean;
+  } | null>(null);
   const [probingId, setProbingId] = useState<number | null>(null);
+  const [pageSize, setPageSize] = useState(24);
   const epgReqRef = useRef(0);
-  const pageSize = 24;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editChannel) setEditChannel(null);
+      else if (epgChannel) closeEpg();
+      else if (groupsModalOpen) setGroupsModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editChannel, epgChannel, groupsModalOpen]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -88,7 +110,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [page, genre, debouncedSearch, includeHidden, favoritesOnly, onToast]);
+  }, [page, pageSize, genre, debouncedSearch, includeHidden, favoritesOnly, onToast]);
 
   useEffect(() => {
     load();
@@ -110,26 +132,28 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     }
   };
 
+  const launchExternalSource = async (player: 'mpv' | 'vlc', sid: number, title: string) => {
+    try {
+      await apiFetch('/api/play-external', {
+        method: 'POST',
+        json: { player, kind: 'live', id: String(sid), title }
+      });
+      onToast(`Launched ${player.toUpperCase()} for "${title}"`, 'ok');
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    }
+  };
+
   const launchExternal = async (player: 'mpv' | 'vlc', ch: ChannelItem) => {
     const sid = getSourceId(ch);
     if (!sid) {
       onToast('No active source ID available for this channel', 'warn');
       return;
     }
-    try {
-      await apiFetch('/api/play-external', {
-        method: 'POST',
-        json: { player, kind: 'live', id: String(sid), title: cleanDisplayName(ch.name) }
-      });
-      onToast(`Launched ${player.toUpperCase()} for "${cleanDisplayName(ch.name)}"`, 'ok');
-    } catch (err) {
-      onToast((err as Error).message, 'bad');
-    }
+    await launchExternalSource(player, sid, cleanDisplayName(ch.name));
   };
 
-  const probeChannel = async (ch: ChannelItem) => {
-    const sid = getSourceId(ch);
-    if (!sid) return;
+  const probeSourceId = async (sid: number, label: string) => {
     setProbingId(sid);
     try {
       const res = await apiFetch<{ result: { stage: string; resolution?: string; error?: string } }>(
@@ -138,7 +162,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       );
       const r = res.result;
       onToast(
-        `Probe "${cleanDisplayName(ch.name)}": ${r.stage}${r.resolution ? ` (${r.resolution})` : ''}${r.error ? ` — ${r.error}` : ''}`,
+        `Probe "${label}": ${r.stage}${r.resolution ? ` (${r.resolution})` : ''}${r.error ? ` — ${r.error}` : ''}`,
         r.stage === 'playable' ? 'ok' : 'warn'
       );
       load();
@@ -147,6 +171,56 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     } finally {
       setProbingId(null);
     }
+  };
+
+  const probeChannel = async (ch: ChannelItem) => {
+    const sid = getSourceId(ch);
+    if (!sid) return;
+    await probeSourceId(sid, cleanDisplayName(ch.name));
+  };
+
+  const openEditor = (ch: ChannelItem) => {
+    setEditChannel({
+      ch,
+      name: ch.name,
+      group: ch.group || ch.genre || 'General',
+      logo: ch.logo || '',
+      epgTvgId: ch.epgTvgId || '',
+      saving: false
+    });
+  };
+
+  const saveChannelEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editChannel) return;
+    setEditChannel((p) => (p ? { ...p, saving: true } : p));
+    try {
+      await apiFetch(`/api/channels/${encodeURIComponent(editChannel.ch.id)}`, {
+        method: 'PUT',
+        json: {
+          name: editChannel.name,
+          group: editChannel.group,
+          logo: editChannel.logo,
+          epgTvgId: editChannel.epgTvgId
+        }
+      });
+      onToast(`Saved changes to "${editChannel.name}"`, 'ok');
+      setEditChannel(null);
+      load();
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+      setEditChannel((p) => (p ? { ...p, saving: false } : p));
+    }
+  };
+
+  const setAllGroupsHidden = async (hidden: boolean) => {
+    const targets = groups.filter((g) => g.hidden !== hidden);
+    if (targets.length === 0) return;
+    for (const g of targets) {
+      await apiFetch('/api/groups/toggle', { method: 'POST', json: { group: g.group, hidden } }).catch(() => {});
+    }
+    onToast(`${hidden ? 'Hidden' : 'Restored'} ${targets.length} group(s)`, 'ok');
+    load();
   };
 
   const openEpg = async (ch: ChannelItem) => {
@@ -259,14 +333,14 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
           {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="h-36 rounded-xl border border-zinc-900 bg-[#090a0d] animate-pulse" />
+            <div key={i} className="oled-card h-36 rounded-xl animate-pulse" />
           ))}
         </div>
       ) : visibleItems.length === 0 ? (
         <div className="oled-card rounded-xl py-16 text-center">
           <Tv className="w-8 h-8 text-zinc-700 mx-auto mb-2" />
           <div className="text-sm text-zinc-400">
-            {favoritesOnly ? 'No favorite channels on this page — click ★ on any channel to pin it' : 'No matching Live TV channels'}
+            {favoritesOnly ? 'No favorite channels pinned yet — click ★ on any channel to pin it' : 'No matching Live TV channels'}
           </div>
         </div>
       ) : (
@@ -332,9 +406,19 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                           {ch.bestVideoCodec}
                         </span>
                       )}
-                      <span className="rounded bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
+                      <button
+                        type="button"
+                        onClick={() => openEditor(ch)}
+                        className="rounded bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                        title="Inspect backup mirrors & edit channel"
+                      >
                         {ch.streamCount ?? 1}x
-                      </span>
+                      </button>
+                      {ch.inGrace && (
+                        <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">
+                          GRACE
+                        </span>
+                      )}
                       {ch.bestLatencyMs ? (
                         <span className="text-[10px] font-mono tabular-nums text-zinc-500">{ch.bestLatencyMs}ms</span>
                       ) : null}
@@ -351,7 +435,8 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                         kind: 'live',
                         id: String(sid),
                         title: displayName,
-                        subtitle: `${ch.group || ch.genre || 'Live TV'} · ${ch.bestResolution || 'Stream'}`
+                        subtitle: `${ch.group || ch.genre || 'Live TV'} · ${ch.bestResolution || 'Stream'}`,
+                        mirrors: ch.streams
                       })
                     }
                     className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/35 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 transition cursor-pointer"
@@ -361,28 +446,35 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                   </button>
                   <button
                     onClick={() => launchExternal('mpv', ch)}
-                    className="rounded-md border border-zinc-800 bg-black px-2 py-1 text-[11px] font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 transition cursor-pointer"
+                    className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 transition cursor-pointer"
                   >
                     MPV
                   </button>
                   <button
                     onClick={() => launchExternal('vlc', ch)}
-                    className="inline-flex items-center gap-0.5 rounded-md border border-zinc-800 bg-black px-2 py-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                    className="inline-flex items-center gap-0.5 rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
                   >
                     VLC
                     <ExternalLink className="w-2.5 h-2.5" />
                   </button>
                   <button
                     onClick={() => openEpg(ch)}
-                    className="rounded-md border border-zinc-800 bg-black px-2 py-1 text-[11px] text-zinc-400 hover:text-sky-300 transition cursor-pointer"
+                    className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] text-zinc-400 hover:text-sky-300 transition cursor-pointer"
                     title="View Now/Next EPG"
                   >
                     <CalendarClock className="w-3 h-3" />
                   </button>
                   <button
+                    onClick={() => openEditor(ch)}
+                    className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] text-zinc-400 hover:text-indigo-300 transition cursor-pointer"
+                    title="Edit channel, EPG tvg-id & backup mirrors"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                  <button
                     onClick={() => probeChannel(ch)}
                     disabled={probingId === sid}
-                    className="ml-auto rounded-md border border-zinc-800 bg-black px-2 py-1 text-[11px] text-zinc-400 hover:text-amber-300 transition cursor-pointer"
+                    className="ml-auto rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] text-zinc-400 hover:text-amber-300 transition cursor-pointer"
                     title="Run live 4-stage probe"
                   >
                     <RefreshCw className={`w-3 h-3 ${probingId === sid ? 'animate-spin' : ''}`} />
@@ -395,51 +487,194 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       )}
 
       {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between rounded-xl border border-zinc-900 bg-[#090a0d] px-4 py-2.5 text-xs">
-          <button
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page <= 1}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-300 disabled:opacity-40 hover:bg-zinc-900 cursor-pointer"
+      <PaginationBar
+        page={page}
+        totalPages={totalPages}
+        totalItems={total}
+        pageSize={pageSize}
+        pageSizeOptions={[24, 48, 96]}
+        onPageChange={setPage}
+        onPageSizeChange={(n) => {
+          setPageSize(n);
+          setPage(1);
+        }}
+      />
+
+      {/* Channel Editor & Backup Mirrors Modal */}
+      {editChannel && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setEditChannel(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Channel and Mirrors"
+        >
+          <div
+            className="oled-card w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
           >
-            <ChevronLeft className="w-3.5 h-3.5" /> Prev
-          </button>
-          <span className="font-mono text-zinc-400">
-            Page {page} / {totalPages}
-          </span>
-          <button
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={page >= totalPages}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-300 disabled:opacity-40 hover:bg-zinc-900 cursor-pointer"
-          >
-            Next <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Layers className="w-4 h-4 text-sky-400 shrink-0" />
+                <h3 className="text-sm font-semibold text-zinc-100 truncate">
+                  Channel Editor &amp; Mirrors — {cleanDisplayName(editChannel.ch.name)}
+                </h3>
+              </div>
+              <button onClick={() => setEditChannel(null)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer" aria-label="Close">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-5 space-y-5">
+              <form onSubmit={saveChannelEdit} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-400 mb-1">Display Name</label>
+                    <input
+                      value={editChannel.name}
+                      onChange={(e) => setEditChannel((p) => (p ? { ...p, name: e.target.value } : p))}
+                      className="w-full rounded-lg border border-white/[0.1] bg-black px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-sky-500/60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-400 mb-1">Category / Group</label>
+                    <input
+                      value={editChannel.group}
+                      onChange={(e) => setEditChannel((p) => (p ? { ...p, group: e.target.value } : p))}
+                      className="w-full rounded-lg border border-white/[0.1] bg-black px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-sky-500/60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-400 mb-1">Logo URL (optional)</label>
+                    <input
+                      value={editChannel.logo}
+                      onChange={(e) => setEditChannel((p) => (p ? { ...p, logo: e.target.value } : p))}
+                      placeholder="https://example.com/logo.png"
+                      className="w-full rounded-lg border border-white/[0.1] bg-black px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-400 mb-1">Manual XMLTV tvg-id Override</label>
+                    <input
+                      value={editChannel.epgTvgId}
+                      onChange={(e) => setEditChannel((p) => (p ? { ...p, epgTvgId: e.target.value } : p))}
+                      placeholder="e.g. bbc1.uk or espn.us"
+                      className="w-full rounded-lg border border-white/[0.1] bg-black px-3 py-1.5 text-xs font-mono text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] text-zinc-500">Custom edits are preserved across future scans.</span>
+                  <button
+                    type="submit"
+                    disabled={editChannel.saving}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {editChannel.saving ? 'Saving…' : 'Save Channel'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Backup Mirrors List */}
+              <div className="border-t border-white/[0.08] pt-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-semibold text-zinc-200">
+                    Active Verified Mirrors ({editChannel.ch.streams?.length || 0})
+                  </h4>
+                  <span className="text-[10px] font-mono text-zinc-500">Ranked by QoS, resolution &amp; latency</span>
+                </div>
+                {(editChannel.ch.streams || []).map((m, idx) => (
+                  <div
+                    key={m.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-black/70 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10px] text-zinc-500">#{idx + 1}</span>
+                        <span className="font-medium text-zinc-200 truncate">{m.rawName || `Source #${m.id}`}</span>
+                        {idx === 0 && (
+                          <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[9px] font-mono text-emerald-300">
+                            PRIMARY
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] font-mono text-zinc-500 mt-0.5 flex flex-wrap gap-2">
+                        <span>{m.resolution || 'Live'}</span>
+                        {m.videoCodec && <span>{m.videoCodec}</span>}
+                        {m.audioCodec && <span>{m.audioCodec}</span>}
+                        {m.latencyMs != null && <span>{m.latencyMs}ms</span>}
+                        {m.rawTvgId && <span>tvg-id: {m.rawTvgId}</span>}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditChannel(null);
+                          onPreview({
+                            kind: 'live',
+                            id: String(m.id),
+                            title: cleanDisplayName(editChannel.ch.name),
+                            subtitle: `Mirror #${idx + 1} · ${m.resolution || 'Live'}`,
+                            mirrors: editChannel.ch.streams
+                          });
+                        }}
+                        className="rounded-md bg-sky-500/15 border border-sky-500/35 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                      >
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => launchExternalSource('mpv', m.id, cleanDisplayName(editChannel.ch.name))}
+                        className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] text-zinc-300 hover:text-emerald-300 cursor-pointer"
+                      >
+                        MPV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => probeSourceId(m.id, m.rawName || `#${m.id}`)}
+                        disabled={probingId === m.id}
+                        className="rounded-md border border-white/[0.08] bg-black p-1 text-zinc-400 hover:text-amber-300 cursor-pointer"
+                        title="Probe this mirror"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${probingId === m.id ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
       {/* EPG Modal */}
       {epgChannel && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           onClick={closeEpg}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`EPG for ${cleanDisplayName(epgChannel.ch.name)}`}
         >
           <div
-            className="w-full max-w-md rounded-xl border border-zinc-800 bg-[#090a0d] p-5"
+            className="oled-card w-full max-w-md rounded-2xl p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-sm font-semibold text-zinc-100">
                 EPG — {cleanDisplayName(epgChannel.ch.name)}
               </h3>
-              <button onClick={closeEpg} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
+              <button onClick={closeEpg} className="text-zinc-400 hover:text-zinc-100 cursor-pointer" aria-label="Close EPG">
                 <X className="w-4 h-4" />
               </button>
             </div>
             {epgChannel.loading ? (
-              <div className="py-8 text-center text-xs text-zinc-400">Fetching live Xtream EPG…</div>
+              <div className="py-8 text-center text-xs text-zinc-400">Fetching live EPG…</div>
             ) : !epgChannel.data?.now && !epgChannel.data?.next ? (
               <div className="py-8 text-center text-xs text-zinc-500">
-                No EPG schedule available for this channel from the upstream provider.
+                No EPG schedule available for this channel. You can map a manual XMLTV tvg-id via the channel editor.
               </div>
             ) : (
               <div className="space-y-3">
@@ -459,7 +694,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                   </div>
                 )}
                 {epgChannel.data.next && (
-                  <div className="rounded-lg border border-zinc-800 bg-black/60 p-3">
+                  <div className="rounded-lg border border-white/[0.08] bg-black/60 p-3">
                     <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 mb-1">
                       <span>UP NEXT</span>
                       <span>
@@ -479,46 +714,71 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       {/* Manage Groups Modal */}
       {groupsModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           onClick={() => setGroupsModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Manage Live TV Groups"
         >
           <div
-            className="w-full max-w-lg max-h-[80vh] flex flex-col rounded-xl border border-zinc-800 bg-[#090a0d] overflow-hidden"
+            className="oled-card w-full max-w-lg max-h-[82vh] flex flex-col rounded-2xl overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-100">Manage Live TV Groups</h3>
                 <p className="text-xs text-zinc-500">Hide noisy categories from Stremio, Kodi &amp; IPTVnator</p>
               </div>
-              <button onClick={() => setGroupsModalOpen(false)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
+              <button onClick={() => setGroupsModalOpen(false)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer" aria-label="Close">
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-2.5 bg-[#040507]">
+              <input
+                value={groupSearch}
+                onChange={(e) => setGroupSearch(e.target.value)}
+                placeholder="Filter groups…"
+                className="flex-1 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1 text-xs text-zinc-200 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+              />
+              <button
+                onClick={() => setAllGroupsHidden(false)}
+                className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+              >
+                Show All
+              </button>
+              <button
+                onClick={() => setAllGroupsHidden(true)}
+                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+              >
+                Hide All
+              </button>
+            </div>
             <div className="overflow-y-auto p-4 space-y-2">
-              {groups.map((g) => (
-                <div
-                  key={g.group}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-zinc-900 bg-black/60 px-3.5 py-2.5"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-zinc-200 truncate">{g.group}</div>
-                    <div className="text-[11px] font-mono text-zinc-500">
-                      {g.channels} channels · {g.streams} streams
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => toggleGroupHidden(g)}
-                    className={`rounded-lg border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
-                      g.hidden
-                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                        : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
-                    }`}
+              {groups
+                .filter((g) => !groupSearch.trim() || g.group.toLowerCase().includes(groupSearch.trim().toLowerCase()))
+                .map((g) => (
+                  <div
+                    key={g.group}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-black/60 px-3.5 py-2.5"
                   >
-                    {g.hidden ? 'Hidden (Restore)' : 'Visible (Hide)'}
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate">{g.group}</div>
+                      <div className="text-[11px] font-mono text-zinc-500">
+                        {g.channels} channels · {g.streams} streams
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => toggleGroupHidden(g)}
+                      className={`rounded-lg border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                        g.hidden
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                          : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      {g.hidden ? 'Hidden (Restore)' : 'Visible (Hide)'}
+                    </button>
+                  </div>
+                ))}
             </div>
           </div>
         </div>

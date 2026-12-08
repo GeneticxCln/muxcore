@@ -1,5 +1,5 @@
 import type { TabId, TelemetryChartsResponse } from '../types';
-import { fmtNum } from '../lib/api';
+import { fmtNum, getBootstrapMeta } from '../lib/api';
 
 interface TopologyDiagramProps {
   topology: TelemetryChartsResponse['topology'] | null;
@@ -37,6 +37,15 @@ export function TopologyDiagram({ topology, onNavigate }: TopologyDiagramProps) 
     tunnelHost: null,
     kodiZipReady: true
   };
+
+  const localPort = (() => {
+    try {
+      const u = new URL(getBootstrapMeta().serverBase);
+      return u.port || (u.protocol === 'https:' ? '443' : '80');
+    } catch {
+      return '7000';
+    }
+  })();
 
   const nodes: NodeDef[] = [
     {
@@ -112,7 +121,7 @@ export function TopologyDiagram({ topology, onNavigate }: TopologyDiagramProps) 
       w: 224,
       h: 62,
       title: 'Stremio · Kodi',
-      subtitle: t.kodiZipReady ? 'Local :7000 · Kodi v1.1.1' : 'Local :7000 API',
+      subtitle: t.kodiZipReady ? `Local :${localPort} · Kodi Add-on` : `Local :${localPort} API`,
       badge: 'CLIENTS',
       accent: '#38bdf8',
       dotColor: '#10b981',
@@ -212,7 +221,16 @@ export function TopologyDiagram({ topology, onNavigate }: TopologyDiagramProps) 
             key={n.id}
             transform={`translate(${n.x}, ${n.y})`}
             onClick={() => onNavigate(n.tab)}
-            className="cursor-pointer group"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onNavigate(n.tab);
+              }
+            }}
+            tabIndex={0}
+            role="button"
+            aria-label={`${n.title}: ${n.subtitle}`}
+            className="cursor-pointer group outline-none"
           >
             <rect
               width={n.w}
@@ -221,6 +239,7 @@ export function TopologyDiagram({ topology, onNavigate }: TopologyDiagramProps) 
               fill="#090a0d"
               stroke={n.active ? n.accent : '#23262f'}
               strokeWidth={n.active ? 1.6 : 1.1}
+              className="transition-colors group-hover:stroke-sky-400/70 group-focus:stroke-sky-400"
             />
             <rect width={n.w} height={n.h} rx="10" fill="url(#nodeGlow)" opacity="0.45" />
             <rect x="0" y="10" width="3" height={n.h - 20} rx="1.5" fill={n.accent} />

@@ -2,12 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   CalendarClock,
   Copy,
+  PauseCircle,
   Play,
+  PlayCircle,
   Plus,
   RefreshCw,
   Search,
   Trash2,
-  Tv
+  Tv,
+  X
 } from 'lucide-react';
 import {
   apiFetch,
@@ -20,6 +23,8 @@ import {
   makeInitials
 } from '../lib/api';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
+import { confirmAction } from '../components/ConfirmModal';
+import { PaginationBar } from '../components/PaginationBar';
 
 interface GuideViewProps {
   onPreview: (target: PreviewTarget) => void;
@@ -36,6 +41,14 @@ interface XmltvSource {
   last_error: string | null;
 }
 
+interface GuideProgram {
+  title: string;
+  description: string;
+  category: string;
+  startMs: number;
+  endMs: number;
+}
+
 interface GuideChannel {
   id: string;
   name: string;
@@ -43,19 +56,18 @@ interface GuideChannel {
   logo: string | null;
   bestSourceId: number | null;
   resolution: string | null;
-  programs: Array<{
-    title: string;
-    description: string;
-    category: string;
-    startMs: number;
-    endMs: number;
-  }>;
+  programs: GuideProgram[];
 }
 
 interface GuidePayload {
   nowMs: number;
   fromMs: number;
   toMs: number;
+  hours?: number;
+  page?: number;
+  pageSize?: number;
+  totalChannels?: number;
+  genres?: string[];
   totalPrograms: number;
   sources: XmltvSource[];
   channels: GuideChannel[];
@@ -69,8 +81,15 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
   const [guide, setGuide] = useState<GuidePayload | null>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [genre, setGenre] = useState('');
+  const [hours, setHours] = useState<number>(6);
+  const [onlyMatched, setOnlyMatched] = useState(false);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [nowClock, setNowClock] = useState(() => Date.now());
+  const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
+  const [selectedProg, setSelectedProg] = useState<{ ch: GuideChannel; prog: GuideProgram } | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
@@ -83,23 +102,48 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
     : `${meta.serverBase}/xmltv.php`;
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(search), 220);
+    const t = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 220);
     return () => clearTimeout(t);
   }, [search]);
+
+  // Live 60s clock ticker so current-time marker advances smoothly
+  useEffect(() => {
+    const id = window.setInterval(() => setNowClock(Date.now()), 60000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedProg) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedProg(null);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [selectedProg]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams({ hours: '6' });
+      const qs = new URLSearchParams({
+        hours: String(hours),
+        page: String(page),
+        pageSize: '60'
+      });
       if (debouncedSearch) qs.set('search', debouncedSearch);
+      if (genre) qs.set('genre', genre);
+      if (onlyMatched) qs.set('onlyMatched', '1');
       const res = await apiFetch<GuidePayload>(`/api/epg/guide?${qs.toString()}`);
       setGuide(res);
+      setNowClock(res.nowMs || Date.now());
     } catch (err) {
       onToast((err as Error).message, 'bad');
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, onToast]);
+  }, [hours, page, debouncedSearch, genre, onlyMatched, onToast]);
 
   useEffect(() => {
     load();
@@ -114,7 +158,7 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
         method: 'POST',
         json: { name: newName.trim() || 'XMLTV Feed', url: newUrl.trim() }
       });
-      onToast('Added XMLTV EPG source — click Refresh Feeds to import programs', 'ok');
+      onToast('Added XMLTV EPG source — click Refresh All Feeds to import programs', 'ok');
       setNewName('');
       setNewUrl('');
       load();
@@ -125,10 +169,30 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
     }
   };
 
-  const deleteSource = async (id: number) => {
+  const toggleSource = async (src: XmltvSource) => {
     try {
-      await apiFetch(`/api/epg/sources/${id}`, { method: 'DELETE' });
-      onToast('Removed XMLTV source', 'warn');
+      await apiFetch(`/api/epg/sources/${src.id}`, {
+        method: 'PATCH',
+        json: { enabled: !src.enabled }
+      });
+      onToast(`${src.enabled ? 'Paused' : 'Enabled'} XMLTV feed "${src.name}"`, 'ok');
+      load();
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    }
+  };
+
+  const deleteSource = async (src: XmltvSource) => {
+    const ok = await confirmAction({
+      title: 'Remove XMLTV Feed?',
+      message: `Remove "${src.name}" and delete its cached EPG programs?`,
+      confirmLabel: 'Remove Feed',
+      tone: 'danger'
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/epg/sources/${src.id}`, { method: 'DELETE' });
+      onToast(`Removed XMLTV source "${src.name}"`, 'warn');
       load();
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -152,17 +216,19 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
     }
   };
 
-  const fromMs = guide?.fromMs || Date.now() - 1800000;
-  const toMs = guide?.toMs || Date.now() + 6 * 3600000;
+  const fromMs = guide?.fromMs || nowClock - 1800000;
+  const toMs = guide?.toMs || nowClock + hours * 3600000;
   const spanMs = Math.max(1, toMs - fromMs);
-  const nowPct = Math.max(0, Math.min(100, (((guide?.nowMs || Date.now()) - fromMs) / spanMs) * 100));
+  const nowPct = Math.max(0, Math.min(100, ((nowClock - fromMs) / spanMs) * 100));
 
-  // Build hourly tick markers
+  const tickStepMs = hours > 12 ? 2 * 3600000 : 3600000;
   const ticks: Array<{ ms: number; pct: number }> = [];
-  const firstHour = Math.ceil(fromMs / 3600000) * 3600000;
-  for (let t = firstHour; t < toMs; t += 3600000) {
+  const firstHour = Math.ceil(fromMs / tickStepMs) * tickStepMs;
+  for (let t = firstHour; t < toMs; t += tickStepMs) {
     ticks.push({ ms: t, pct: ((t - fromMs) / spanMs) * 100 });
   }
+
+  const totalPages = Math.max(1, Math.ceil((guide?.totalChannels || 0) / 60));
 
   return (
     <div className="space-y-5">
@@ -174,8 +240,8 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">XMLTV EPG Aggregator &amp; Unified Guide</h2>
               <p className="text-xs text-zinc-500">
-                Ingest external <code className="text-zinc-300">.xml</code> / <code className="text-zinc-300">.xml.gz</code> feeds,
-                auto-match to Live TV channels, and export unified <code className="text-zinc-300">/xmltv.php</code>
+                Ingest external <code className="text-zinc-300">.xml</code> / <code className="text-zinc-300">.xml.gz</code> feeds
+                (auto-refreshed every 12h) and export unified <code className="text-zinc-300">/xmltv.php</code>
               </p>
             </div>
           </div>
@@ -230,29 +296,47 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                 className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-black/60 px-3 py-2 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="font-semibold text-zinc-200 truncate">{src.name}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`font-semibold truncate ${src.enabled ? 'text-zinc-200' : 'text-zinc-500 line-through'}`}>
+                      {src.name}
+                    </span>
+                    {!src.enabled && (
+                      <span className="rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">
+                        PAUSED
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[10px] font-mono text-zinc-500 truncate">
                     {src.last_program_count.toLocaleString()} programs · {fmtRelativeTime(src.last_fetched_at)}
                     {src.last_error ? ` · Err: ${src.last_error}` : ''}
                   </div>
                 </div>
-                <button
-                  onClick={() => deleteSource(src.id)}
-                  className="text-zinc-500 hover:text-rose-400 p-1 cursor-pointer"
-                  title="Remove XMLTV source"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => toggleSource(src)}
+                    className="text-zinc-400 hover:text-sky-300 p-1 cursor-pointer"
+                    title={src.enabled ? 'Pause XMLTV feed' : 'Resume XMLTV feed'}
+                  >
+                    {src.enabled ? <PauseCircle className="w-3.5 h-3.5" /> : <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />}
+                  </button>
+                  <button
+                    onClick={() => deleteSource(src)}
+                    className="text-zinc-500 hover:text-rose-400 p-1 cursor-pointer"
+                    title="Remove XMLTV source"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         )}
       </section>
 
-      {/* Search & Timeline Grid */}
+      {/* Search, Window Picker & Timeline Grid */}
       <section className="oled-card rounded-xl overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] p-3">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-white/[0.06] p-3">
+          <div className="relative flex-1 min-w-[180px] max-w-sm">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={search}
@@ -261,8 +345,50 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
               className="w-full rounded-lg border border-white/[0.08] bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-sky-500/60"
             />
           </div>
-          <span className="font-mono text-xs text-zinc-500">
-            {(guide?.totalPrograms ?? 0).toLocaleString()} programs in 6h window
+
+          <select
+            value={genre}
+            onChange={(e) => {
+              setGenre(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[180px]"
+          >
+            <option value="">All Categories</option>
+            {(guide?.genres || []).map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-black p-0.5">
+            {[2, 6, 12, 24].map((h) => (
+              <button
+                key={h}
+                onClick={() => setHours(h)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-mono font-semibold transition cursor-pointer ${
+                  hours === h ? 'bg-sky-500 text-black' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {h}h
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={() => setOnlyMatched((v) => !v)}
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+              onlyMatched
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Matched EPG Only
+          </button>
+
+          <span className="ml-auto font-mono text-xs text-zinc-500">
+            {(guide?.totalPrograms ?? 0).toLocaleString()} programs in {hours}h
           </span>
         </div>
 
@@ -294,11 +420,12 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
           ) : (guide?.channels || []).length === 0 ? (
             <div className="py-12 text-center text-xs text-zinc-500">
               <Tv className="w-7 h-7 mx-auto text-zinc-700 mb-2" />
-              No active channels found
+              {onlyMatched ? 'No channels have matched XMLTV programs in this window' : 'No active channels found'}
             </div>
           ) : (
             guide!.channels.map((ch) => {
               const name = cleanDisplayName(ch.name);
+              const showLogo = Boolean(ch.logo && !brokenLogos[ch.id]);
               return (
                 <div key={ch.id} className="flex items-stretch hover:bg-white/[0.02]">
                   <button
@@ -313,13 +440,23 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                     }
                     className="w-52 shrink-0 flex items-center gap-2.5 px-3 py-2.5 border-r border-white/[0.06] text-left group cursor-pointer"
                   >
-                    <div
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-gradient-to-br text-[10px] font-bold ${avatarGradient(
-                        name
-                      )}`}
-                    >
-                      {makeInitials(name)}
-                    </div>
+                    {showLogo ? (
+                      <img
+                        src={ch.logo!}
+                        alt={name}
+                        loading="lazy"
+                        onError={() => setBrokenLogos((p) => ({ ...p, [ch.id]: true }))}
+                        className="h-8 w-8 shrink-0 rounded-md border border-white/[0.08] bg-black object-contain p-0.5"
+                      />
+                    ) : (
+                      <div
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-gradient-to-br text-[10px] font-bold ${avatarGradient(
+                          name
+                        )}`}
+                      >
+                        {makeInitials(name)}
+                      </div>
+                    )}
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-sky-300">
                         {name}
@@ -336,30 +473,31 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                     />
                     {ch.programs.length === 0 ? (
                       <div className="flex h-full items-center px-3 text-[11px] text-zinc-600 italic">
-                        No XMLTV schedule matched — add an XMLTV feed above or view Xtream EPG in Live TV
+                        No XMLTV schedule matched — add an XMLTV feed above or map tvg-id in Live TV
                       </div>
                     ) : (
                       ch.programs.map((p, idx) => {
                         const left = Math.max(0, ((p.startMs - fromMs) / spanMs) * 100);
                         const right = Math.min(100, ((p.endMs - fromMs) / spanMs) * 100);
                         const width = Math.max(2, right - left);
-                        const isLiveNow = p.startMs <= (guide?.nowMs || Date.now()) && p.endMs > (guide?.nowMs || Date.now());
+                        const isLiveNow = p.startMs <= nowClock && p.endMs > nowClock;
                         return (
-                          <div
+                          <button
                             key={idx}
+                            type="button"
+                            onClick={() => setSelectedProg({ ch, prog: p })}
                             style={{ left: `${left}%`, width: `${width}%` }}
-                            title={`${p.title} (${fmtHm(p.startMs)} – ${fmtHm(p.endMs)})${p.description ? `\n${p.description}` : ''}`}
-                            className={`absolute top-1.5 bottom-1.5 rounded-md border px-2 py-1 overflow-hidden ${
+                            className={`absolute top-1.5 bottom-1.5 rounded-md border px-2 py-1 overflow-hidden text-left transition cursor-pointer ${
                               isLiveNow
-                                ? 'border-sky-400/45 bg-sky-500/15 text-sky-100'
-                                : 'border-white/[0.08] bg-white/[0.03] text-zinc-300'
+                                ? 'border-sky-400/45 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25'
+                                : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-white/[0.18]'
                             }`}
                           >
                             <div className="text-[11px] font-semibold truncate">{p.title}</div>
                             <div className="text-[9px] font-mono text-zinc-400 truncate">
                               {fmtHm(p.startMs)}–{fmtHm(p.endMs)}
                             </div>
-                          </div>
+                          </button>
                         );
                       })
                     )}
@@ -370,6 +508,69 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
           )}
         </div>
       </section>
+
+      <PaginationBar page={page} totalPages={totalPages} totalItems={guide?.totalChannels} onPageChange={setPage} />
+
+      {/* Program Detail Modal */}
+      {selectedProg && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setSelectedProg(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={selectedProg.prog.title}
+        >
+          <div
+            className="oled-card w-full max-w-md rounded-2xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-mono text-sky-400">
+                  {cleanDisplayName(selectedProg.ch.name)} · {fmtHm(selectedProg.prog.startMs)} – {fmtHm(selectedProg.prog.endMs)}
+                </div>
+                <h3 className="text-base font-bold text-zinc-100 mt-0.5">{selectedProg.prog.title}</h3>
+                {selectedProg.prog.category && (
+                  <span className="inline-block mt-1 rounded-full border border-white/[0.1] bg-black px-2 py-0.5 text-[10px] font-mono text-zinc-400">
+                    {selectedProg.prog.category}
+                  </span>
+                )}
+              </div>
+              <button onClick={() => setSelectedProg(null)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer" aria-label="Close">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              {selectedProg.prog.description || 'No description provided by the XMLTV feed.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                onClick={() => setSelectedProg(null)}
+                className="rounded-lg border border-white/[0.1] bg-black px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+              >
+                Close
+              </button>
+              {selectedProg.ch.bestSourceId && (
+                <button
+                  onClick={() => {
+                    const ch = selectedProg.ch;
+                    setSelectedProg(null);
+                    onPreview({
+                      kind: 'live',
+                      id: String(ch.bestSourceId),
+                      title: cleanDisplayName(ch.name),
+                      subtitle: `${selectedProg.prog.title} · ${ch.resolution || 'Live'}`
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-sky-400 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" /> Watch Channel
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

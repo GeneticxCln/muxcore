@@ -3,14 +3,26 @@ import type { SseTickPayload } from '../types';
 
 const TOKEN_STORAGE_KEY = 'doc_iptv_admin_token';
 
+export function getCustomServerBase(): string {
+  return localStorage.getItem('doc_iptv_server_base') || '';
+}
+
+export function setCustomServerBase(url: string): void {
+  const clean = url.trim().replace(/\/+$/, '');
+  if (clean) localStorage.setItem('doc_iptv_server_base', clean);
+  else localStorage.removeItem('doc_iptv_server_base');
+}
+
 export function getApiBase(): string {
+  const custom = localStorage.getItem('doc_iptv_server_base');
+  if (custom) return custom.replace(/\/+$/, '');
   const isTauri =
     typeof window !== 'undefined' &&
     (window.location.protocol === 'tauri:' ||
       window.location.hostname === 'tauri.localhost' ||
       Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__));
   if (isTauri) {
-    return localStorage.getItem('doc_iptv_server_base') || 'http://127.0.0.1:7000';
+    return 'http://127.0.0.1:7000';
   }
   return '';
 }

@@ -115,7 +115,7 @@ export class SourceScanner {
     this._aborted = true;
   }
 
-  async runScan({ trigger = 'manual', includeRecentlyDead = false, onlyNew = false } = {}) {
+  async runScan({ trigger = 'manual', includeRecentlyDead = undefined, onlyNew = false } = {}) {
     if (this.inFlightPromise) {
       return this.inFlightPromise;
     }
@@ -175,8 +175,11 @@ export class SourceScanner {
       const savedLocal = await this._upsertInBatches(groupedLocal);
       const seenLocalSourceIds = savedLocal.map((s) => s.sourceId);
 
-      // Build queue of sources to test (respecting dead recheck window for scheduled scans)
-      const effectiveIncludeRecentlyDead = includeRecentlyDead || trigger === 'manual' || trigger === 'watcher';
+      // Build queue of sources to test (respect explicit includeRecentlyDead: false for Smart Scan)
+      const effectiveIncludeRecentlyDead =
+        includeRecentlyDead !== undefined
+          ? Boolean(includeRecentlyDead)
+          : trigger === 'manual' || trigger === 'watcher';
       const candidates = this.repo.getSourcesForScan({
         includeRecentlyDead: effectiveIncludeRecentlyDead,
         onlyNew: Boolean(onlyNew),

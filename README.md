@@ -121,10 +121,10 @@ Download the package for your distribution from [**Releases (latest)**](https://
 
 | Distribution | Package | Install Command |
 | :--- | :--- | :--- |
-| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.2.1_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.2.1_amd64.deb` |
-| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.2.1-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.2.1-1.x86_64.rpm` |
-| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.2.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.2.1-1-x86_64.pkg.tar.zst` |
-| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.2.1-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.2.1-linux-x86_64.tar.zst` |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.3.0_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.3.0_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.3.0-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.3.0-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.3.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.3.0-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.3.0-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.3.0-linux-x86_64.tar.zst` |
 | **Kodi 20 / 21 Add-on** | `plugin.video.doc.iptv.zip` | Kodi → *Add-ons → Install from zip file* |
 
 > [!NOTE]

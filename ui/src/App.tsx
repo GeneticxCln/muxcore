@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyRound, X } from 'lucide-react';
 import type { StatusResponse, TabId, TelemetryChartsResponse } from './types';
-import { apiFetch, getStoredToken, setStoredToken, useLiveEvents } from './lib/api';
+import {
+  apiFetch,
+  copyToClipboard,
+  getBootstrapMeta,
+  getCustomServerBase,
+  getStoredToken,
+  setCustomServerBase,
+  setStoredToken,
+  useLiveEvents
+} from './lib/api';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
-import { CommandPalette } from './components/CommandPalette';
+import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { HlsPreviewModal, type PreviewTarget } from './components/HlsPreviewModal';
+import { ConfirmDialogHost, confirmAction } from './components/ConfirmModal';
+import { ToastStack, type ToastItem } from './components/ToastStack';
 import { OverviewView } from './views/OverviewView';
 import { AnalyticsView } from './views/AnalyticsView';
 import { LiveTvView } from './views/LiveTvView';
@@ -39,12 +50,6 @@ function readHashTab(): TabId {
   return VALID_TABS.has(raw) ? raw : 'overview';
 }
 
-interface ToastItem {
-  id: number;
-  msg: string;
-  level: 'ok' | 'warn' | 'bad' | 'info';
-}
-
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>(readHashTab);
   const [status, setStatus] = useState<StatusResponse | null>(null);
@@ -59,18 +64,31 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [tokenInput, setTokenInput] = useState(getStoredToken);
+  const [serverBaseInput, setServerBaseInput] = useState(getCustomServerBase);
   const [tokenVersion, setTokenVersion] = useState(0);
 
   const { tick, connected } = useLiveEvents(tokenVersion);
   const closePreview = useCallback(() => setPreviewTarget(null), []);
   const prevRunningRef = useRef<boolean>(false);
+  const toastHoverRef = useRef<boolean>(false);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const toast = useCallback((msg: string, level: 'ok' | 'warn' | 'bad' | 'info' = 'info') => {
     const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev.slice(-3), { id, msg, level }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    setToasts((prev) => [...prev.slice(-4), { id, msg, level }]);
+    const scheduleRemove = () => {
+      setTimeout(() => {
+        if (toastHoverRef.current) {
+          scheduleRemove();
+        } else {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }
+      }, 4500);
+    };
+    scheduleRemove();
   }, []);
 
   const navigate = useCallback((tab: TabId) => {
@@ -119,7 +137,16 @@ export function App() {
     fetchGlobal();
   }, [fetchGlobal]);
 
-  // Keep live KPIs & scan progress updated from SSE tick; re-fetch full charts when a scan finishes
+  useEffect(() => {
+    if (!tokenModalOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTokenModalOpen(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [tokenModalOpen]);
+
+  // Keep live KPIs, VOD counts & scan progress updated from SSE tick; re-fetch full charts when a scan finishes
   useEffect(() => {
     if (!tick) return;
     setStatus((prev) =>
@@ -128,7 +155,18 @@ export function App() {
             ...prev,
             counts: tick.counts,
             progress: tick.progress,
-            health: tick.health ?? prev.health
+            health: tick.health ?? prev.health,
+            vod: tick.vod ? { ...prev.vod, ...tick.vod } : prev.vod,
+            surfacing: tick.vod
+              ? {
+                  ...prev.surfacing,
+                  liveChannels: tick.counts.active_channels,
+                  movies: tick.vod.movies,
+                  series: tick.vod.series,
+                  nsfwMovies: tick.vod.adultMovies,
+                  nsfwSeries: tick.vod.adultSeries
+                }
+              : prev.surfacing
           }
         : prev
     );
@@ -167,15 +205,58 @@ export function App() {
   }, [toast]);
 
   const handlePaletteAction = useCallback(
-    async (action: 'scan_new' | 'scan_smart' | 'scan_deep' | 'vod_refresh' | 'health_run') => {
+    async (action: PaletteAction) => {
       if (action === 'scan_new') return triggerScan('new');
       if (action === 'scan_smart') return triggerScan('smart');
       if (action === 'scan_deep') return triggerScan('deep');
+      if (action === 'scan_abort') return abortScan();
+      if (action === 'copy_manifest') {
+        await copyToClipboard(getBootstrapMeta().manifestHttp);
+        toast('Copied Local Stremio Manifest URL', 'ok');
+        return;
+      }
       if (action === 'vod_refresh') {
         try {
           await apiFetch('/api/vod/import', { method: 'POST', json: { refresh: true } });
           toast('Started incremental VOD refresh', 'ok');
           navigate('portals');
+        } catch (err) {
+          toast((err as Error).message, 'bad');
+        }
+        return;
+      }
+      if (action === 'vod_reload') {
+        try {
+          await apiFetch('/api/vod/reload', { method: 'POST' });
+          toast('Hot-reloaded VOD SQLite cache', 'ok');
+          fetchGlobal();
+        } catch (err) {
+          toast((err as Error).message, 'bad');
+        }
+        return;
+      }
+      if (action === 'epg_refresh') {
+        try {
+          const res = await apiFetch<{ results?: Array<{ count?: number }> }>('/api/epg/refresh', { method: 'POST' });
+          const n = (res.results || []).reduce((acc, r) => acc + (r.count || 0), 0);
+          toast(`XMLTV feeds refreshed (${n.toLocaleString()} programs)`, 'ok');
+        } catch (err) {
+          toast((err as Error).message, 'bad');
+        }
+        return;
+      }
+      if (action === 'prune_dead') {
+        const ok = await confirmAction({
+          title: 'Prune Orphaned Dead Sources?',
+          message: 'Removes inactive URLs that are no longer present in doc/ from SQLite.',
+          confirmLabel: 'Prune Now',
+          tone: 'danger'
+        });
+        if (!ok) return;
+        try {
+          const res = await apiFetch<{ deletedSources: number }>('/api/sources/prune-dead', { method: 'POST' });
+          toast(`Pruned ${res.deletedSources} orphaned inactive rows`, 'ok');
+          fetchGlobal();
         } catch (err) {
           toast((err as Error).message, 'bad');
         }
@@ -191,7 +272,7 @@ export function App() {
         }
       }
     },
-    [triggerScan, toast, navigate, fetchGlobal]
+    [triggerScan, abortScan, toast, navigate, fetchGlobal]
   );
 
   const handleInsightAction = useCallback(
@@ -210,6 +291,13 @@ export function App() {
         setSourceFilter({ stage: action.stage, activeOnly: action.activeOnly });
         navigate('sources');
       } else if (action.type === 'prune_dead') {
+        const ok = await confirmAction({
+          title: 'Prune Orphaned Dead Sources?',
+          message: 'Removes inactive URLs that are no longer present in doc/ from SQLite.',
+          confirmLabel: 'Prune Now',
+          tone: 'danger'
+        });
+        if (!ok) return;
         try {
           const res = await apiFetch<{ deletedSources: number }>('/api/sources/prune-dead', { method: 'POST' });
           toast(`Pruned ${res.deletedSources} orphaned inactive rows`, 'ok');
@@ -241,9 +329,10 @@ export function App() {
   const saveToken = (e: React.FormEvent) => {
     e.preventDefault();
     setStoredToken(tokenInput);
+    setCustomServerBase(serverBaseInput);
     setTokenVersion((v) => v + 1);
     setTokenModalOpen(false);
-    toast('Saved ADMIN_TOKEN', 'ok');
+    toast('Saved connection & authentication settings', 'ok');
     fetchGlobal();
   };
 
@@ -298,11 +387,12 @@ export function App() {
           {activeTab === 'analytics' && <AnalyticsView charts={charts} onErrorClick={handleErrorClick} />}
           {activeTab === 'livetv' && <LiveTvView onPreview={setPreviewTarget} onToast={toast} />}
           {activeTab === 'guide' && <GuideView onPreview={setPreviewTarget} onToast={toast} />}
-          {activeTab === 'vod' && <VodView onPreview={setPreviewTarget} onToast={toast} />}
+          {activeTab === 'vod' && <VodView status={status} onPreview={setPreviewTarget} onToast={toast} />}
           {activeTab === 'sources' && (
             <SourcesView
               initialFilter={sourceFilter}
               onClearInitialFilter={() => setSourceFilter(undefined)}
+              onPreview={setPreviewTarget}
               onToast={toast}
             />
           )}
@@ -327,44 +417,60 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         onNavigate={navigate}
         onAction={handlePaletteAction}
+        onPreview={setPreviewTarget}
       />
       <HlsPreviewModal target={previewTarget} onClose={closePreview} onToast={toast} />
+      <ConfirmDialogHost />
 
       {tokenModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           onClick={() => setTokenModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connection and Admin Token Settings"
         >
           <form
             onSubmit={saveToken}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-zinc-800 bg-[#090a0d] p-5 space-y-4"
+            className="oled-card w-full max-w-md rounded-2xl p-5 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-sky-400" />
-                <h3 className="text-sm font-semibold text-zinc-100">Admin Token Authentication</h3>
+                <h3 className="text-sm font-semibold text-zinc-100">Connection &amp; Admin Token</h3>
               </div>
-              <button type="button" onClick={() => setTokenModalOpen(false)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
+              <button type="button" onClick={() => setTokenModalOpen(false)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer" aria-label="Close">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-zinc-400">
-              Leave blank for standard localhost mode. If <code className="text-zinc-200">ADMIN_TOKEN</code> is set in your
-              environment, enter it below to authorize API calls.
-            </p>
-            <input
-              type="password"
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="Enter ADMIN_TOKEN…"
-              className="w-full rounded-lg border border-zinc-800 bg-black px-3 py-2 text-xs font-mono text-zinc-100 outline-none focus:border-sky-500/60"
-            />
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1">ADMIN_TOKEN (optional on localhost)</label>
+                <input
+                  type="password"
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  placeholder="Enter ADMIN_TOKEN…"
+                  className="w-full rounded-lg border border-white/[0.1] bg-black px-3 py-2 text-xs font-mono text-zinc-100 outline-none focus:border-sky-500/60"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1">Custom Backend Server URL (optional)</label>
+                <input
+                  type="url"
+                  value={serverBaseInput}
+                  onChange={(e) => setServerBaseInput(e.target.value)}
+                  placeholder="Default: current origin / http://127.0.0.1:7000"
+                  className="w-full rounded-lg border border-white/[0.1] bg-black px-3 py-2 text-xs font-mono text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+                />
+              </div>
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setTokenModalOpen(false)}
-                className="rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"
+                className="rounded-lg border border-white/[0.1] bg-black px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.06] cursor-pointer"
               >
                 Cancel
               </button>
@@ -372,7 +478,7 @@ export function App() {
                 type="submit"
                 className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-semibold text-black hover:bg-sky-400 cursor-pointer"
               >
-                Save Token
+                Save
               </button>
             </div>
           </form>
@@ -380,24 +486,13 @@ export function App() {
       )}
 
       {/* Toasts */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`pointer-events-auto rounded-lg border px-3.5 py-2.5 text-xs shadow-xl backdrop-blur-md ${
-              t.level === 'ok'
-                ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
-                : t.level === 'bad'
-                  ? 'border-rose-500/40 bg-rose-950/90 text-rose-200'
-                  : t.level === 'warn'
-                    ? 'border-amber-500/40 bg-amber-950/90 text-amber-200'
-                    : 'border-sky-500/40 bg-zinc-950/95 text-sky-200'
-            }`}
-          >
-            {t.msg}
-          </div>
-        ))}
-      </div>
+      <ToastStack
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onHoverChange={(h) => {
+          toastHoverRef.current = h;
+        }}
+      />
     </div>
   );
 }

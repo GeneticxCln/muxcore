@@ -145,23 +145,27 @@ export function OverviewView({
     <div className="space-y-5">
       {/* KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        {kpis.map((k) => {
-          const Icon = k.icon;
-          return (
-            <button
-              key={k.label}
-              onClick={() => onNavigate(k.tab)}
-              className="oled-card oled-card-interactive group text-left rounded-xl p-4 cursor-pointer"
-            >
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-medium text-zinc-400">{k.label}</span>
-                <Icon className="w-4 h-4 text-zinc-600 group-hover:text-sky-400 transition" />
-              </div>
-              <div className={`text-2xl font-bold tracking-tight font-mono tabular-nums ${k.accent}`}>{k.value}</div>
-              <div className="mt-1 text-[11px] text-zinc-500 truncate">{k.sub}</div>
-            </button>
-          );
-        })}
+        {!status
+          ? Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="oled-card h-24 rounded-xl animate-pulse" />
+            ))
+          : kpis.map((k) => {
+              const Icon = k.icon;
+              return (
+                <button
+                  key={k.label}
+                  onClick={() => onNavigate(k.tab)}
+                  className="oled-card oled-card-interactive group text-left rounded-xl p-4 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-medium text-zinc-400">{k.label}</span>
+                    <Icon className="w-4 h-4 text-zinc-600 group-hover:text-sky-400 transition" />
+                  </div>
+                  <div className={`text-2xl font-bold tracking-tight font-mono tabular-nums ${k.accent}`}>{k.value}</div>
+                  <div className="mt-1 text-[11px] text-zinc-500 truncate">{k.sub}</div>
+                </button>
+              );
+            })}
       </div>
 
       {/* Live Active Streams & Multiplex Relay */}
@@ -188,33 +192,39 @@ export function OverviewView({
       {/* Insights + Verification Funnel */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <section className="xl:col-span-7 oled-card rounded-xl p-4">
-          <h2 className="text-sm font-semibold text-zinc-100 mb-3">Smart Insights & Recommendations</h2>
-          <div className="space-y-2.5">
-            {(status?.insights || []).map((ins, i) => (
-              <div
-                key={i}
-                className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3 ${severityStyles(
-                  ins.severity
-                )}`}
-              >
-                <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                  <SeverityIcon sev={ins.severity} />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold">{ins.title}</div>
-                    <div className="text-[11px] opacity-80 mt-0.5">{ins.detail}</div>
+          <h2 className="text-sm font-semibold text-zinc-100 mb-3">Smart Insights &amp; Recommendations</h2>
+          {(status?.insights || []).length === 0 ? (
+            <div className="py-10 text-center text-xs text-zinc-500">
+              {status ? 'All systems nominal — no warnings or action items.' : 'Loading diagnostics…'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {(status?.insights || []).map((ins, i) => (
+                <div
+                  key={i}
+                  className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3 ${severityStyles(
+                    ins.severity
+                  )}`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <SeverityIcon sev={ins.severity} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">{ins.title}</div>
+                      <div className="text-[11px] opacity-80 mt-0.5">{ins.detail}</div>
+                    </div>
                   </div>
+                  {ins.action && (
+                    <button
+                      onClick={() => onInsightAction(ins.action!)}
+                      className="shrink-0 rounded-md border border-current/30 bg-black/40 px-2.5 py-1 text-[11px] font-semibold hover:bg-black/70 transition cursor-pointer"
+                    >
+                      {ins.action.label}
+                    </button>
+                  )}
                 </div>
-                {ins.action && (
-                  <button
-                    onClick={() => onInsightAction(ins.action!)}
-                    className="shrink-0 rounded-md border border-current/30 bg-black/40 px-2.5 py-1 text-[11px] font-semibold hover:bg-black/70 transition cursor-pointer"
-                  >
-                    {ins.action.label}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="xl:col-span-5 oled-card rounded-xl p-4">
@@ -266,28 +276,32 @@ export function OverviewView({
             </button>
           </div>
           <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-            {(status?.activity || []).slice(0, 14).map((a, idx) => (
-              <div
-                key={a.id ?? idx}
-                className="flex items-start justify-between gap-3 rounded-lg border border-zinc-900/80 bg-black/50 px-3 py-2 text-xs"
-              >
-                <div className="flex items-start gap-2 min-w-0">
-                  <span
-                    className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-                      a.level === 'ok'
-                        ? 'bg-emerald-400'
-                        : a.level === 'bad'
-                          ? 'bg-rose-400'
-                          : a.level === 'warn'
-                            ? 'bg-amber-400'
-                            : 'bg-sky-400'
-                    }`}
-                  />
-                  <span className="text-zinc-300 break-words">{a.message}</span>
+            {(status?.activity || []).length === 0 ? (
+              <div className="py-10 text-center text-xs text-zinc-500">No recent activity logged yet.</div>
+            ) : (
+              (status?.activity || []).slice(0, 14).map((a, idx) => (
+                <div
+                  key={a.id ?? idx}
+                  className="flex items-start justify-between gap-3 rounded-lg border border-white/[0.06] bg-black/50 px-3 py-2 text-xs"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span
+                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                        a.level === 'ok'
+                          ? 'bg-emerald-400'
+                          : a.level === 'bad'
+                            ? 'bg-rose-400'
+                            : a.level === 'warn'
+                              ? 'bg-amber-400'
+                              : 'bg-sky-400'
+                      }`}
+                    />
+                    <span className="text-zinc-300 break-words">{a.message}</span>
+                  </div>
+                  <span className="shrink-0 text-[10px] font-mono text-zinc-500">{fmtRelativeTime(a.at)}</span>
                 </div>
-                <span className="shrink-0 text-[10px] font-mono text-zinc-500">{fmtRelativeTime(a.at)}</span>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </section>
       </div>

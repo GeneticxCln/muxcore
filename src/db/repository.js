@@ -46,11 +46,19 @@ export class AddonRepository {
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           display_name = CASE
+            WHEN channels.user_edited = 1 THEN channels.display_name
             WHEN channels.display_name = '' OR channels.display_name = 'Untitled Channel' THEN excluded.display_name
             ELSE channels.display_name
           END,
-          group_name = CASE WHEN channels.group_name = '' OR channels.group_name = 'General' THEN excluded.group_name ELSE channels.group_name END,
-          logo_url = COALESCE(NULLIF(channels.logo_url, ''), NULLIF(excluded.logo_url, '')),
+          group_name = CASE
+            WHEN channels.user_edited = 1 THEN channels.group_name
+            WHEN channels.group_name = '' OR channels.group_name = 'General' THEN excluded.group_name
+            ELSE channels.group_name
+          END,
+          logo_url = CASE
+            WHEN channels.user_edited = 1 THEN channels.logo_url
+            ELSE COALESCE(NULLIF(channels.logo_url, ''), NULLIF(excluded.logo_url, ''))
+          END,
           updated_at = excluded.updated_at
       `),
 
@@ -1305,7 +1313,7 @@ export class AddonRepository {
 
     const channels = this.db
       .prepare(`
-        SELECT c.id, c.display_name, c.group_name, c.logo_url,
+        SELECT c.id, c.display_name, c.group_name, c.logo_url, c.epg_tvg_id, c.user_edited,
                CASE WHEN fc.channel_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
                CASE WHEN hg.group_name IS NOT NULL THEN 1 ELSE 0 END AS is_group_hidden
         FROM channels c
@@ -1334,6 +1342,8 @@ export class AddonRepository {
         name: ch.display_name,
         group: ch.group_name,
         logo: ch.logo_url,
+        epgTvgId: ch.epg_tvg_id || null,
+        userEdited: ch.user_edited === 1,
         isFavorite: ch.is_favorite === 1,
         isGroupHidden: ch.is_group_hidden === 1,
         streamCount: streams.length,
@@ -1642,6 +1652,48 @@ export class AddonRepository {
   deleteXmltvSource(id) {
     const res = this.db.prepare(`DELETE FROM xmltv_sources WHERE id = ?`).run(Number(id));
     return res.changes > 0;
+  }
+
+  updateXmltvSource(id, { enabled, name } = {}) {
+    const existing = this.db.prepare(`SELECT * FROM xmltv_sources WHERE id = ?`).get(Number(id));
+    if (!existing) return null;
+    const nextEnabled = enabled !== undefined ? (enabled ? 1 : 0) : existing.enabled;
+    const nextName =
+      name !== undefined && String(name).trim()
+        ? String(name).trim().slice(0, 120)
+        : existing.name;
+    this.db
+      .prepare(`UPDATE xmltv_sources SET enabled = ?, name = ? WHERE id = ?`)
+      .run(nextEnabled, nextName, Number(id));
+    return this.db.prepare(`SELECT * FROM xmltv_sources WHERE id = ?`).get(Number(id));
+  }
+
+  updateChannelMetadata(channelId, { name, group, logo, epgTvgId } = {}) {
+    const existing = this.db.prepare(`SELECT * FROM channels WHERE id = ?`).get(channelId);
+    if (!existing) return null;
+    const nowIso = new Date().toISOString();
+    const nextName =
+      name !== undefined && String(name).trim()
+        ? String(name).trim().slice(0, 160)
+        : existing.display_name;
+    const nextGroup =
+      group !== undefined && String(group).trim()
+        ? String(group).trim().slice(0, 100)
+        : existing.group_name;
+    const nextLogo =
+      logo !== undefined ? (String(logo || '').trim().slice(0, 500) || null) : existing.logo_url;
+    const nextEpgTvgId =
+      epgTvgId !== undefined
+        ? (String(epgTvgId || '').trim().slice(0, 160) || null)
+        : existing.epg_tvg_id;
+    this.db
+      .prepare(`
+        UPDATE channels
+        SET display_name = ?, group_name = ?, logo_url = ?, epg_tvg_id = ?, user_edited = 1, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(nextName, nextGroup, nextLogo, nextEpgTvgId, nowIso, channelId);
+    return this.db.prepare(`SELECT * FROM channels WHERE id = ?`).get(channelId);
   }
 
   replaceXmltvPrograms(sourceId, programs, { error = null } = {}) {

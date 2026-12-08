@@ -64,7 +64,7 @@ export function Sidebar({
   const portalsCount = status?.vod?.portals ?? 0;
   const sourcesTotal = status?.counts?.total_sources ?? 0;
   const healthOverall = status?.health?.overall;
-  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.2.1';
+  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.3.0';
   const hasUpdate = Boolean(updater?.updateAvailable);
 
   const groups: NavGroup[] = [
@@ -283,7 +283,15 @@ export function Sidebar({
               <Radio className="w-3 h-3 text-emerald-400" />
               Quick Endpoints
             </span>
-            <span className="font-mono text-zinc-600">:7000</span>
+            <span className="font-mono text-zinc-600">
+              :{(() => {
+                try {
+                  return new URL(meta.serverBase).port || '7000';
+                } catch {
+                  return '7000';
+                }
+              })()}
+            </span>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
             <a

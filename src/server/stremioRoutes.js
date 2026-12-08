@@ -188,7 +188,7 @@ function buildStreamObjectsForSource(source, config, { relayUrlFn = null } = {})
 /**
  * Stremio Addon Protocol router (strictly read-only, with route-scoped CORS *).
  */
-export function createStremioRouter(repo, config, vod = null, { epg = null, relaySigner = null } = {}) {
+export function createStremioRouter(repo, config, vod = null, { epg = null, xmltv = null, relaySigner = null } = {}) {
   const router = express.Router();
 
   // Route-scoped CORS middleware applied ONLY to Stremio protocol paths (never falls through to /api/* or /)
@@ -372,13 +372,22 @@ export function createStremioRouter(repo, config, vod = null, { epg = null, rela
       }
 
       const { channel, sources } = result;
-      // Race EPG lookup against 700ms timeout so slow portals never stall Stremio channel info
-      const epgInfo = epg
-        ? await Promise.race([
+      // Check local XMLTV EPG first (instant SQLite), then race live Xtream EPG against 700ms timeout
+      let epgInfo = null;
+      if (config.enableEpg) {
+        if (xmltv) {
+          const localXmltv = xmltv.getNowNextForChannel(channel, sources);
+          if (localXmltv && (localXmltv.now || localXmltv.next)) {
+            epgInfo = localXmltv;
+          }
+        }
+        if (!epgInfo && epg) {
+          epgInfo = await Promise.race([
             epg.getChannelEpg(sources).catch(() => null),
             new Promise((resolve) => setTimeout(() => resolve(null), 700))
-          ])
-        : null;
+          ]);
+        }
+      }
       const meta = {
         id: channel.id,
         type: 'tv',

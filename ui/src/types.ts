@@ -92,7 +92,9 @@ export interface HealthCheck {
   name: string;
   ok: boolean;
   detail?: string;
-  latencyMs?: number;
+  statusCode?: number | null;
+  latencyMs?: number | null;
+  error?: string | null;
 }
 
 export interface HealthReport {
@@ -316,21 +318,42 @@ export interface DocCleanJob {
   lastError: string | null;
 }
 
+export interface ChannelStream {
+  id: number;
+  rawName?: string;
+  rawTvgId?: string | null;
+  url?: string;
+  sourceType?: string | null;
+  stage?: string;
+  resolution?: string | null;
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+  latencyMs?: number | null;
+  consecutiveFailures?: number;
+  presentInDoc?: boolean;
+  hasHeaders?: boolean;
+  playableVerifiedAt?: string | null;
+}
+
 export interface ChannelItem {
   id: string;
   name: string;
   group?: string;
   genre?: string;
   logo?: string | null;
+  epgTvgId?: string | null;
+  userEdited?: boolean;
+  inGrace?: boolean;
   isFavorite?: boolean;
   isGroupHidden?: boolean;
   streamCount?: number;
   bestSourceId?: number | null;
   bestResolution?: string | null;
   bestVideoCodec?: string | null;
+  bestAudioCodec?: string | null;
   bestSourceType?: string | null;
   bestLatencyMs?: number | null;
-  streams?: Array<{ id: number; rawName?: string; resolution?: string | null }>;
+  streams?: ChannelStream[];
 }
 
 export interface GroupStat {
@@ -396,10 +419,17 @@ export interface SystemdServiceInfo {
 }
 
 export interface SettingsSchemaField {
-  type: 'int' | 'bool' | 'enum' | 'list';
+  type: 'int' | 'bool' | 'enum' | 'list' | 'string';
   min?: number;
   max?: number;
   values?: string[];
   envKey: string;
   label: string;
+  scope?: 'live' | 'next_scan' | 'next_import' | 'restart';
+}
+
+export interface BackupFileItem {
+  name: string;
+  size: number;
+  mtime: string;
 }

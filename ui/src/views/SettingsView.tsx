@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { SettingsSchemaField, SseTickPayload, UpdaterStatus } from '../types';
 import { apiFetch, fmtRelativeTime } from '../lib/api';
+import { confirmAction } from '../components/ConfirmModal';
 
 interface SettingsViewProps {
   sseTick: SseTickPayload | null;
@@ -26,12 +27,27 @@ const GROUPS: Array<{ title: string; subtitle: string; keys: string[] }> = [
   {
     title: 'Quality & Live TV Hygiene',
     subtitle: 'Control which streams make it into Stremio, Kodi & IPTVnator',
-    keys: ['minLiveHeight', 'requireVideoStream', 'filterPromoDividers', 'filterVodInLiveTv', 'groupingMode']
+    keys: [
+      'minLiveHeight',
+      'requireVideoStream',
+      'filterPromoDividers',
+      'filterVodInLiveTv',
+      'minServeStage',
+      'groupingMode'
+    ]
   },
   {
     title: 'Relay, HLS & EPG Streaming',
-    subtitle: 'Signed stream relay, 1→N multiplexing, segment proxying, and live Xtream EPG',
-    keys: ['enableStreamRelay', 'relayMaxConcurrent', 'relayMultiplex', 'relayProxyHlsSegments', 'xtreamPreferHls', 'enableEpg']
+    subtitle: 'Signed stream relay, 1→N multiplexing, segment proxying, and live EPG',
+    keys: [
+      'enableStreamRelay',
+      'relayMaxConcurrent',
+      'relayMultiplex',
+      'relayProxyHlsSegments',
+      'xtreamPreferHls',
+      'enableEpg',
+      'enableCinemetaLookup'
+    ]
   },
   {
     title: 'VOD Import & Language Filters',
@@ -39,22 +55,43 @@ const GROUPS: Array<{ title: string; subtitle: string; keys: string[] }> = [
     keys: ['vodMinSpeedKbps', 'vodIncludeLanguages', 'vodExcludeLanguages']
   },
   {
-    title: 'Scanner & Automation',
-    subtitle: 'Concurrency, startup speedups, and automatic doc outputs',
+    title: 'Scanner, Expansion & Grace Policy',
+    subtitle: 'Concurrency, timeouts, expansion budget, and channel lifecycle',
     keys: [
       'httpConcurrency',
       'playbackConcurrency',
+      'httpTimeoutMs',
+      'remoteM3uMaxChannels',
+      'deadRecheckHours',
+      'graceWindowMinutes',
+      'maxConsecutiveFails',
+      'removedFromDocPolicy',
       'scanIntervalMinutes',
       'smartStartupScan',
       'autoRegenerateDoc',
-      'autoGenerateWorkingDocs'
+      'autoGenerateWorkingDocs',
+      'updateRepo'
     ]
   }
 ];
 
+function ScopeBadge({ scope }: { scope?: SettingsSchemaField['scope'] }) {
+  if (!scope) return null;
+  const map = {
+    live: { label: 'LIVE', cls: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' },
+    next_scan: { label: 'NEXT SCAN', cls: 'border-sky-500/30 bg-sky-500/10 text-sky-300' },
+    next_import: { label: 'NEXT IMPORT', cls: 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300' },
+    restart: { label: 'RESTART', cls: 'border-amber-500/30 bg-amber-500/10 text-amber-300' }
+  }[scope];
+  return (
+    <span className={`ml-1.5 rounded border px-1 py-0.5 text-[9px] font-mono ${map.cls}`}>{map.label}</span>
+  );
+}
+
 export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsViewProps) {
   const [schema, setSchema] = useState<Record<string, SettingsSchemaField>>({});
   const [values, setValues] = useState<Record<string, unknown>>({});
+  const [savedOverrides, setSavedOverrides] = useState<Record<string, unknown>>({});
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [filterText, setFilterText] = useState('');
@@ -77,10 +114,12 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     try {
       const res = await apiFetch<{
         values: Record<string, unknown>;
+        savedOverrides?: Record<string, unknown>;
         schema: Record<string, SettingsSchemaField>;
       }>('/api/settings');
       setSchema(res.schema || {});
       setValues(res.values || {});
+      setSavedOverrides(res.savedOverrides || {});
       setDraft(formatForDraft(res.values || {}));
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -114,52 +153,77 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     loadUpdater
   ]);
 
-  const saveKeys = async (payload: Record<string, unknown>, customMsg?: string, partial = false) => {
-    setSaving(true);
-    try {
-      const normalizedPayload: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(payload)) {
-        const spec = schema[k];
-        const isCsv = Array.isArray(values[k]) || (spec && spec.type !== 'bool' && spec.type !== 'int' && spec.type !== 'enum');
-        if (isCsv && typeof v === 'string') {
-          normalizedPayload[k] = v
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean);
-        } else {
-          normalizedPayload[k] = v;
-        }
-      }
-      const res = await apiFetch<{ updatedKeys: string[]; values: Record<string, unknown> }>('/api/settings', {
-        method: 'PUT',
-        json: normalizedPayload
-      });
-      setValues(res.values);
-      const formattedNext = formatForDraft(res.values);
-      if (partial) {
-        setDraft((prev) => {
-          const merged = { ...prev };
-          for (const k of Object.keys(payload)) {
-            merged[k] = formattedNext[k];
+  const saveKeys = useCallback(
+    async (payload: Record<string, unknown>, customMsg?: string, partial = false) => {
+      setSaving(true);
+      try {
+        const normalizedPayload: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(payload)) {
+          const spec = schema[k];
+          const isCsv = spec?.type === 'list' || Array.isArray(values[k]);
+          if (isCsv && typeof v === 'string') {
+            normalizedPayload[k] = v
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+          } else {
+            normalizedPayload[k] = v;
           }
-          return merged;
+        }
+        const res = await apiFetch<{
+          updatedKeys: string[];
+          values: Record<string, unknown>;
+          savedOverrides?: Record<string, unknown>;
+        }>('/api/settings', {
+          method: 'PUT',
+          json: normalizedPayload
         });
-      } else {
-        setDraft(formattedNext);
+        setValues(res.values);
+        if (res.savedOverrides) setSavedOverrides(res.savedOverrides);
+        const formattedNext = formatForDraft(res.values);
+        if (partial) {
+          setDraft((prev) => {
+            const merged = { ...prev };
+            for (const k of Object.keys(payload)) {
+              merged[k] = formattedNext[k];
+            }
+            return merged;
+          });
+        } else {
+          setDraft(formattedNext);
+        }
+        onToast(
+          customMsg ||
+            (res.updatedKeys.length
+              ? `Saved ${res.updatedKeys.length} setting(s) to data/settings.json`
+              : 'No changes to save'),
+          'ok'
+        );
+        onRefreshGlobal();
+        loadUpdater();
+      } catch (err) {
+        onToast((err as Error).message, 'bad');
+      } finally {
+        setSaving(false);
       }
-      onToast(
-        customMsg ||
-          (res.updatedKeys.length
-            ? `Saved ${res.updatedKeys.length} setting(s) to data/settings.json & applied live`
-            : 'No changes to save'),
-        'ok'
-      );
-      onRefreshGlobal();
-      loadUpdater();
+    },
+    [schema, values, formatForDraft, onToast, onRefreshGlobal, loadUpdater]
+  );
+
+  const resetAllOverrides = async () => {
+    const ok = await confirmAction({
+      title: 'Reset Saved Settings Overrides?',
+      message: 'Removes data/settings.json so environment defaults take effect on next restart.',
+      confirmLabel: 'Reset Overrides',
+      tone: 'warn'
+    });
+    if (!ok) return;
+    try {
+      await apiFetch('/api/settings/reset', { method: 'POST' });
+      setSavedOverrides({});
+      onToast('Cleared saved overrides in data/settings.json', 'ok');
     } catch (err) {
       onToast((err as Error).message, 'bad');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -168,7 +232,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     try {
       const res = await apiFetch<UpdaterStatus>('/api/updater/check', {
         method: 'POST',
-        json: { allowAutoInstall: true }
+        json: { allowAutoInstall: false }
       });
       setUpdater(res);
       if (res.error) {
@@ -186,6 +250,14 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   };
 
   const applyUpdateNow = async () => {
+    const ok = await confirmAction({
+      title: `Install Update v${updater?.latestVersion || ''}?`,
+      message:
+        'Downloads the release archive, verifies SHA-256 checksums, applies the update safely without touching data/ or doc/, and restarts the service.',
+      confirmLabel: `Install v${updater?.latestVersion || 'Latest'}`,
+      tone: 'warn'
+    });
+    if (!ok) return;
     setApplyingUpdate(true);
     try {
       await apiFetch('/api/updater/apply', { method: 'POST', json: {} });
@@ -199,6 +271,17 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   };
 
   const dirty = JSON.stringify(formatForDraft(values)) !== JSON.stringify(draft);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && dirty && !saving) {
+        e.preventDefault();
+        saveKeys(draft);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dirty, saving, draft, saveKeys]);
   const q = filterText.trim().toLowerCase();
   const isUpdating = Boolean(updater?.updating || sseTick?.updater?.updating || applyingUpdate);
   const isChecking = Boolean(updater?.checking || checkingUpdate);
@@ -226,7 +309,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.2.1'}
+                  Current: v{updater?.currentVersion || '2.3.0'}
                 </span>
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
@@ -293,6 +376,9 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
             </div>
             <button
               type="button"
+              role="switch"
+              aria-checked={Boolean(draft.autoUpdateEnabled)}
+              aria-label="Check Automatically"
               onClick={() => {
                 const next = !draft.autoUpdateEnabled;
                 setDraft((p) => ({ ...p, autoUpdateEnabled: next }));
@@ -317,6 +403,9 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
             </div>
             <button
               type="button"
+              role="switch"
+              aria-checked={Boolean(draft.autoUpdateInstall)}
+              aria-label="Auto-Install Releases"
               onClick={() => {
                 const next = !draft.autoUpdateInstall;
                 setDraft((p) => ({ ...p, autoUpdateInstall: next }));
@@ -419,9 +508,19 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
             className="w-full rounded-lg border border-white/[0.08] bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-sky-500/60"
           />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {Object.keys(savedOverrides).length > 0 && (
+            <button
+              type="button"
+              onClick={resetAllOverrides}
+              className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+              title="Clear saved overrides in data/settings.json"
+            >
+              Reset {Object.keys(savedOverrides).length} Override{Object.keys(savedOverrides).length === 1 ? '' : 's'}
+            </button>
+          )}
           {dirty && (
-            <span className="text-xs font-medium text-amber-300 mr-1">Unsaved changes</span>
+            <span className="text-xs font-medium text-amber-300 mr-1">Unsaved (Ctrl+S)</span>
           )}
           <button
             onClick={() => setDraft(formatForDraft(values))}
@@ -470,13 +569,25 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                   return (
                     <div key={key} className="flex items-center justify-between gap-4">
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-zinc-200">{spec.label}</div>
+                        <div className="flex items-center flex-wrap text-xs font-medium text-zinc-200">
+                          <span>{spec.label}</span>
+                          <ScopeBadge scope={spec.scope} />
+                          {key in savedOverrides && (
+                            <span
+                              className="ml-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 inline-block"
+                              title="Overridden in data/settings.json"
+                            />
+                          )}
+                        </div>
                         <div className="text-[10px] font-mono text-zinc-500">{spec.envKey}</div>
                       </div>
 
                       {spec.type === 'bool' ? (
                         <button
                           type="button"
+                          role="switch"
+                          aria-checked={Boolean(val)}
+                          aria-label={spec.label}
                           onClick={() => setDraft((prev) => ({ ...prev, [key]: !prev[key] }))}
                           className={`relative h-6 w-11 shrink-0 rounded-full transition cursor-pointer ${
                             val ? 'bg-emerald-500' : 'bg-zinc-800'
@@ -519,8 +630,8 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                               [key]: e.target.value
                             }))
                           }
-                          placeholder="e.g. en, us, uk"
-                          className="w-44 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+                          placeholder={spec.type === 'string' ? 'owner/repo' : 'e.g. en, us, uk'}
+                          className="w-48 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
                         />
                       )}
                     </div>

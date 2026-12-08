@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
@@ -21,29 +22,38 @@ const ALLOWED_SYSTEMD_UNITS = new Set([
 const ALLOWED_SYSTEMD_ACTIONS = new Set(['start', 'stop', 'restart']);
 
 const EDITABLE_SETTINGS_SCHEMA = {
-  minLiveHeight: { type: 'int', min: 0, max: 2160, envKey: 'MIN_LIVE_HEIGHT', label: 'Min Live TV Height (px)' },
-  requireVideoStream: { type: 'bool', envKey: 'REQUIRE_VIDEO_STREAM', label: 'Exclude Audio-Only Live Streams' },
-  filterPromoDividers: { type: 'bool', envKey: 'FILTER_PROMO_DIVIDERS', label: 'Filter Promo / Divider Channels' },
-  filterVodInLiveTv: { type: 'bool', envKey: 'FILTER_VOD_IN_LIVE_TV', label: 'Filter VOD Files in Live TV' },
-  xtreamPreferHls: { type: 'bool', envKey: 'XTREAM_PREFER_HLS', label: 'Prefer HLS (.m3u8) on Xtream Live' },
-  enableEpg: { type: 'bool', envKey: 'ENABLE_EPG', label: 'Enable Live Xtream EPG' },
-  enableStreamRelay: { type: 'bool', envKey: 'ENABLE_STREAM_RELAY', label: 'Enable Signed Stream Relay' },
-  relayMaxConcurrent: { type: 'int', min: 1, max: 64, envKey: 'RELAY_MAX_CONCURRENT', label: 'Relay Max Concurrent Streams' },
-  relayProxyHlsSegments: { type: 'bool', envKey: 'RELAY_PROXY_HLS_SEGMENTS', label: 'Proxy HLS Segments via Relay' },
-  relayMultiplex: { type: 'bool', envKey: 'RELAY_MULTIPLEX', label: 'Multiplex Shared Live Streams (1 -> N Viewers)' },
-  vodMinSpeedKbps: { type: 'int', min: 0, max: 50000, envKey: 'VOD_MIN_SPEED_KBPS', label: 'VOD Min Portal Speed (KB/s)' },
-  vodIncludeLanguages: { type: 'list', envKey: 'VOD_INCLUDE_LANGUAGES', label: 'VOD Include Languages (csv)' },
-  vodExcludeLanguages: { type: 'list', envKey: 'VOD_EXCLUDE_LANGUAGES', label: 'VOD Exclude Languages (csv)' },
-  groupingMode: { type: 'enum', values: ['tvg-id', 'none', 'fuzzy-name'], envKey: 'GROUPING_MODE', label: 'Channel Grouping Mode' },
-  httpConcurrency: { type: 'int', min: 1, max: 50, envKey: 'HTTP_CONCURRENCY', label: 'HTTP Verify Concurrency' },
-  playbackConcurrency: { type: 'int', min: 1, max: 10, envKey: 'PLAYBACK_CONCURRENCY', label: 'Stage 4 FFmpeg Concurrency' },
-  scanIntervalMinutes: { type: 'int', min: 0, max: 1440, envKey: 'SCAN_INTERVAL_MINUTES', label: 'Auto Scan Interval (min)' },
-  smartStartupScan: { type: 'bool', envKey: 'SMART_STARTUP_SCAN', label: 'Smart Startup Scan Skip' },
-  autoRegenerateDoc: { type: 'bool', envKey: 'AUTO_REGENERATE_DOC', label: 'Auto Flatten doc/tv.txt' },
-  autoGenerateWorkingDocs: { type: 'bool', envKey: 'AUTO_GENERATE_WORKING_DOCS', label: 'Auto Generate doc/working/*' },
-  autoUpdateEnabled: { type: 'bool', envKey: 'AUTO_UPDATE_ENABLED', label: 'Check GitHub Releases Automatically' },
-  autoUpdateInstall: { type: 'bool', envKey: 'AUTO_UPDATE_INSTALL', label: 'Auto-Install New Releases (SHA-256 Verified)' },
-  autoUpdateIntervalHours: { type: 'int', min: 1, max: 168, envKey: 'AUTO_UPDATE_INTERVAL_HOURS', label: 'Update Check Interval (hours)' }
+  minLiveHeight: { type: 'int', min: 0, max: 2160, envKey: 'MIN_LIVE_HEIGHT', label: 'Min Live TV Height (px)', scope: 'live' },
+  requireVideoStream: { type: 'bool', envKey: 'REQUIRE_VIDEO_STREAM', label: 'Exclude Audio-Only Live Streams', scope: 'live' },
+  filterPromoDividers: { type: 'bool', envKey: 'FILTER_PROMO_DIVIDERS', label: 'Filter Promo / Divider Channels', scope: 'live' },
+  filterVodInLiveTv: { type: 'bool', envKey: 'FILTER_VOD_IN_LIVE_TV', label: 'Filter VOD Files in Live TV', scope: 'live' },
+  minServeStage: { type: 'enum', values: ['playable', 'valid_media'], envKey: 'MIN_SERVE_STAGE', label: 'Minimum Serve Stage', scope: 'next_scan' },
+  groupingMode: { type: 'enum', values: ['tvg-id', 'none', 'fuzzy-name'], envKey: 'GROUPING_MODE', label: 'Channel Grouping Mode', scope: 'next_scan' },
+  xtreamPreferHls: { type: 'bool', envKey: 'XTREAM_PREFER_HLS', label: 'Prefer HLS (.m3u8) on Xtream Live', scope: 'live' },
+  enableEpg: { type: 'bool', envKey: 'ENABLE_EPG', label: 'Enable Live EPG & XMLTV', scope: 'live' },
+  enableCinemetaLookup: { type: 'bool', envKey: 'ENABLE_CINEMETA_LOOKUP', label: 'Enable Stremio Cinemeta Enrichment', scope: 'live' },
+  enableStreamRelay: { type: 'bool', envKey: 'ENABLE_STREAM_RELAY', label: 'Enable Signed Stream Relay', scope: 'live' },
+  relayMaxConcurrent: { type: 'int', min: 1, max: 64, envKey: 'RELAY_MAX_CONCURRENT', label: 'Relay Max Concurrent Streams', scope: 'live' },
+  relayProxyHlsSegments: { type: 'bool', envKey: 'RELAY_PROXY_HLS_SEGMENTS', label: 'Proxy HLS Segments via Relay', scope: 'live' },
+  relayMultiplex: { type: 'bool', envKey: 'RELAY_MULTIPLEX', label: 'Multiplex Shared Live Streams (1 → N Viewers)', scope: 'live' },
+  vodMinSpeedKbps: { type: 'int', min: 0, max: 50000, envKey: 'VOD_MIN_SPEED_KBPS', label: 'VOD Min Portal Speed (KB/s)', scope: 'next_import' },
+  vodIncludeLanguages: { type: 'list', envKey: 'VOD_INCLUDE_LANGUAGES', label: 'VOD Include Languages (csv)', scope: 'live' },
+  vodExcludeLanguages: { type: 'list', envKey: 'VOD_EXCLUDE_LANGUAGES', label: 'VOD Exclude Languages (csv)', scope: 'live' },
+  httpConcurrency: { type: 'int', min: 1, max: 50, envKey: 'HTTP_CONCURRENCY', label: 'HTTP Verify Concurrency', scope: 'next_scan' },
+  playbackConcurrency: { type: 'int', min: 1, max: 10, envKey: 'PLAYBACK_CONCURRENCY', label: 'Stage 4 FFmpeg Concurrency', scope: 'next_scan' },
+  httpTimeoutMs: { type: 'int', min: 500, max: 30000, envKey: 'HTTP_TIMEOUT_MS', label: 'HTTP Probe Timeout (ms)', scope: 'next_scan' },
+  remoteM3uMaxChannels: { type: 'int', min: 100, max: 50000, envKey: 'REMOTE_M3U_MAX_CHANNELS', label: 'Remote M3U Expansion Budget', scope: 'next_scan' },
+  deadRecheckHours: { type: 'int', min: 0, max: 168, envKey: 'DEAD_RECHECK_HOURS', label: 'Dead URL Recheck Cooldown (hours)', scope: 'next_scan' },
+  graceWindowMinutes: { type: 'int', min: 0, max: 10080, envKey: 'GRACE_WINDOW_MINUTES', label: 'Missing Channel Grace Window (min)', scope: 'next_scan' },
+  maxConsecutiveFails: { type: 'int', min: 1, max: 20, envKey: 'MAX_CONSECUTIVE_FAILS', label: 'Failures Before Deactivation', scope: 'next_scan' },
+  removedFromDocPolicy: { type: 'enum', values: ['grace', 'immediate'], envKey: 'REMOVED_FROM_DOC_POLICY', label: 'Removed-from-doc Policy', scope: 'next_scan' },
+  scanIntervalMinutes: { type: 'int', min: 0, max: 1440, envKey: 'SCAN_INTERVAL_MINUTES', label: 'Auto Scan Interval (min, 0 = off)', scope: 'live' },
+  smartStartupScan: { type: 'bool', envKey: 'SMART_STARTUP_SCAN', label: 'Smart Startup Scan Skip', scope: 'restart' },
+  autoRegenerateDoc: { type: 'bool', envKey: 'AUTO_REGENERATE_DOC', label: 'Auto Flatten doc/tv.txt', scope: 'next_scan' },
+  autoGenerateWorkingDocs: { type: 'bool', envKey: 'AUTO_GENERATE_WORKING_DOCS', label: 'Auto Generate doc/working/*', scope: 'next_scan' },
+  updateRepo: { type: 'string', envKey: 'UPDATE_REPO', label: 'GitHub Releases Repo (owner/name)', scope: 'live' },
+  autoUpdateEnabled: { type: 'bool', envKey: 'AUTO_UPDATE_ENABLED', label: 'Check GitHub Releases Automatically', scope: 'live' },
+  autoUpdateInstall: { type: 'bool', envKey: 'AUTO_UPDATE_INSTALL', label: 'Auto-Install New Releases (SHA-256 Verified)', scope: 'live' },
+  autoUpdateIntervalHours: { type: 'int', min: 1, max: 168, envKey: 'AUTO_UPDATE_INTERVAL_HOURS', label: 'Update Check Interval (hours)', scope: 'live' }
 };
 
 function readSettingsFile(dataDir) {
@@ -146,6 +156,7 @@ export function createControlCenterRouter({
   updater = null,
   xmltv = null,
   webRemux = null,
+  rescheduleScanInterval = null,
   apiReadGuard,
   sseReadGuard = apiReadGuard,
   controlGuard,
@@ -157,6 +168,7 @@ export function createControlCenterRouter({
   const router = express.Router();
 
   // Track managed VOD import/refresh child process
+  let vodImportChild = null;
   const vodImportJob = {
     running: false,
     mode: null,
@@ -387,6 +399,10 @@ export function createControlCenterRouter({
         coerced = Array.isArray(raw)
           ? raw.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
           : String(raw || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      } else if (spec.type === 'string') {
+        const s = String(raw || '').trim().slice(0, 160);
+        if (!s) continue;
+        coerced = s;
       } else {
         continue;
       }
@@ -404,12 +420,17 @@ export function createControlCenterRouter({
         vod.excludeLanguages = config.vodExcludeLanguages;
         vod.reload();
       }
+      // Reschedule periodic scanner timer live if scanIntervalMinutes changed
+      if (updatedKeys.includes('scanIntervalMinutes')) {
+        rescheduleScanInterval?.();
+      }
       // Reschedule background auto-updater if updater settings changed
       if (
         updater &&
         (updatedKeys.includes('autoUpdateEnabled') ||
           updatedKeys.includes('autoUpdateInstall') ||
-          updatedKeys.includes('autoUpdateIntervalHours'))
+          updatedKeys.includes('autoUpdateIntervalHours') ||
+          updatedKeys.includes('updateRepo'))
       ) {
         if (config.autoUpdateEnabled) updater.startScheduler?.();
         else updater.stopScheduler?.();
@@ -421,7 +442,35 @@ export function createControlCenterRouter({
     for (const key of Object.keys(EDITABLE_SETTINGS_SCHEMA)) {
       values[key] = config[key];
     }
-    res.json({ ok: true, updatedKeys, values });
+    res.json({ ok: true, updatedKeys, values, savedOverrides: readSettingsFile(config.dataDir) });
+  });
+
+  router.post('/api/settings/reset', controlGuard, (_req, res) => {
+    const filePath = path.join(config.dataDir, 'settings.json');
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {
+      // ignore
+    }
+    logActivity('Cleared saved overrides in data/settings.json (ENV defaults active on next restart)', 'warn');
+    res.json({ ok: true, savedOverrides: {} });
+  });
+
+  // ---- CHANNEL METADATA CURATION (PUT /api/channels/:id) ----
+  router.put('/api/channels/:id', controlGuard, (req, res) => {
+    const channelId = String(req.params.id || '').trim();
+    if (!channelId) {
+      res.status(400).json({ error: 'Channel ID is required' });
+      return;
+    }
+    const { name, group, logo, epgTvgId } = req.body || {};
+    const updated = repo.updateChannelMetadata(channelId, { name, group, logo, epgTvgId });
+    if (!updated) {
+      res.status(404).json({ error: 'Channel not found' });
+      return;
+    }
+    logActivity(`Updated channel "${updated.display_name}" (${updated.group_name})`, 'ok');
+    res.json({ ok: true, channel: updated });
   });
 
   // ---- 4. VOD PORTAL MANAGER & IN-APP IMPORT/REFRESH ----
@@ -522,6 +571,49 @@ export function createControlCenterRouter({
     res.json({ ok: true, removedHost });
   });
 
+  router.post('/api/portals/:id/probe', controlGuard, async (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    const list = readPortalsFile(config.vodPortalsPath);
+    const entry = list.find((p) => p.id === targetId);
+    if (!entry) {
+      res.status(404).json({ error: 'Portal not found' });
+      return;
+    }
+    const parsed = parsePortalUrl(entry.rawLine);
+    if (!parsed) {
+      res.status(400).json({ error: 'Could not parse portal credentials' });
+      return;
+    }
+    const t0 = Date.now();
+    try {
+      const account = await fetchXtreamAccountInfo(parsed, config);
+      const latencyMs = Date.now() - t0;
+      if (!account) {
+        res.status(502).json({ error: `Portal ${parsed.host} returned no valid Xtream account info`, latencyMs });
+        return;
+      }
+      logActivity(`Probed VOD portal ${parsed.host}: ${account.status || 'Active'} (${latencyMs}ms)`, 'ok');
+      res.json({ ok: true, host: parsed.host, latencyMs, account });
+    } catch (err) {
+      res.status(502).json({ error: `Probe failed for ${parsed.host}: ${err.message}` });
+    }
+  });
+
+  router.post('/api/vod/import/abort', controlGuard, (_req, res) => {
+    if (!vodImportJob.running || !vodImportChild) {
+      res.status(409).json({ error: 'No VOD import job is currently running' });
+      return;
+    }
+    try {
+      vodImportChild.kill('SIGTERM');
+      vodImportJob.logs.push(`[${new Date().toISOString().slice(11, 19)}] Abort requested by user (SIGTERM)...`);
+      logActivity('Aborted running VOD import job', 'warn');
+      res.json({ ok: true, status: 'aborting' });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   router.post('/api/vod/import', controlGuard, (req, res) => {
     if (vodImportJob.running) {
       res.status(409).json({ error: 'A VOD import/refresh job is already running', job: vodImportJob });
@@ -552,6 +644,7 @@ export function createControlCenterRouter({
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe']
     });
+    vodImportChild = child;
 
     const appendLines = (chunk) => {
       for (const line of chunk.toString('utf8').split(/\r?\n/)) {
@@ -564,6 +657,7 @@ export function createControlCenterRouter({
     child.stdout.on('data', appendLines);
     child.stderr.on('data', appendLines);
     child.on('close', (code) => {
+      if (vodImportChild === child) vodImportChild = null;
       vodImportJob.running = false;
       vodImportJob.finishedAt = new Date().toISOString();
       vodImportJob.exitCode = code ?? 0;
@@ -575,6 +669,7 @@ export function createControlCenterRouter({
       }
     });
     child.on('error', (err) => {
+      if (vodImportChild === child) vodImportChild = null;
       vodImportJob.running = false;
       vodImportJob.finishedAt = new Date().toISOString();
       vodImportJob.exitCode = -1;
@@ -745,7 +840,11 @@ export function createControlCenterRouter({
       streamUrl = `${localBase}/movie/local/${pass}/${encodeURIComponent(movie.id)}.mp4`;
       title = movie.name || 'Movie';
     } else if (kind === 'episode' && vod) {
-      const ext = rawId.includes('_') ? rawId.split('_').pop() : 'mp4';
+      const ext = rawId.includes(':')
+        ? rawId.split(':').pop()
+        : rawId.includes('_')
+          ? rawId.split('_').pop()
+          : 'mp4';
       const safeExt = /^[a-z0-9]{2,5}$/i.test(ext) ? ext : 'mp4';
       streamUrl = `${localBase}/series/local/${pass}/${encodeURIComponent(rawId)}.${safeExt}`;
       title = String(req.body?.title || 'Episode').slice(0, 100);
@@ -908,6 +1007,20 @@ export function createControlCenterRouter({
     }
   });
 
+  router.patch('/api/epg/sources/:id', controlGuard, (req, res) => {
+    const id = Number(req.params.id);
+    const updated = repo.updateXmltvSource(id, {
+      enabled: req.body?.enabled,
+      name: req.body?.name
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'XMLTV source not found' });
+      return;
+    }
+    logActivity(`XMLTV source "${updated.name}" ${updated.enabled ? 'enabled' : 'paused'}`, 'info');
+    res.json({ ok: true, source: updated });
+  });
+
   router.delete('/api/epg/sources/:id', controlGuard, (req, res) => {
     const ok = repo.deleteXmltvSource(Number(req.params.id));
     if (!ok) {
@@ -930,13 +1043,17 @@ export function createControlCenterRouter({
   router.get('/api/epg/guide', apiReadGuard, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const hours = Math.max(2, Math.min(24, Number.parseInt(req.query.hours, 10) || 6));
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.max(10, Math.min(100, Number.parseInt(req.query.pageSize, 10) || 80));
+    const genre = typeof req.query.genre === 'string' && req.query.genre.trim() ? req.query.genre.trim() : null;
+    const onlyMatched = req.query.onlyMatched === '1' || req.query.onlyMatched === 'true';
     const nowMs = Date.now();
     const fromMs = nowMs - 30 * 60 * 1000;
     const toMs = nowMs + hours * 3600 * 1000;
     const search = typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : null;
 
-    const chPage = repo.queryChannelsPaginated({ search, page: 1, pageSize: 80, includeHidden: false });
-    const rows = repo.queryGuideWindow({ fromMs, toMs, limit: 8000 });
+    const chPage = repo.queryChannelsPaginated({ search, genre, page, pageSize, includeHidden: false });
+    const rows = repo.queryGuideWindow({ fromMs, toMs, limit: 12000 });
     const byKey = new Map();
     for (const r of rows) {
       if (!byKey.has(r.channel_key)) byKey.set(r.channel_key, []);
@@ -949,8 +1066,9 @@ export function createControlCenterRouter({
       });
     }
 
-    const channels = (chPage.items || []).map((ch) => {
+    let channels = (chPage.items || []).map((ch) => {
       const keys = [
+        normalizeEpgKey(ch.epgTvgId),
         normalizeEpgKey(ch.name),
         ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
         ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
@@ -973,6 +1091,10 @@ export function createControlCenterRouter({
       };
     });
 
+    if (onlyMatched) {
+      channels = channels.filter((c) => c.programs.length > 0);
+    }
+
     // Sort channels with matched EPG programs first so the guide grid is immediately populated
     channels.sort((a, b) => (b.programs.length > 0 ? 1 : 0) - (a.programs.length > 0 ? 1 : 0));
 
@@ -980,10 +1102,100 @@ export function createControlCenterRouter({
       nowMs,
       fromMs,
       toMs,
+      hours,
+      page: chPage.page,
+      pageSize: chPage.pageSize,
+      totalChannels: chPage.total,
+      genres: repo.getActiveGenres(),
       totalPrograms: rows.length,
       sources: repo.listXmltvSources(),
       channels
     });
+  });
+
+  // ---- BACKUPS & ONE-CLICK RESTORE (data/backups/*.bak) ----
+  const backupsDir = path.join(config.dataDir, 'backups');
+
+  router.get('/api/backups', apiReadGuard, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (!fs.existsSync(backupsDir)) {
+        res.json({ backups: [] });
+        return;
+      }
+      const backups = fs
+        .readdirSync(backupsDir, { withFileTypes: true })
+        .filter((d) => d.isFile() && !d.name.startsWith('.'))
+        .map((d) => {
+          const st = fs.statSync(path.join(backupsDir, d.name));
+          return { name: d.name, size: st.size, mtime: st.mtime.toISOString() };
+        })
+        .sort((a, b) => b.mtime.localeCompare(a.mtime));
+      res.json({ backups });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.get('/api/backups/:filename/download', apiReadGuard, (req, res) => {
+    const rawName = String(req.params.filename || '');
+    const safeName = path.basename(rawName);
+    if (!safeName || safeName !== rawName || safeName.startsWith('.')) {
+      res.status(400).json({ error: 'Invalid backup filename' });
+      return;
+    }
+    const targetPath = path.resolve(backupsDir, safeName);
+    if (!targetPath.startsWith(path.resolve(backupsDir) + path.sep) || !fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Backup not found' });
+      return;
+    }
+    res.download(targetPath, safeName);
+  });
+
+  router.post('/api/backups/:filename/restore', controlGuard, (req, res) => {
+    const rawName = String(req.params.filename || '');
+    const safeName = path.basename(rawName);
+    if (!safeName || safeName !== rawName || safeName.startsWith('.')) {
+      res.status(400).json({ error: 'Invalid backup filename' });
+      return;
+    }
+    const targetPath = path.resolve(backupsDir, safeName);
+    if (!targetPath.startsWith(path.resolve(backupsDir) + path.sep) || !fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Backup not found' });
+      return;
+    }
+    const destPath = path.join(config.docDir, 'tv.txt');
+    fs.mkdirSync(config.docDir, { recursive: true });
+    fs.copyFileSync(targetPath, destPath);
+    logActivity(`Restored backup ${safeName} → doc/tv.txt`, 'warn');
+    res.json({ ok: true, restored: safeName, target: 'doc/tv.txt' });
+  });
+
+  // ---- TUNNEL BOOTSTRAP (generate tunnel-secret & ed25519 tunnel-key) ----
+  router.post('/api/tunnel/setup', controlGuard, async (_req, res) => {
+    try {
+      fs.mkdirSync(config.dataDir, { recursive: true });
+      const secretPath = path.join(config.dataDir, 'tunnel-secret');
+      const keyPath = path.join(config.dataDir, 'tunnel-key');
+      let createdSecret = false;
+      let createdKey = false;
+      if (!fs.existsSync(secretPath) || !fs.readFileSync(secretPath, 'utf8').trim()) {
+        const secret = crypto.randomBytes(24).toString('base64url');
+        fs.writeFileSync(secretPath, `${secret}\n`, { encoding: 'utf8', mode: 0o600 });
+        createdSecret = true;
+      }
+      if (!fs.existsSync(keyPath)) {
+        await execFileAsync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', keyPath], { timeout: 10000 });
+        createdKey = true;
+      }
+      logActivity(
+        `Tunnel prerequisites ready (${createdSecret ? 'generated secret' : 'existing secret'}, ${createdKey ? 'generated ed25519 key' : 'existing key'})`,
+        'ok'
+      );
+      res.json({ ok: true, createdSecret, createdKey });
+    } catch (err) {
+      res.status(500).json({ error: `Tunnel setup failed: ${err.message}` });
+    }
   });
 
   // ---- 12. ON-DEMAND FFMPEG WEB-REMUX PREVIEW (Dispatcharr) ----

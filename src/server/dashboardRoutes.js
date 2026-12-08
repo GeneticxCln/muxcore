@@ -17,6 +17,7 @@ import { createControlCenterRouter } from './controlCenterRoutes.js';
 import { AutoUpdater } from '../updater.js';
 import { XmltvService } from '../checker/xmltvService.js';
 import { WebRemuxManager } from './webRemux.js';
+import { groupParsedEntries } from '../grouping/channelGrouper.js';
 
 function escapeAttr(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -221,7 +222,17 @@ const VOD_CATALOG_MAP = {
  * Localhost smart command-center dashboard and protected control routes.
  * Intentionally does NOT emit wildcard Access-Control-Allow-Origin headers.
  */
-export function createDashboardRouter({ repo, scanner, config, vod = null, epg = null, updater = null, webRemux = null }) {
+export function createDashboardRouter({
+  repo,
+  scanner,
+  config,
+  vod = null,
+  epg = null,
+  xmltv = null,
+  updater = null,
+  webRemux = null,
+  rescheduleScanInterval = null
+}) {
   const router = express.Router();
   const controlGuard = requireControlAuth(config);
   const apiReadGuard = requireDashboardReadAuth(config);
@@ -442,7 +453,11 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
       res.status(404).json({ error: 'Channel not found' });
       return;
     }
-    const chRow = repo.db.prepare(`SELECT id, display_name FROM channels WHERE id = ?`).get(req.params.id);
+    if (!config.enableEpg) {
+      res.json({ epg: null });
+      return;
+    }
+    const chRow = repo.db.prepare(`SELECT id, display_name, epg_tvg_id FROM channels WHERE id = ?`).get(req.params.id);
     const xmltvHit = xmltvService.getNowNextForChannel(chRow, sources);
     if (xmltvHit) {
       res.json({ epg: xmltvHit });
@@ -595,6 +610,44 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     res.json({ status: 'aborting' });
   });
 
+  const probeOneSource = async (source) => {
+    let headers = null;
+    if (source.headers_json) {
+      try { headers = JSON.parse(source.headers_json); } catch { headers = null; }
+    }
+    const limiter = new HostLimiter(config);
+    const ssrfOpts = scanner?.ssrfOptions || {};
+    const probe = await probeHttpStages({ id: source.id, url: source.url, headers }, config, limiter, ssrfOpts);
+    let obs = {
+      stage: probe.stage,
+      sourceType: probe.sourceType,
+      latencyMs: probe.latencyMs,
+      error: probe.error || null,
+      checkedAt: new Date().toISOString()
+    };
+
+    if (probe.stage === 'valid_media' && probe.sampleTarget) {
+      const pb = await verifyStage4Playable(probe.sampleTarget, config, ssrfOpts);
+      if (pb.playable) {
+        obs = {
+          stage: 'playable',
+          sourceType: probe.sourceType,
+          latencyMs: probe.latencyMs,
+          resolution: pb.resolution,
+          videoCodec: pb.videoCodec,
+          audioCodec: pb.audioCodec,
+          error: null,
+          checkedAt: pb.verifiedAt
+        };
+      } else {
+        obs.error = pb.error || 'Stage 4 playback verification failed';
+      }
+    }
+
+    const updated = repo.applySingleProbeResult(source.id, obs);
+    return { obs, updated };
+  };
+
   router.post('/api/sources/:id/probe', controlGuard, async (req, res) => {
     const id = Number.parseInt(req.params.id, 10);
     if (!Number.isInteger(id) || id <= 0) {
@@ -607,42 +660,8 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
       return;
     }
 
-    let headers = null;
-    if (source.headers_json) {
-      try { headers = JSON.parse(source.headers_json); } catch { headers = null; }
-    }
-
-    const limiter = new HostLimiter(config);
-    const ssrfOpts = scanner?.ssrfOptions || {};
     try {
-      const probe = await probeHttpStages({ id: source.id, url: source.url, headers }, config, limiter, ssrfOpts);
-      let obs = {
-        stage: probe.stage,
-        sourceType: probe.sourceType,
-        latencyMs: probe.latencyMs,
-        error: probe.error || null,
-        checkedAt: new Date().toISOString()
-      };
-
-      if (probe.stage === 'valid_media' && probe.sampleTarget) {
-        const pb = await verifyStage4Playable(probe.sampleTarget, config, ssrfOpts);
-        if (pb.playable) {
-          obs = {
-            stage: 'playable',
-            sourceType: probe.sourceType,
-            latencyMs: probe.latencyMs,
-            resolution: pb.resolution,
-            videoCodec: pb.videoCodec,
-            audioCodec: pb.audioCodec,
-            error: null,
-            checkedAt: pb.verifiedAt
-          };
-        } else {
-          obs.error = pb.error || 'Stage 4 playback verification failed';
-        }
-      }
-
-      const updated = repo.applySingleProbeResult(source.id, obs);
+      const { obs, updated } = await probeOneSource(source);
       logActivity(
         `Live probe #${source.id} (${source.raw_name}): ${obs.stage}` +
         (obs.resolution ? ` ${obs.resolution}` : '') +
@@ -653,6 +672,92 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     } catch (err) {
       res.status(500).json({ error: `Probe failed: ${err.message}` });
     }
+  });
+
+  router.post('/api/sources/add', controlGuard, async (req, res) => {
+    const url = String(req.body?.url || '').trim();
+    const name = String(req.body?.name || '').trim() || 'Custom Stream';
+    const group = String(req.body?.group || '').trim() || 'Custom';
+    const probeNow = req.body?.probe !== false;
+    if (!/^https?:\/\/\S+/i.test(url)) {
+      res.status(400).json({ error: 'Valid http(s) stream URL is required' });
+      return;
+    }
+
+    try {
+      const customFile = path.join(config.docDir, 'custom-urls.m3u');
+      fs.mkdirSync(config.docDir, { recursive: true });
+      const exists = fs.existsSync(customFile);
+      const safeName = name.replace(/[\r\n,]+/g, ' ').trim();
+      const safeGroup = group.replace(/[\r\n"]+/g, ' ').trim();
+      const entryText = `${exists ? '' : '#EXTM3U\n'}#EXTINF:-1 group-title="${safeGroup}",${safeName}\n${url}\n`;
+      fs.appendFileSync(customFile, entryText, 'utf8');
+
+      const grouped = groupParsedEntries(
+        [{ url, rawName: safeName, rawGroup: safeGroup, sourceFile: 'custom-urls.m3u', headers: null }],
+        { groupingMode: config.groupingMode, idPrefix: config.idPrefix }
+      ).map((e) => ({ ...e, originType: 'local_doc', parentSourceId: null }));
+      const saved = repo.upsertChannelsAndSourcesBatch(grouped);
+      const source = saved[0] ? repo.getSourceById(saved[0].sourceId) : null;
+      let probeResult = null;
+      if (source && probeNow) {
+        try {
+          const pr = await probeOneSource(source);
+          probeResult = pr.obs;
+        } catch (err) {
+          probeResult = { stage: 'dead', error: err.message };
+        }
+      }
+      logActivity(`Added custom stream "${safeName}" to doc/custom-urls.m3u`, 'ok');
+      res.status(201).json({ ok: true, source: source ? repo.getSourceById(source.id) : null, probeResult });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/api/sources/bulk', controlGuard, async (req, res) => {
+    const action = String(req.body?.action || '').trim();
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = [...new Set(rawIds.map((x) => Number.parseInt(x, 10)).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 40);
+    if (!['enable', 'disable', 'probe'].includes(action)) {
+      res.status(400).json({ error: 'Invalid bulk action (enable, disable, probe)' });
+      return;
+    }
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'At least one source ID is required' });
+      return;
+    }
+
+    const results = [];
+    if (action === 'enable' || action === 'disable') {
+      const active = action === 'enable';
+      for (const id of ids) {
+        const updated = repo.setSourceActive(id, active);
+        if (updated) results.push({ id, ok: true, active });
+      }
+      logActivity(`Bulk ${action}d ${results.length} source(s)`, active ? 'ok' : 'warn');
+      res.json({ ok: true, action, count: results.length, results });
+      return;
+    }
+
+    const queue = [...ids];
+    const worker = async () => {
+      while (queue.length > 0) {
+        const id = queue.shift();
+        const src = repo.getSourceById(id);
+        if (!src) continue;
+        try {
+          const { obs } = await probeOneSource(src);
+          results.push({ id, ok: true, stage: obs.stage, resolution: obs.resolution || null });
+        } catch (err) {
+          results.push({ id, ok: false, error: err.message });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, ids.length) }, () => worker()));
+    const playable = results.filter((r) => r.stage === 'playable').length;
+    logActivity(`Bulk probed ${results.length} source(s): ${playable} playable`, 'info');
+    res.json({ ok: true, action: 'probe', count: results.length, playable, results });
   });
 
   router.post('/api/sources/:id/toggle', controlGuard, (req, res) => {
@@ -745,6 +850,23 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     res.setHeader('Content-Type', isTxt ? 'text/plain; charset=utf-8' : 'audio/x-mpegurl; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${safe.replace(/"/g, '')}"`);
     res.sendFile(resolvedFile);
+  });
+
+  router.delete('/api/working-docs/:filename', controlGuard, (req, res) => {
+    const rawName = String(req.params.filename || '');
+    const safeName = path.basename(rawName);
+    if (!safeName || safeName !== rawName || safeName.startsWith('.')) {
+      res.status(400).json({ error: 'Invalid filename' });
+      return;
+    }
+    const targetPath = path.resolve(workingDocsDir, safeName);
+    if (!targetPath.startsWith(path.resolve(workingDocsDir) + path.sep) || !fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Working doc not found' });
+      return;
+    }
+    fs.unlinkSync(targetPath);
+    logActivity(`Deleted working doc: doc/working/${safeName}`, 'warn');
+    res.json({ ok: true, deleted: safeName });
   });
 
   router.post('/api/doc/scan-to-working', controlGuard, (req, res) => {
@@ -863,7 +985,7 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
   });
 
   const activeUpdater = updater || new AutoUpdater({ config, logActivity });
-  const xmltvService = new XmltvService({ repo, config, logActivity });
+  const xmltvService = xmltv || new XmltvService({ repo, config, logActivity });
   const activeWebRemux = webRemux || new WebRemuxManager({ config, logActivity });
 
   // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload, Updater, Relay, XMLTV, Web-Remux)
@@ -875,6 +997,7 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     updater: activeUpdater,
     xmltv: xmltvService,
     webRemux: activeWebRemux,
+    rescheduleScanInterval,
     apiReadGuard,
     sseReadGuard,
     controlGuard,

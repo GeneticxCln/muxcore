@@ -126,6 +126,25 @@ export class XmltvService {
     this.config = config;
     this.logActivity = logActivity;
     this.refreshing = false;
+    this._timer = null;
+  }
+
+  startScheduler(intervalHours = 12) {
+    this.stopScheduler();
+    const hours = Math.max(1, Number(intervalHours) || 12);
+    this._timer = setInterval(() => {
+      if (this.repo.listXmltvSources().some((s) => s.enabled)) {
+        this.refreshAll().catch(() => {});
+      }
+    }, hours * 3600 * 1000);
+    this._timer.unref?.();
+  }
+
+  stopScheduler() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
   }
 
   async fetchSource(source) {
@@ -197,6 +216,7 @@ export class XmltvService {
    */
   getNowNextForChannel(channel, sources = []) {
     const keys = [
+      normalizeEpgKey(channel?.epg_tvg_id || channel?.epgTvgId),
       normalizeEpgKey(channel?.display_name || channel?.name),
       ...sources.map((s) => normalizeEpgKey(s.raw_tvg_id)),
       ...sources.map((s) => normalizeEpgKey(s.raw_name))
@@ -250,6 +270,7 @@ export class XmltvService {
 
     for (const ch of channels) {
       const keys = [
+        normalizeEpgKey(ch.epgTvgId),
         normalizeEpgKey(ch.name),
         ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
         ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))

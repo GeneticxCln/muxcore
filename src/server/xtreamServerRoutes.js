@@ -56,8 +56,9 @@ function buildCategoryIndex(names) {
  * IPTVnator, TiviMate, Kodi, and Smarters can load ALL verified Live TV channels,
  * Movies, TV Shows, Live EPG, and auto-failover streams from one unified login.
  */
-export function createXtreamServerRouter({ repo, vod = null, epg = null, config, executeRelay = null }) {
+export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv = null, config, executeRelay = null }) {
   const router = express.Router();
+  const xmltvSvc = xmltv || new XmltvService({ repo, config });
 
   const xtreamCors = (req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -421,16 +422,21 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, config,
         return;
       }
 
-      // 10. Short EPG (Now / Next)
+      // 10. Short EPG (Now / Next — checks local XMLTV first, then live Xtream EPG)
       if (action === 'get_short_epg' || action === 'get_simple_data_table') {
         const streamId = Number.parseInt(req.query.stream_id, 10);
         const source = Number.isInteger(streamId) ? repo.getSourceById(streamId) : null;
-        if (!source || !epg) {
+        if (!source || !config.enableEpg) {
           res.json({ epg_listings: [] });
           return;
         }
         const mirrors = repo.getActiveStreamsForChannel(source.channel_id);
-        const info = await epg.getChannelEpg(mirrors.length > 0 ? mirrors : [source]).catch(() => null);
+        const meta = repo.getChannelMeta(source.channel_id);
+        const allSources = mirrors.length > 0 ? mirrors : [source];
+        let info = xmltvSvc.getNowNextForChannel(meta?.channel || { display_name: source.raw_name }, allSources);
+        if (!info && epg) {
+          info = await epg.getChannelEpg(allSources).catch(() => null);
+        }
         const listings = [];
         const pushEntry = (entry, idx) => {
           if (!entry?.title) return;
@@ -569,12 +575,11 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, config,
     res.send(rows.length > 0 ? renderPlaylist(rows).content : '#EXTM3U\n');
   });
 
-  const xmltv = new XmltvService({ repo, config });
   router.options('/xmltv.php', xtreamCors);
   router.get('/xmltv.php', xtreamCors, requireXtreamAuth(), (req, res) => {
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
-    res.send(xmltv.buildXmltvDocument());
+    res.send(xmltvSvc.buildXmltvDocument());
   });
 
   return router;

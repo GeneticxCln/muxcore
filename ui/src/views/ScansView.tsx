@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { PauseCircle, PlayCircle, ShieldAlert } from 'lucide-react';
+import { PauseCircle, PlayCircle, Search, ShieldAlert } from 'lucide-react';
 import type { StatusResponse } from '../types';
 import { apiFetch, fmtBytes, fmtNum, fmtRelativeTime } from '../lib/api';
 
@@ -36,16 +36,19 @@ export function ScansView({ status, onToast }: ScansViewProps) {
 
   const [qosRows, setQosRows] = useState<QosRow[]>([]);
   const [mutedHosts, setMutedHosts] = useState<MutedHost[]>([]);
+  const [hostSearch, setHostSearch] = useState('');
+  const [showAllHosts, setShowAllHosts] = useState(false);
+  const [showAllQos, setShowAllQos] = useState(false);
 
   const loadQos = useCallback(async () => {
     try {
       const res = await apiFetch<{ leaderboard: QosRow[]; mutedHosts: MutedHost[] }>('/api/qos');
       setQosRows(res.leaderboard || []);
       setMutedHosts(res.mutedHosts || []);
-    } catch {
-      // ignore
+    } catch (err) {
+      onToast(`QoS telemetry unavailable: ${(err as Error).message}`, 'warn');
     }
-  }, []);
+  }, [onToast]);
 
   useEffect(() => {
     loadQos();
@@ -102,21 +105,70 @@ export function ScansView({ status, onToast }: ScansViewProps) {
     return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
   };
 
+  const filteredHosts = useMemo(() => {
+    const q = hostSearch.trim().toLowerCase();
+    const list = q ? hosts.filter((h) => h.hostname.toLowerCase().includes(q)) : hosts;
+    return showAllHosts ? list : list.slice(0, 14);
+  }, [hosts, hostSearch, showAllHosts]);
+
+  const visibleQos = showAllQos ? qosRows : qosRows.slice(0, 14);
+
   return (
     <div className="space-y-5">
+      {/* Active Muted Hosts Banner (ensures ANY muted host outside top 14 is always restorable) */}
+      {mutedHosts.length > 0 && (
+        <section className="oled-card rounded-xl border-amber-500/30 bg-amber-500/[0.05] p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{mutedHosts.length} Provider Host{mutedHosts.length === 1 ? '' : 's'} Currently in Maintenance Mode</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {mutedHosts.map((m) => (
+              <div
+                key={m.hostname}
+                className="inline-flex items-center gap-2 rounded-lg border border-amber-500/35 bg-black/80 px-3 py-1.5 text-xs"
+              >
+                <span className="font-mono text-amber-200">{m.hostname}</span>
+                {m.reason && <span className="text-[10px] text-zinc-500">({m.reason})</span>}
+                <button
+                  onClick={() => toggleHostMute(m.hostname, true)}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  <PlayCircle className="w-3 h-3" /> Restore
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Provider Maintenance Mode + Runtime QoS Leaderboard */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <section className="xl:col-span-6 oled-card rounded-xl overflow-x-auto">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3">
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">Provider Maintenance Mode</h2>
-              <p className="text-xs text-zinc-500">Mute flaky hosts so playback failover bypasses them cleanly</p>
+              <p className="text-xs text-zinc-500">Mute flaky hosts so playback &amp; scans bypass them cleanly</p>
             </div>
-            {mutedHosts.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-mono text-amber-300">
-                <ShieldAlert className="w-3 h-3" /> {mutedHosts.length} muted
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={hostSearch}
+                  onChange={(e) => setHostSearch(e.target.value)}
+                  placeholder="Filter host…"
+                  className="w-32 rounded-md border border-white/[0.08] bg-black pl-7 pr-2 py-1 text-[11px] text-zinc-200 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+                />
+              </div>
+              {hosts.length > 14 && (
+                <button
+                  onClick={() => setShowAllHosts((v) => !v)}
+                  className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[10px] font-mono text-zinc-400 hover:text-sky-300 cursor-pointer"
+                >
+                  {showAllHosts ? 'Top 14' : `All (${hosts.length})`}
+                </button>
+              )}
+            </div>
           </div>
           <table className="w-full text-left text-xs">
             <thead>
@@ -128,14 +180,14 @@ export function ScansView({ status, onToast }: ScansViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
-              {hosts.length === 0 ? (
+              {filteredHosts.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
                     No provider host telemetry recorded yet
                   </td>
                 </tr>
               ) : (
-                hosts.slice(0, 14).map((h) => {
+                filteredHosts.map((h) => {
                   const rate = h.total_requests > 0 ? Math.round((h.success_count / h.total_requests) * 100) : 0;
                   const muted = mutedSet.has(h.hostname.toLowerCase());
                   return (
@@ -178,9 +230,19 @@ export function ScansView({ status, onToast }: ScansViewProps) {
         </section>
 
         <section className="xl:col-span-6 oled-card rounded-xl overflow-x-auto">
-          <div className="border-b border-white/[0.06] px-4 py-3">
-            <h2 className="text-sm font-semibold text-zinc-100">Runtime Playback QoS Leaderboard</h2>
-            <p className="text-xs text-zinc-500">Live playback reliability auto-ranks your channel mirrors over time</p>
+          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">Runtime Playback QoS Leaderboard</h2>
+              <p className="text-xs text-zinc-500">Live playback reliability auto-ranks your channel mirrors over time</p>
+            </div>
+            {qosRows.length > 14 && (
+              <button
+                onClick={() => setShowAllQos((v) => !v)}
+                className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[10px] font-mono text-zinc-400 hover:text-sky-300 cursor-pointer"
+              >
+                {showAllQos ? 'Top 14' : `All (${qosRows.length})`}
+              </button>
+            )}
           </div>
           <table className="w-full text-left text-xs">
             <thead>
@@ -192,18 +254,24 @@ export function ScansView({ status, onToast }: ScansViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
-              {qosRows.length === 0 ? (
+              {visibleQos.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
                     No playback telemetry recorded yet — watch streams via the relay to populate QoS scores.
                   </td>
                 </tr>
               ) : (
-                qosRows.slice(0, 14).map((q) => (
+                visibleQos.map((q) => (
                   <tr key={q.sourceId} className="hover:bg-white/[0.02]">
-                    <td className="px-4 py-2 max-w-[220px]">
-                      <div className="text-zinc-200 font-medium truncate">{q.channelName}</div>
-                      <div className="text-[10px] font-mono text-zinc-500 truncate">{q.host}</div>
+                    <td className="px-4 py-2 max-w-[230px]">
+                      <div className="text-zinc-200 font-medium truncate">
+                        {q.channelName}
+                        {q.resolution && <span className="ml-1.5 text-[10px] font-mono text-sky-400">{q.resolution}</span>}
+                      </div>
+                      <div className="text-[10px] font-mono text-zinc-500 truncate" title={q.lastError || q.host}>
+                        {q.host}
+                        {q.lastError ? ` · ${q.lastError}` : ''}
+                      </div>
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-300">
                       {q.attempts}

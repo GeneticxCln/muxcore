@@ -76,7 +76,7 @@ export function loadConfig(env = process.env) {
     // Grouping & Stremio
     addonId: env.ADDON_ID || 'local.doc.iptv.addon',
     addonName: env.ADDON_NAME || 'Doc M3U IPTV',
-    addonVersion: '2.2.1',
+    addonVersion: '2.3.0',
     idPrefix: env.ID_PREFIX || 'docsrc_',
     groupingMode,
     catalogPageSize: parseIntClamped(env.CATALOG_PAGE_SIZE, 100, 10, 200),
@@ -172,7 +172,9 @@ export function loadConfig(env = process.env) {
             'relayProxyHlsSegments', 'relayMultiplex', 'vodMinSpeedKbps', 'vodIncludeLanguages', 'vodExcludeLanguages',
             'groupingMode', 'httpConcurrency', 'playbackConcurrency', 'scanIntervalMinutes',
             'smartStartupScan', 'autoRegenerateDoc', 'autoGenerateWorkingDocs',
-            'autoUpdateEnabled', 'autoUpdateInstall', 'autoUpdateIntervalHours'
+            'autoUpdateEnabled', 'autoUpdateInstall', 'autoUpdateIntervalHours',
+            'remoteM3uMaxChannels', 'deadRecheckHours', 'graceWindowMinutes', 'maxConsecutiveFails',
+            'enableCinemetaLookup', 'minServeStage', 'removedFromDocPolicy', 'httpTimeoutMs', 'updateRepo'
           ];
           for (const k of overrideKeys) {
             if (saved[k] !== undefined) cfg[k] = saved[k];

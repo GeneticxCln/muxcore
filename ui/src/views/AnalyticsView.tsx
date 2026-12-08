@@ -169,7 +169,7 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
           center: ['50%', '41%'],
           itemStyle: { borderColor: '#090a0d', borderWidth: 2, borderRadius: 4 },
           label: { show: false },
-          data: items.length ? items : [{ name: 'No Data', value: 1 }]
+          data: items
         }
       ]
     };
@@ -337,6 +337,41 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
     };
   }, [charts]);
 
+  const seriesGenresOption = useMemo(() => {
+    const items = (charts?.vodTopSeriesGenres || []).slice(0, 10);
+    return {
+      tooltip: { trigger: 'axis' as const },
+      grid: { left: 130, right: 34, top: 10, bottom: 20 },
+      xAxis: { type: 'value' as const, splitLine: { lineStyle: { color: '#181a20' } }, axisLabel: { color: '#71717a', fontSize: 10 } },
+      yAxis: {
+        type: 'category' as const,
+        inverse: true,
+        data: items.map((g) => (g.genre.length > 19 ? `${g.genre.slice(0, 18)}…` : g.genre)),
+        axisLabel: { color: '#d4d4d8', fontSize: 11 }
+      },
+      series: [
+        {
+          type: 'bar' as const,
+          barWidth: 14,
+          itemStyle: { color: '#6366f1', borderRadius: [0, 5, 5, 0] },
+          data: items.map((g) => g.count)
+        }
+      ]
+    };
+  }, [charts]);
+
+  if (!charts) {
+    return (
+      <div className="space-y-5">
+        <div className="oled-card h-72 rounded-xl animate-pulse" />
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          <div className="xl:col-span-6 oled-card h-64 rounded-xl animate-pulse" />
+          <div className="xl:col-span-6 oled-card h-64 rounded-xl animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {/* Row 1: Sankey Funnel */}
@@ -361,7 +396,11 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
         <section className="xl:col-span-3 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-1">Resolution Breakdown</h2>
           <p className="text-xs text-zinc-500 mb-2">Active stream video tiers</p>
-          <EChart option={qualityOption} height={260} />
+          {(charts.qualities || []).length === 0 ? (
+            <div className="h-[260px] flex items-center justify-center text-xs text-zinc-500">No active stream data yet</div>
+          ) : (
+            <EChart option={qualityOption} height={260} />
+          )}
         </section>
 
         <section className="xl:col-span-3 oled-card rounded-xl p-4">
@@ -386,28 +425,37 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
         </section>
       </div>
 
-      {/* Row 4: Top Genres + Error Breakdown */}
+      {/* Row 4: Top Genres (Live TV + Movies + TV Shows) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <section className="xl:col-span-6 oled-card rounded-xl p-4">
+        <section className="xl:col-span-4 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-2">Top Live TV Categories</h2>
           <EChart option={liveGenresOption} height={260} />
         </section>
 
-        <section className="xl:col-span-6 oled-card rounded-xl p-4">
+        <section className="xl:col-span-4 oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-2">Top VOD Movie Genres</h2>
           <EChart option={movieGenresOption} height={260} />
+        </section>
+
+        <section className="xl:col-span-4 oled-card rounded-xl p-4">
+          <h2 className="text-sm font-semibold text-zinc-100 mb-2">Top TV Show Genres</h2>
+          {(charts.vodTopSeriesGenres || []).length === 0 ? (
+            <div className="h-[260px] flex items-center justify-center text-xs text-zinc-500">No TV Show genre data yet</div>
+          ) : (
+            <EChart option={seriesGenresOption} height={260} />
+          )}
         </section>
       </div>
 
       {(charts?.topErrors || []).length > 0 && (
-        <section className="rounded-xl border border-zinc-900 bg-[#090a0d] p-4">
+        <section className="oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-2">Failure Signature Distribution (Click to Filter Probe Lab)</h2>
           <div className="flex flex-wrap gap-2">
             {charts!.topErrors.slice(0, 12).map((e, i) => (
               <button
                 key={i}
                 onClick={() => onErrorClick(e.error)}
-                className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-300 hover:border-rose-500/40 hover:text-rose-200 transition cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-black px-3 py-1.5 text-xs text-zinc-300 hover:border-rose-500/40 hover:text-rose-200 transition cursor-pointer"
               >
                 <span className="font-mono max-w-[260px] truncate">{e.error}</span>
                 <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-mono text-rose-300">{e.count}</span>

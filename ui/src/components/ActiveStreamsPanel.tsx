@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react';
 import { Activity, Layers, Radio, Users, XCircle } from 'lucide-react';
 import type { RelayTelemetry } from '../types';
 import { apiFetch, fmtBytes } from '../lib/api';
+import { confirmAction } from './ConfirmModal';
 
 interface ActiveStreamsPanelProps {
   relay: RelayTelemetry | null;
@@ -17,7 +19,16 @@ function fmtDur(sec: number): string {
 }
 
 export function ActiveStreamsPanel({ relay, onToast }: ActiveStreamsPanelProps) {
-  const data = relay || {
+  const [fallbackRelay, setFallbackRelay] = useState<RelayTelemetry | null>(null);
+
+  useEffect(() => {
+    if (relay) return;
+    apiFetch<RelayTelemetry>('/api/relay/sessions')
+      .then((res) => setFallbackRelay(res))
+      .catch(() => {});
+  }, [relay]);
+
+  const data = relay || fallbackRelay || {
     activeUpstream: 0,
     maxConcurrent: 8,
     totalViewers: 0,
@@ -28,7 +39,14 @@ export function ActiveStreamsPanel({ relay, onToast }: ActiveStreamsPanelProps) 
 
   const totalMbps = (data.totalBitrateKbps / 1000).toFixed(2);
 
-  const disconnect = async (id: string, name: string) => {
+  const disconnect = async (id: string, name: string, viewers: number) => {
+    const ok = await confirmAction({
+      title: 'Disconnect Live Stream?',
+      message: `This will immediately terminate "${name}" for ${viewers} active viewer${viewers === 1 ? '' : 's'}.`,
+      confirmLabel: 'Disconnect',
+      tone: 'danger'
+    });
+    if (!ok) return;
     try {
       await apiFetch(`/api/relay/sessions/${encodeURIComponent(id)}/kill`, { method: 'POST' });
       onToast(`Disconnected stream "${name}"`, 'warn');
@@ -106,9 +124,10 @@ export function ActiveStreamsPanel({ relay, onToast }: ActiveStreamsPanelProps) 
                 </div>
               </div>
               <button
-                onClick={() => disconnect(s.id, s.channelName)}
+                onClick={() => disconnect(s.id, s.channelName, s.viewers)}
                 className="shrink-0 rounded-md border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
                 title="Disconnect stream"
+                aria-label={`Disconnect ${s.channelName}`}
               >
                 <XCircle className="w-4 h-4" />
               </button>

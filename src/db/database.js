@@ -207,6 +207,15 @@ export function openDatabase(dbPath) {
     db.exec('ALTER TABLE sources ADD COLUMN hls_sibling_ok INTEGER');
   }
 
+  // Additive migration for user-curated channel metadata & manual XMLTV tvg-id mapping.
+  const channelColumns = db.prepare('PRAGMA table_info(channels)').all();
+  if (!channelColumns.some((column) => column.name === 'epg_tvg_id')) {
+    db.exec('ALTER TABLE channels ADD COLUMN epg_tvg_id TEXT');
+  }
+  if (!channelColumns.some((column) => column.name === 'user_edited')) {
+    db.exec('ALTER TABLE channels ADD COLUMN user_edited INTEGER NOT NULL DEFAULT 0');
+  }
+
   return db;
 }
 
