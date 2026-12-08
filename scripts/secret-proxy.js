@@ -80,6 +80,15 @@ const server = http.createServer((req, res) => {
     headers: { ...req.headers, ...relayHeaders, host: `127.0.0.1:${targetPort}` }
   }, (up) => {
     res.writeHead(up.statusCode || 502, up.headers);
+    up.on('aborted', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    up.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    up.on('close', () => {
+      if (!up.complete && !res.writableEnded) res.destroy();
+    });
     up.pipe(res);
     console.log(`${req.method} ${stripped} ${up.statusCode} ${Date.now() - started}ms`);
   });

@@ -23,26 +23,21 @@ export function createApp({ repo, config, scanner = null, dashboardRouter = null
   });
 
   const epgService = epg || (config.enableEpg ? new EpgService(config) : null);
-  const relaySecret = config.enableStreamRelay
-    ? loadOrCreateRelaySecret({
-        adminToken: config.adminToken || null,
-        dataDir: config.dataDir,
-        ephemeral: config.dbPath === ':memory:'
-      })
-    : null;
-  const relaySigner = relaySecret ? createRelayTokenSigner(relaySecret) : null;
-  const executeRelay = config.enableStreamRelay && relaySigner
-    ? createRelayExecutor({ config, signer: relaySigner, repo })
-    : null;
+  // Always initialize relay signer & executor so toggling ENABLE_STREAM_RELAY at runtime in Settings works immediately
+  const relaySecret = loadOrCreateRelaySecret({
+    adminToken: config.adminToken || null,
+    dataDir: config.dataDir,
+    ephemeral: config.dbPath === ':memory:'
+  });
+  const relaySigner = createRelayTokenSigner(relaySecret);
+  const executeRelay = createRelayExecutor({ config, signer: relaySigner, repo });
   app.locals.executeRelay = executeRelay;
 
   // Mount Stremio protocol endpoints (route-scoped CORS *)
   app.use(createStremioRouter(repo, config, vod, { epg: epgService, relaySigner }));
 
-  // Mount opt-in HMAC-signed SSRF-safe stream relay (/play/:token)
-  if (config.enableStreamRelay && relaySigner) {
-    app.use(createStreamRelayRouter({ repo, vod, config, signer: relaySigner, executeRelay }));
-  }
+  // Mount HMAC-signed SSRF-safe stream relay (/play/:token — dynamically checks config.enableStreamRelay)
+  app.use(createStreamRelayRouter({ repo, vod, config, signer: relaySigner, executeRelay }));
 
   // Mount localhost-guarded Xtream Codes API v2 server for IPTVnator / TiviMate / Kodi
   app.use(createXtreamServerRouter({ repo, vod, epg: epgService, config, executeRelay }));

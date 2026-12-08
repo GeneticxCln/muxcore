@@ -61,6 +61,7 @@ class OledHomeWindow(xbmcgui.WindowXML):
         self.genres = []
         self.selected_idx = -1
         self.status_cache = None
+        self._initialized = False
 
     def _server_url(self):
         return (self.addon.getSetting('server_url') or 'http://127.0.0.1:7000').strip().rstrip('/')
@@ -114,6 +115,9 @@ class OledHomeWindow(xbmcgui.WindowXML):
         return '{}/{}/local/{}/{}'.format(base, kind, passwd, urllib.parse.quote(str(spec), safe='.'))
 
     def onInit(self):
+        if self._initialized:
+            return
+        self._initialized = True
         self._refresh_status()
         self._load_catalog()
 
@@ -233,6 +237,9 @@ class OledHomeWindow(xbmcgui.WindowXML):
             self.getControl(LBL_INSPECTOR_TITLE).setLabel('No matching items')
             self.getControl(LBL_INSPECTOR_META).setLabel('')
             self.getControl(TXT_INSPECTOR_DESC).setText('Try clearing your genre filter or searching a different keyword.')
+            self.getControl(BTN_PLAY).setVisible(False)
+            self.getControl(BTN_SECONDARY).setVisible(False)
+            self.getControl(BTN_FAVORITE).setVisible(False)
 
     def _current_item(self):
         try:
@@ -278,6 +285,7 @@ class OledHomeWindow(xbmcgui.WindowXML):
             desc_lines.append('Press "Live EPG / Mirrors" to view Now/Next guide or switch backup mirrors.')
             self.getControl(TXT_INSPECTOR_DESC).setText('\n'.join(desc_lines))
             self.getControl(BTN_PLAY).setLabel('Play Live Channel')
+            self.getControl(BTN_PLAY).setVisible(True)
             self.getControl(BTN_SECONDARY).setLabel('Live EPG / Mirrors')
             self.getControl(BTN_SECONDARY).setVisible(True)
             self.getControl(BTN_FAVORITE).setLabel('Unpin Favorite' if item.get('isFavorite') else 'Pin Favorite')
@@ -305,6 +313,7 @@ class OledHomeWindow(xbmcgui.WindowXML):
                 )
             )
             self.getControl(BTN_PLAY).setLabel('Browse Episodes' if is_series else 'Play Movie')
+            self.getControl(BTN_PLAY).setVisible(True)
             self.getControl(BTN_SECONDARY).setVisible(False)
             self.getControl(BTN_FAVORITE).setVisible(False)
 
@@ -374,7 +383,12 @@ class OledHomeWindow(xbmcgui.WindowXML):
             return
         chosen = eps[ep_pick]
         ep_id = chosen['id']
-        ext = ep_id.rsplit('_', 1)[-1] if '_' in ep_id else 'mp4'
+        if ':' in ep_id:
+            ext = ep_id.rsplit(':', 1)[-1]
+        elif '_' in ep_id:
+            ext = ep_id.rsplit('_', 1)[-1]
+        else:
+            ext = 'mp4'
         if not ext.isalnum() or len(ext) > 5:
             ext = 'mp4'
         url = self._play_url('series', '{}.{}'.format(ep_id, ext))

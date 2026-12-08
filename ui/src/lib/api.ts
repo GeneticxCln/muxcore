@@ -89,7 +89,28 @@ export async function apiFetch<T = unknown>(
   return parsed as T;
 }
 
-export function useLiveEvents() {
+export async function downloadWithAuth(endpoint: string, fallbackFilename = 'download'): Promise<void> {
+  const base = getApiBase();
+  const headers = new Headers();
+  const token = getStoredToken();
+  if (token) headers.set('x-admin-token', token);
+  const res = await fetch(`${base}${endpoint}`, { headers });
+  if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+}
+
+export function useLiveEvents(tokenVersion = 0) {
   const [tick, setTick] = useState<SseTickPayload | null>(null);
   const [connected, setConnected] = useState(false);
 
@@ -122,7 +143,7 @@ export function useLiveEvents() {
       closed = true;
       es?.close();
     };
-  }, []);
+  }, [tokenVersion]);
 
   return { tick, connected };
 }

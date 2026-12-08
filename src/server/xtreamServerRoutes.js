@@ -134,7 +134,15 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, config,
       // 1. Account / Server Info (no action)
       if (!action) {
         const hostHeader = String(req.headers.host || `${config.host}:${config.port}`);
-        const [hostname, portStr] = hostHeader.split(':');
+        let hostname = config.host;
+        let portStr = String(config.port);
+        try {
+          const parsedHost = new URL(`http://${hostHeader}`);
+          hostname = parsedHost.hostname || config.host;
+          portStr = parsedHost.port || (req.protocol === 'https' ? '443' : '80');
+        } catch {
+          // Keep defaults if Host header is unusual
+        }
         const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
         const now = new Date();
         res.json({
@@ -458,6 +466,7 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, config,
   router.get('/live/:user/:pass/:streamSpec', xtreamCors, requireXtreamAuth(), async (req, res) => {
     const rawSpec = String(req.params.streamSpec || '');
     const wantHls = /\.m3u8$/i.test(rawSpec);
+    const wantTs = /\.ts$/i.test(rawSpec);
     const sourceId = Number.parseInt(stripExt(rawSpec), 10);
     const primary = Number.isInteger(sourceId) ? repo.getSourceById(sourceId) : null;
     if (!primary || !primary.is_active) {
@@ -474,7 +483,7 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, config,
     };
 
     const primaryHeaders = parseHeadersJson(primary.headers_json);
-    if ((wantHls || config.xtreamPreferHls) && primary.hls_sibling_ok !== 0) {
+    if ((wantHls || (!wantTs && config.xtreamPreferHls)) && primary.hls_sibling_ok !== 0) {
       const sibling = buildXtreamHlsSiblingUrl(primary.url);
       if (sibling) push(sibling, primaryHeaders, primary.id);
     }

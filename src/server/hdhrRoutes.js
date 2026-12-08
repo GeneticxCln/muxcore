@@ -15,10 +15,10 @@ export function createHdhrRouter({ repo, config, relaySigner = null }) {
   const router = express.Router();
   const deviceId = stableDeviceId(config.addonId);
 
-  // Restrict HDHomeRun discovery/lineup to loopback or trusted private LAN
+  // Restrict HDHomeRun discovery/lineup strictly to loopback (never use outbound allowPrivateHosts for inbound auth)
   router.use(['/discover.json', '/lineup_status.json', '/lineup.json', '/lineup.post'], (req, res, next) => {
     const remote = req.socket?.remoteAddress || '';
-    if (isLoopbackAddress(remote) || config.allowPrivateHosts) {
+    if (isLoopbackAddress(remote)) {
       next();
       return;
     }
@@ -34,7 +34,7 @@ export function createHdhrRouter({ repo, config, relaySigner = null }) {
       ModelNumber: 'HDHR4-2US',
       FirmwareName: 'hdhomerun4_atsc',
       TunerCount: Math.max(1, Number(config.relayMaxConcurrent) || 8),
-      FirmwareVersion: String(config.addonVersion || '2.2.0'),
+      FirmwareVersion: String(config.addonVersion || '2.2.1'),
       DeviceID: deviceId,
       DeviceAuth: 'doc-iptv-local',
       BaseURL: base,

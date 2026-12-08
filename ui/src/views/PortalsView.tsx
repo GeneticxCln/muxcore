@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Globe, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
 import type { PortalEntry, SseTickPayload } from '../types';
 import { apiFetch, fmtNum } from '../lib/api';
@@ -27,6 +27,8 @@ export function PortalsView({ sseTick, onToast, onRefreshGlobal }: PortalsViewPr
   const [probeFirst, setProbeFirst] = useState(true);
   const [adding, setAdding] = useState(false);
 
+  const prevRunningRef = useRef<boolean>(false);
+
   const load = useCallback(async () => {
     try {
       const res = await apiFetch<PortalsPayload>('/api/portals');
@@ -40,12 +42,18 @@ export function PortalsView({ sseTick, onToast, onRefreshGlobal }: PortalsViewPr
     load();
   }, [load]);
 
-  // Auto-refresh portal list when SSE reports VOD import logs or completion
+  // Auto-refresh portal list when SSE reports VOD import log changes or completion
+  const sseJobRunning = Boolean(sseTick?.vodImportJob?.running);
+  const sseLastTailLine = sseTick?.vodImportJob?.tail?.[sseTick.vodImportJob.tail.length - 1] ?? '';
   useEffect(() => {
     if (sseTick?.vodImportJob) {
       load();
     }
-  }, [sseTick?.vodImportJob?.running, sseTick?.vodImportJob?.tail?.length, load]);
+    if (prevRunningRef.current && !sseJobRunning) {
+      onRefreshGlobal();
+    }
+    prevRunningRef.current = sseJobRunning;
+  }, [sseJobRunning, sseLastTailLine, load, onRefreshGlobal]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();

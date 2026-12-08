@@ -275,7 +275,7 @@ def show_live_epg(channel_id, title):
 
 
 def pick_live_mirror(channel_id, title):
-    data = api_get('/api/channels', {'search': title, 'page': 1, 'pageSize': 25})
+    data = api_get('/api/channels', {'search': title, 'page': 1, 'pageSize': 100})
     ch = next((c for c in (data or {}).get('items', []) if c.get('id') == channel_id), None)
     streams = (ch or {}).get('streams') or []
     if not streams:
@@ -485,6 +485,7 @@ def router():
     if not action:
         list_home()
     elif action == 'settings':
+        xbmcplugin.endOfDirectory(HANDLE, succeeded=False, updateListing=False, cacheToDisc=False)
         ADDON.openSettings()
     elif action == 'live_genres':
         list_live_genres()
@@ -539,7 +540,12 @@ def router():
         resolve_play(build_xtream_play_url('movie', f"{params.get('movie_id', '')}.mp4"), params.get('title', ''))
     elif action == 'play_episode':
         ep_id = params.get('episode_id', '')
-        ext = ep_id.rsplit('_', 1)[-1] if '_' in ep_id else 'mp4'
+        if ':' in ep_id:
+            ext = ep_id.rsplit(':', 1)[-1]
+        elif '_' in ep_id:
+            ext = ep_id.rsplit('_', 1)[-1]
+        else:
+            ext = 'mp4'
         if not ext.isalnum() or len(ext) > 5:
             ext = 'mp4'
         resolve_play(build_xtream_play_url('series', f'{ep_id}.{ext}'), params.get('title', ''))

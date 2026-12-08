@@ -131,6 +131,13 @@ async function querySystemdUnit(unit) {
   }
 }
 
+function buildLocalBaseUrl(config) {
+  const rawHost = String(config.host || '127.0.0.1').trim();
+  const target = rawHost === '0.0.0.0' || rawHost === '::' || rawHost === '[::]' ? '127.0.0.1' : rawHost;
+  const formatted = target.includes(':') && !target.startsWith('[') ? `[${target}]` : target;
+  return `http://${formatted}:${config.port}`;
+}
+
 export function createControlCenterRouter({
   repo,
   scanner,
@@ -140,6 +147,7 @@ export function createControlCenterRouter({
   xmltv = null,
   webRemux = null,
   apiReadGuard,
+  sseReadGuard = apiReadGuard,
   controlGuard,
   logActivity,
   getDocCleanJob,
@@ -159,14 +167,25 @@ export function createControlCenterRouter({
   };
 
   // ---- 1. LIVE SSE STREAM (/api/events) ----
-  router.get('/api/events', apiReadGuard, (req, res) => {
+  router.get('/api/events', sseReadGuard, (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    let closed = false;
+    let timer = null;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (timer) clearTimeout(timer);
+      clearInterval(heartbeat);
+    };
+
     const sendSnapshot = () => {
+      if (closed || res.writableEnded || res.destroyed) return;
       try {
         const counts = repo.getSummaryCounts();
         const progress = scanner ? scanner.getLiveProgress() : { running: false, phase: 'idle' };
@@ -191,13 +210,12 @@ export function createControlCenterRouter({
         };
         res.write(`event: tick\ndata: ${JSON.stringify(payload)}\n\n`);
       } catch {
-        // Ignore transient write errors on disconnect
+        cleanup();
       }
     };
 
-    sendSnapshot();
-    let timer = null;
     const schedule = () => {
+      if (closed || res.writableEnded || res.destroyed) return;
       const relayActive = (req.app?.locals?.executeRelay?.getTelemetry?.()?.sessions?.length || 0) > 0;
       const busy = Boolean(
         scanner?.getLiveProgress?.()?.running ||
@@ -207,22 +225,27 @@ export function createControlCenterRouter({
         relayActive
       );
       timer = setTimeout(() => {
+        if (closed) return;
         sendSnapshot();
         schedule();
       }, busy ? 1500 : 5000);
       timer.unref?.();
     };
-    schedule();
 
     const heartbeat = setInterval(() => {
-      try { res.write(': keepalive\n\n'); } catch { /* ignore */ }
+      if (closed || res.writableEnded || res.destroyed) {
+        cleanup();
+        return;
+      }
+      try { res.write(': keepalive\n\n'); } catch { cleanup(); }
     }, 15000);
     heartbeat.unref?.();
 
-    req.on('close', () => {
-      clearTimeout(timer);
-      clearInterval(heartbeat);
-    });
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+
+    sendSnapshot();
+    schedule();
   });
 
   // ---- 2. RICH CHART & TOPOLOGY TELEMETRY (/api/telemetry/charts) ----
@@ -640,9 +663,12 @@ export function createControlCenterRouter({
     // If restarting ourselves, respond 202 before issuing the restart so the HTTP call finishes cleanly
     if (unit === 'stremio-doc-addon.service' && (action === 'restart' || action === 'stop')) {
       res.status(202).json({ ok: true, scheduled: true, unit, action });
-      setTimeout(() => {
-        spawn('systemctl', ['--user', action, unit], { detached: true, stdio: 'ignore' }).unref();
+      const t = setTimeout(() => {
+        const child = spawn('systemctl', ['--user', action, unit], { detached: true, stdio: 'ignore' });
+        child.on('error', () => {});
+        child.unref();
       }, 250);
+      t.unref?.();
       return;
     }
 
@@ -703,7 +729,7 @@ export function createControlCenterRouter({
     }
 
     const pass = encodeURIComponent(config.adminToken || 'local');
-    const localBase = `http://127.0.0.1:${config.port}`;
+    const localBase = buildLocalBaseUrl(config);
     let streamUrl = null;
     let title = 'Doc M3U IPTV';
 
@@ -732,18 +758,24 @@ export function createControlCenterRouter({
       ? [`--force-media-title=${title}`, '--hwdec=auto-safe', streamUrl]
       : ['--meta-title', title, streamUrl];
 
-    try {
-      const child = spawn(player, args, {
-        detached: true,
-        stdio: 'ignore',
-        env: process.env
-      });
+    let responded = false;
+    const child = spawn(player, args, {
+      detached: true,
+      stdio: 'ignore',
+      env: process.env
+    });
+    child.once('error', (err) => {
+      if (responded) return;
+      responded = true;
+      res.status(500).json({ error: `Could not launch ${player}: ${err.message}` });
+    });
+    child.once('spawn', () => {
       child.unref();
+      if (responded) return;
+      responded = true;
       logActivity(`Launched ${player.toUpperCase()} for "${title}"`, 'ok');
       res.json({ ok: true, player, title });
-    } catch (err) {
-      res.status(500).json({ error: `Could not launch ${player}: ${err.message}` });
-    }
+    });
   });
 
   // ---- 8. GITHUB RELEASES AUTO-UPDATER ----
@@ -918,7 +950,18 @@ export function createControlCenterRouter({
     }
 
     const channels = (chPage.items || []).map((ch) => {
-      const key = normalizeEpgKey(ch.name);
+      const keys = [
+        normalizeEpgKey(ch.name),
+        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
+        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
+      ].filter(Boolean);
+      let matched = [];
+      for (const k of keys) {
+        if (byKey.has(k)) {
+          matched = byKey.get(k);
+          break;
+        }
+      }
       return {
         id: ch.id,
         name: ch.name,
@@ -926,7 +969,7 @@ export function createControlCenterRouter({
         logo: ch.logo || null,
         bestSourceId: ch.bestSourceId || ch.streams?.[0]?.id || null,
         resolution: ch.bestResolution || null,
-        programs: byKey.get(key) || []
+        programs: matched
       };
     });
 
@@ -956,7 +999,7 @@ export function createControlCenterRouter({
       return;
     }
     const pass = encodeURIComponent(config.adminToken || 'local');
-    const localStreamUrl = `http://127.0.0.1:${config.port}/live/local/${pass}/${src.id}.ts`;
+    const localStreamUrl = `${buildLocalBaseUrl(config)}/live/local/${pass}/${src.id}.ts`;
     try {
       const session = await webRemux.ensureSession(src.id, localStreamUrl);
       const playlist = fs.readFileSync(session.playlistPath, 'utf8');

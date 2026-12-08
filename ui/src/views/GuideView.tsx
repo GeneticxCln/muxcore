@@ -9,7 +9,16 @@ import {
   Trash2,
   Tv
 } from 'lucide-react';
-import { apiFetch, avatarGradient, cleanDisplayName, copyToClipboard, fmtRelativeTime, getBootstrapMeta, makeInitials } from '../lib/api';
+import {
+  apiFetch,
+  avatarGradient,
+  cleanDisplayName,
+  copyToClipboard,
+  fmtRelativeTime,
+  getBootstrapMeta,
+  getStoredToken,
+  makeInitials
+} from '../lib/api';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
 
 interface GuideViewProps {
@@ -68,7 +77,10 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
   const [adding, setAdding] = useState(false);
 
   const meta = getBootstrapMeta();
-  const xmltvOutUrl = `${meta.serverBase}/xmltv.php`;
+  const storedToken = getStoredToken();
+  const xmltvOutUrl = storedToken
+    ? `${meta.serverBase}/xmltv.php?username=local&password=${encodeURIComponent(storedToken)}`
+    : `${meta.serverBase}/xmltv.php`;
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search), 220);

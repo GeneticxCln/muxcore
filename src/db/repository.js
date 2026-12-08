@@ -1070,14 +1070,22 @@ export class AddonRepository {
       s.depth = s.origin_type === 'remote_m3u' ? Math.max(1, resolveDepth(s.id)) : 0;
     }
 
+    // Skip provider hosts currently in maintenance (muted) so scans don't hammer or deactivate them
+    const mutedHosts = this.getMutedHostSet();
+    const unmuted = mutedHosts.size === 0
+      ? all
+      : all.filter((s) => {
+          try { return !mutedHosts.has(new URL(s.url).hostname.toLowerCase()); } catch { return true; }
+        });
+
     if (onlyNew) {
-      return all.filter((s) => !s.last_checked_at);
+      return unmuted.filter((s) => !s.last_checked_at);
     }
 
-    if (includeRecentlyDead || deadRecheckHours <= 0) return all;
+    if (includeRecentlyDead || deadRecheckHours <= 0) return unmuted;
 
     const cutoffMs = Date.parse(nowIso) - (deadRecheckHours * 3600 * 1000);
-    return all.filter((s) => {
+    return unmuted.filter((s) => {
       if (s.is_active === 1 || !s.last_checked_at) return true;
       if (s.stage !== 'dead') return true;
       const checkedMs = Date.parse(s.last_checked_at);
@@ -1211,9 +1219,14 @@ export class AddonRepository {
       where.push(`s.is_active = 1`);
     }
     if (errorFilter) {
-      const ep = `%${escapeLikePattern(errorFilter.toLowerCase())}%`;
-      where.push(`LOWER(COALESCE(s.last_error, '')) LIKE ? ESCAPE '\\'`);
-      params.push(ep);
+      if (errorFilter.trim().toLowerCase() === 'unknown error') {
+        where.push(`(s.last_error IS NULL OR TRIM(s.last_error) = '')`);
+      } else {
+        const cleaned = errorFilter.replace(/\.{3}$/, '').trim();
+        const ep = `%${escapeLikePattern(cleaned.toLowerCase())}%`;
+        where.push(`LOWER(COALESCE(s.last_error, '')) LIKE ? ESCAPE '\\'`);
+        params.push(ep);
+      }
     }
     if (search) {
       const p = `%${escapeLikePattern(search.toLowerCase())}%`;
@@ -1250,7 +1263,7 @@ export class AddonRepository {
   /**
    * Paginated Live TV channel browser for the dashboard, including all active mirrors per channel.
    */
-  queryChannelsPaginated({ genre = null, search = null, page = 1, pageSize = 24, includeHidden = false } = {}) {
+  queryChannelsPaginated({ genre = null, search = null, page = 1, pageSize = 24, includeHidden = false, favoritesOnly = false } = {}) {
     const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
     const safeSize = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 24));
     const offset = (safePage - 1) * safeSize;
@@ -1262,6 +1275,10 @@ export class AddonRepository {
       `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})${channelClause}`
     ];
     const params = [];
+
+    if (favoritesOnly) {
+      where.push(`EXISTS (SELECT 1 FROM favorite_channels fc_f WHERE fc_f.channel_id = c.id)`);
+    }
 
     if (genre) {
       where.push(`c.group_name = ?`);
@@ -1330,6 +1347,7 @@ export class AddonRepository {
         streams: streams.map((s) => ({
           id: s.id,
           rawName: s.raw_name,
+          rawTvgId: s.raw_tvg_id || null,
           url: s.url,
           sourceType: s.source_type,
           stage: s.stage,

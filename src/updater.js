@@ -120,8 +120,8 @@ export class AutoUpdater {
     };
   }
 
-  async _resolveGithubToken() {
-    if (this._cachedToken !== undefined) return this._cachedToken;
+  async _resolveGithubToken({ forceRefresh = false } = {}) {
+    if (!forceRefresh && this._cachedToken) return this._cachedToken;
     const envToken = (this.config.githubToken || process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
     if (envToken) {
       this._cachedToken = envToken;
@@ -130,10 +130,9 @@ export class AutoUpdater {
     try {
       const { stdout } = await execFileAsync('gh', ['auth', 'token'], { timeout: 3000 });
       const tok = stdout.trim();
-      this._cachedToken = tok || null;
-      return this._cachedToken;
+      if (tok) this._cachedToken = tok;
+      return tok || null;
     } catch {
-      this._cachedToken = null;
       return null;
     }
   }
@@ -218,8 +217,8 @@ export class AutoUpdater {
 
   async _downloadVerified(asset, expectedSha256) {
     const usePrivateApi = Boolean(asset.privateRepo && asset.apiUrl);
-    const initialUrl = assertAllowedDownloadUrl(usePrivateApi ? asset.apiUrl : asset.downloadUrl);
-    const headers = { 'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}` };
+    let currentUrl = assertAllowedDownloadUrl(usePrivateApi ? asset.apiUrl : asset.downloadUrl);
+    let headers = { 'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}` };
 
     if (usePrivateApi) {
       const token = await this._resolveGithubToken();
@@ -227,24 +226,25 @@ export class AutoUpdater {
       headers.Accept = 'application/octet-stream';
     }
 
-    let res = await this.fetchImpl(initialUrl, {
-      redirect: usePrivateApi ? 'manual' : 'follow',
-      headers
-    });
-
-    // Follow signed S3/githubusercontent redirect without leaking Authorization header
-    if (usePrivateApi && res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get('location');
-      if (!loc) throw new Error(`Redirect missing Location header for ${asset.name}`);
-      const safeLoc = assertAllowedDownloadUrl(loc);
-      res = await this.fetchImpl(safeLoc, {
-        redirect: 'follow',
-        headers: { 'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}` }
-      });
+    let res = null;
+    for (let hop = 0; hop < 6; hop += 1) {
+      res = await this.fetchImpl(currentUrl, { redirect: 'manual', headers });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) throw new Error(`Redirect missing Location header for ${asset.name}`);
+        const prevOrigin = new URL(currentUrl).origin;
+        const resolved = new URL(loc, currentUrl).toString();
+        currentUrl = assertAllowedDownloadUrl(resolved);
+        // Strip Authorization & custom Accept when hopping across origins (e.g. api.github.com -> S3)
+        if (new URL(currentUrl).origin !== prevOrigin) {
+          headers = { 'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}` };
+        }
+        continue;
+      }
+      break;
     }
 
-    if (!res.ok) throw new Error(`Download failed for ${asset.name}: HTTP ${res.status}`);
-    if (res.url) assertAllowedDownloadUrl(res.url);
+    if (!res || !res.ok) throw new Error(`Download failed for ${asset.name}: HTTP ${res?.status || 'unknown'}`);
 
     const buf = Buffer.from(await res.arrayBuffer());
     if (expectedSha256) {
@@ -261,20 +261,23 @@ export class AutoUpdater {
       throw new Error('An update is already in progress');
     }
 
-    if (!this.state.latestVersion || this.state.assets.length === 0) {
-      await this.checkForUpdates({ allowAutoInstall: false });
-    }
-    if (!this.state.updateAvailable) {
-      return { ok: true, alreadyUpToDate: true, version: this.state.currentVersion };
-    }
-
+    // Acquire lock synchronously BEFORE any await to prevent concurrent apply races
     this.state.updating = true;
     this.state.error = null;
-    this.state.progress = 'Downloading SHA256SUMS.txt…';
+    this.state.progress = 'Checking release metadata…';
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-iptv-update-'));
 
     try {
+      if (!this.state.latestVersion || this.state.assets.length === 0) {
+        await this.checkForUpdates({ allowAutoInstall: false });
+      }
+      if (!this.state.updateAvailable) {
+        this.state.progress = null;
+        return { ok: true, alreadyUpToDate: true, version: this.state.currentVersion };
+      }
+
+      this.state.progress = 'Downloading SHA256SUMS.txt…';
       const targetVersion = this.state.latestVersion;
       const sumsAsset = this.state.assets.find((a) => a.name === 'SHA256SUMS.txt');
       if (!sumsAsset) {
@@ -298,7 +301,7 @@ export class AutoUpdater {
       const serverBuf = await this._downloadVerified(serverAsset, serverSha);
       this._log(`SHA-256 verified for ${serverAsset.name} (${serverSha.slice(0, 12)}…)`, 'ok');
 
-      const serverArchive = path.join(tmpDir, serverAsset.name);
+      const serverArchive = path.join(tmpDir, path.basename(serverAsset.name));
       const extractDir = path.join(tmpDir, 'server-extract');
       fs.mkdirSync(extractDir, { recursive: true });
       fs.writeFileSync(serverArchive, serverBuf);
@@ -340,7 +343,7 @@ export class AutoUpdater {
         this.state.progress = `Updating native desktop binary (${desktopAsset.name})…`;
         this._log(`Downloading ${desktopAsset.name}…`);
         const desktopBuf = await this._downloadVerified(desktopAsset, shaMap.get(desktopAsset.name));
-        const desktopArchive = path.join(tmpDir, desktopAsset.name);
+        const desktopArchive = path.join(tmpDir, path.basename(desktopAsset.name));
         const desktopExtract = path.join(tmpDir, 'desktop-extract');
         fs.mkdirSync(desktopExtract, { recursive: true });
         fs.writeFileSync(desktopArchive, desktopBuf);
@@ -371,12 +374,15 @@ export class AutoUpdater {
 
       if (!skipRestart) {
         this._log('Scheduling graceful systemd restart of stremio-doc-addon.service…', 'info');
-        setTimeout(() => {
-          spawn('systemctl', ['--user', 'restart', 'stremio-doc-addon.service'], {
+        const restartTimer = setTimeout(() => {
+          const child = spawn('systemctl', ['--user', 'restart', 'stremio-doc-addon.service'], {
             detached: true,
             stdio: 'ignore'
-          }).unref();
+          });
+          child.on('error', () => {});
+          child.unref();
         }, 1200);
+        restartTimer.unref?.();
       }
 
       return { ok: true, version: targetVersion, restarted: !skipRestart };

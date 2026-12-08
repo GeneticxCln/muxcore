@@ -13,14 +13,15 @@ export function normalizeEpgKey(raw) {
 }
 
 function decodeXmlEntities(str) {
+  const safeCodePoint = (cp) => (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '');
   return String(str || '')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, n) => safeCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => safeCodePoint(parseInt(h, 16)))
     .trim();
 }
 
@@ -143,6 +144,7 @@ export class XmltvService {
     );
 
     if (res.statusCode < 200 || res.statusCode >= 300) {
+      res.body.on('error', () => {});
       res.body.destroy();
       throw new Error(`HTTP ${res.statusCode}`);
     }
@@ -153,6 +155,7 @@ export class XmltvService {
       const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
       total += buf.length;
       if (total > MAX_XMLTV_BYTES) {
+        res.body.on('error', () => {});
         res.body.destroy();
         throw new Error('XMLTV feed exceeds 40 MB limit');
       }
@@ -160,7 +163,7 @@ export class XmltvService {
     }
 
     const rawBuf = Buffer.concat(chunks, total);
-    const isGzip = (rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b) || /\.gz(\?|$)/i.test(source.url);
+    const isGzip = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b;
     const xmlBuf = isGzip ? zlib.gunzipSync(rawBuf, { maxOutputLength: MAX_XMLTV_BYTES }) : rawBuf;
     return parseXmltvText(xmlBuf.toString('utf8'));
   }
@@ -226,10 +229,15 @@ export class XmltvService {
    * Builds a unified XMLTV XML document for `/xmltv.php` matched against active Live TV channels.
    */
   buildXmltvDocument() {
-    const chRes = this.repo.queryChannelsPaginated({ page: 1, pageSize: 1000, includeHidden: false });
-    const channels = chRes.items || [];
+    const channels = [];
+    for (let page = 1; page <= 25; page += 1) {
+      const chRes = this.repo.queryChannelsPaginated({ page, pageSize: 100, includeHidden: false });
+      const batch = chRes.items || [];
+      channels.push(...batch);
+      if (batch.length < 100) break;
+    }
     const nowMs = Date.now();
-    const rows = this.repo.queryGuideWindow({ fromMs: nowMs - 3600000, toMs: nowMs + 36 * 3600000, limit: 25000 });
+    const rows = this.repo.queryGuideWindow({ fromMs: nowMs - 3600000, toMs: nowMs + 36 * 3600000, limit: 40000 });
 
     const byKey = new Map();
     for (const r of rows) {
@@ -241,13 +249,23 @@ export class XmltvService {
     const progLines = [];
 
     for (const ch of channels) {
-      const key = normalizeEpgKey(ch.name);
+      const keys = [
+        normalizeEpgKey(ch.name),
+        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
+        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
+      ].filter(Boolean);
       lines.push(`  <channel id="${escapeXml(ch.id)}">`);
       lines.push(`    <display-name>${escapeXml(ch.name)}</display-name>`);
       if (ch.logo) lines.push(`    <icon src="${escapeXml(ch.logo)}" />`);
       lines.push(`  </channel>`);
 
-      const matched = byKey.get(key) || [];
+      let matched = [];
+      for (const k of keys) {
+        if (byKey.has(k)) {
+          matched = byKey.get(k);
+          break;
+        }
+      }
       for (const p of matched.slice(0, 60)) {
         progLines.push(
           `  <programme start="${formatXmltvTimestamp(p.start_ms)}" stop="${formatXmltvTimestamp(p.end_ms)}" channel="${escapeXml(ch.id)}">` +

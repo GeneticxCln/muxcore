@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="$(node -p "require('${ROOT_DIR}/package.json').version")"
+VERSION="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version)' "${ROOT_DIR}/package.json")"
 OUT_DIR="${ROOT_DIR}/release-artifacts"
 BIN_PATH="${ROOT_DIR}/ui/src-tauri/target/release/doc-iptv-control-center"
 ICON_PATH="${ROOT_DIR}/ui/src-tauri/icons/icon.png"
@@ -18,14 +18,15 @@ npm --prefix "${ROOT_DIR}" run build:kodi
 cp "${ROOT_DIR}/kodi/plugin.video.doc.iptv.zip" "${OUT_DIR}/plugin.video.doc.iptv.zip"
 
 echo "==> [3/6] Building Tauri 2 native desktop binary + .deb & .rpm packages..."
+rm -rf "${ROOT_DIR}/ui/src-tauri/target/release/bundle/deb" "${ROOT_DIR}/ui/src-tauri/target/release/bundle/rpm"
 (
   cd "${ROOT_DIR}/ui"
   npx tauri build --bundles deb,rpm
 )
 
 # Collect Tauri-built .deb and .rpm with clean, standardized filenames
-DEB_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/deb" -maxdepth 1 -name '*.deb' | head -n 1)"
-RPM_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/rpm" -maxdepth 1 -name '*.rpm' | head -n 1)"
+DEB_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/deb" -maxdepth 1 -name "*${VERSION}*.deb" | head -n 1)"
+RPM_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/rpm" -maxdepth 1 -name "*${VERSION}*.rpm" | head -n 1)"
 
 if [[ -n "${DEB_SRC}" && -f "${DEB_SRC}" ]]; then
   cp "${DEB_SRC}" "${OUT_DIR}/doc-iptv-control-center_${VERSION}_amd64.deb"
@@ -63,7 +64,7 @@ DESKTOP
 
 cat > "${ARCH_WORK}/PKGBUILD" <<PKGBUILD
 pkgname=doc-iptv-control-center
-pkgver=${VERSION}
+pkgver=${VERSION//-/.}
 pkgrel=1
 pkgdesc="OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)"
 arch=('x86_64')
@@ -100,7 +101,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
 install -m755 "$DIR/doc-iptv-control-center" "$HOME/.local/bin/doc-iptv-control-center"
 install -m644 "$DIR/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/doc-iptv-control-center.png"
-sed "s|^Exec=.*|Exec=$HOME/.local/bin/doc-iptv-control-center|" "$DIR/doc-iptv-control-center.desktop" > "$HOME/.local/share/applications/doc-iptv-control-center.desktop"
+BIN_ESCAPED="$(printf '%s\n' "$HOME/.local/bin/doc-iptv-control-center" | sed 's/[&|\\]/\\&/g')"
+sed "s|^Exec=.*|Exec=\"${BIN_ESCAPED}\"|" "$DIR/doc-iptv-control-center.desktop" > "$HOME/.local/share/applications/doc-iptv-control-center.desktop"
 echo "Installed Doc IPTV Control Center to ~/.local/bin/doc-iptv-control-center"
 INSTALLER
 chmod +x "${PORTABLE_DIR}/install-user.sh"
@@ -112,7 +114,7 @@ echo "    Built: doc-iptv-control-center-${VERSION}-linux-x86_64.tar.zst"
 # Portable server + pre-built UI archive
 tar --zstd -cf "${OUT_DIR}/stremio-doc-iptv-addon-${VERSION}-server.tar.zst" \
   -C "${ROOT_DIR}" \
-  package.json package-lock.json README.md src scripts doc/README.md ui/dist kodi/plugin.video.doc.iptv.zip
+  package.json package-lock.json README.md src scripts deploy doc/README.md ui/dist kodi/plugin.video.doc.iptv.zip
 echo "    Built: stremio-doc-iptv-addon-${VERSION}-server.tar.zst"
 
 echo "==> [6/6] Generating SHA256SUMS.txt..."

@@ -10,7 +10,7 @@ import {
   Upload
 } from 'lucide-react';
 import type { DocCleanJob, SseTickPayload } from '../types';
-import { apiFetch, fmtBytes, fmtRelativeTime, getApiBase } from '../lib/api';
+import { apiFetch, downloadWithAuth, fmtBytes, fmtRelativeTime } from '../lib/api';
 
 interface DocsToolsViewProps {
   sseTick: SseTickPayload | null;
@@ -47,14 +47,15 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
     try {
       const res = await apiFetch<AnalyticsDocsPayload>('/api/analytics');
       setData(res);
-      if (!selectedDoc && res.docFiles?.length) {
-        const first = res.docFiles.find((f) => f.name.toLowerCase() !== 'readme.md');
-        if (first) setSelectedDoc(first.name);
-      }
+      const selectable = (res.docFiles || []).filter((f) => f.name.toLowerCase() !== 'readme.md');
+      setSelectedDoc((cur) => {
+        if (cur && selectable.some((f) => f.name === cur)) return cur;
+        return selectable[0]?.name || '';
+      });
     } catch (err) {
       onToast((err as Error).message, 'bad');
     }
-  }, [onToast, selectedDoc]);
+  }, [onToast]);
 
   useEffect(() => {
     load();
@@ -151,9 +152,17 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
   };
 
   const job = sseTick?.docCleanJob || data?.docCleanJob;
-  const exportUrl = `${getApiBase()}/api/export/m3u?onePerChannel=${exportOnePer ? '1' : '0'}${
+  const exportEndpoint = `/api/export/m3u?onePerChannel=${exportOnePer ? '1' : '0'}${
     exportGenre ? `&genre=${encodeURIComponent(exportGenre)}` : ''
   }`;
+
+  const handleAuthDownload = async (endpoint: string, fallbackName: string) => {
+    try {
+      await downloadWithAuth(endpoint, fallbackName);
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -331,8 +340,10 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
 
         {job?.running && (
           <div className="rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-xs font-mono text-amber-300">
-            Scanning {job.inputFile} · {job.progress?.phase || 'running'} · {job.progress?.tested ?? 0}/
-            {job.progress?.total ?? 0} tested · {job.progress?.playable ?? 0} playable
+            Scanning {job.inputFile} · {job.progress?.phase || 'running'} ·{' '}
+            {job.progress?.httpCompleted ?? job.progress?.tested ?? 0}/
+            {job.progress?.totalQueued ?? job.progress?.total ?? 0} tested ·{' '}
+            {job.progress?.playableFound ?? job.progress?.playable ?? 0} playable
           </div>
         )}
 
@@ -354,12 +365,15 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
                       {fmtBytes(wf.size)} · {fmtRelativeTime(wf.mtime)}
                     </div>
                   </div>
-                  <a
-                    href={`${getApiBase()}/api/working-docs/${encodeURIComponent(wf.name)}/download`}
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 shrink-0"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAuthDownload(`/api/working-docs/${encodeURIComponent(wf.name)}/download`, wf.name)
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 shrink-0 cursor-pointer"
                   >
                     <Download className="w-3 h-3" /> Download
-                  </a>
+                  </button>
                 </div>
               ))}
             </div>
@@ -393,12 +407,13 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
             />
             One best stream per channel
           </label>
-          <a
-            href={exportUrl}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-black hover:bg-sky-400 transition"
+          <button
+            type="button"
+            onClick={() => handleAuthDownload(exportEndpoint, 'doc-iptv-live.m3u')}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-black hover:bg-sky-400 transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" /> Download M3U
-          </a>
+          </button>
         </section>
 
         <section className="rounded-xl border border-zinc-900 bg-[#090a0d] p-4 space-y-3">

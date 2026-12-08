@@ -65,6 +65,14 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
 
+  const formatForDraft = useCallback((raw: Record<string, unknown>) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw || {})) {
+      out[k] = Array.isArray(v) ? v.join(', ') : v;
+    }
+    return out;
+  }, []);
+
   const loadSettings = useCallback(async () => {
     try {
       const res = await apiFetch<{
@@ -73,11 +81,11 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
       }>('/api/settings');
       setSchema(res.schema || {});
       setValues(res.values || {});
-      setDraft(res.values || {});
+      setDraft(formatForDraft(res.values || {}));
     } catch (err) {
       onToast((err as Error).message, 'bad');
     }
-  }, [onToast]);
+  }, [formatForDraft, onToast]);
 
   const loadUpdater = useCallback(async () => {
     try {
@@ -106,15 +114,39 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     loadUpdater
   ]);
 
-  const saveKeys = async (payload: Record<string, unknown>, customMsg?: string) => {
+  const saveKeys = async (payload: Record<string, unknown>, customMsg?: string, partial = false) => {
     setSaving(true);
     try {
+      const normalizedPayload: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(payload)) {
+        const spec = schema[k];
+        const isCsv = Array.isArray(values[k]) || (spec && spec.type !== 'bool' && spec.type !== 'int' && spec.type !== 'enum');
+        if (isCsv && typeof v === 'string') {
+          normalizedPayload[k] = v
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+        } else {
+          normalizedPayload[k] = v;
+        }
+      }
       const res = await apiFetch<{ updatedKeys: string[]; values: Record<string, unknown> }>('/api/settings', {
         method: 'PUT',
-        json: payload
+        json: normalizedPayload
       });
       setValues(res.values);
-      setDraft(res.values);
+      const formattedNext = formatForDraft(res.values);
+      if (partial) {
+        setDraft((prev) => {
+          const merged = { ...prev };
+          for (const k of Object.keys(payload)) {
+            merged[k] = formattedNext[k];
+          }
+          return merged;
+        });
+      } else {
+        setDraft(formattedNext);
+      }
       onToast(
         customMsg ||
           (res.updatedKeys.length
@@ -166,7 +198,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     }
   };
 
-  const dirty = JSON.stringify(values) !== JSON.stringify(draft);
+  const dirty = JSON.stringify(formatForDraft(values)) !== JSON.stringify(draft);
   const q = filterText.trim().toLowerCase();
   const isUpdating = Boolean(updater?.updating || sseTick?.updater?.updating || applyingUpdate);
   const isChecking = Boolean(updater?.checking || checkingUpdate);
@@ -194,7 +226,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.2.0'}
+                  Current: v{updater?.currentVersion || '2.2.1'}
                 </span>
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
@@ -264,7 +296,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               onClick={() => {
                 const next = !draft.autoUpdateEnabled;
                 setDraft((p) => ({ ...p, autoUpdateEnabled: next }));
-                saveKeys({ autoUpdateEnabled: next }, `Automatic update checks ${next ? 'enabled' : 'disabled'}`);
+                saveKeys({ autoUpdateEnabled: next }, `Automatic update checks ${next ? 'enabled' : 'disabled'}`, true);
               }}
               className={`relative h-6 w-11 shrink-0 rounded-full transition cursor-pointer ${
                 draft.autoUpdateEnabled ? 'bg-emerald-500' : 'bg-zinc-800'
@@ -290,7 +322,8 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                 setDraft((p) => ({ ...p, autoUpdateInstall: next }));
                 saveKeys(
                   { autoUpdateInstall: next },
-                  `Unattended auto-install ${next ? 'enabled' : 'disabled'}`
+                  `Unattended auto-install ${next ? 'enabled' : 'disabled'}`,
+                  true
                 );
               }}
               className={`relative h-6 w-11 shrink-0 rounded-full transition cursor-pointer ${
@@ -320,7 +353,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                 onBlur={() => {
                   const val = Number(draft.autoUpdateIntervalHours ?? 6);
                   if (val !== values.autoUpdateIntervalHours) {
-                    saveKeys({ autoUpdateIntervalHours: val }, `Update check interval set to every ${val}h`);
+                    saveKeys({ autoUpdateIntervalHours: val }, `Update check interval set to every ${val}h`, true);
                   }
                 }}
                 className="w-16 rounded-md border border-white/[0.1] bg-black px-2 py-1 text-right font-mono text-xs text-zinc-100 outline-none focus:border-sky-500/60"
@@ -391,7 +424,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
             <span className="text-xs font-medium text-amber-300 mr-1">Unsaved changes</span>
           )}
           <button
-            onClick={() => setDraft(values)}
+            onClick={() => setDraft(formatForDraft(values))}
             disabled={!dirty}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black px-3 py-1.5 text-xs text-zinc-300 disabled:opacity-40 hover:bg-white/[0.05] cursor-pointer"
           >
@@ -484,9 +517,6 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                             setDraft((prev) => ({
                               ...prev,
                               [key]: e.target.value
-                                .split(',')
-                                .map((s) => s.trim())
-                                .filter(Boolean)
                             }))
                           }
                           placeholder="e.g. en, us, uk"

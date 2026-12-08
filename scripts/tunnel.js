@@ -38,7 +38,7 @@ const sshArgs = [
   '-o', 'IdentitiesOnly=yes',
   '-o', 'BatchMode=yes',
   '-o', 'StrictHostKeyChecking=accept-new',
-  '-o', `UserKnownHostsFile=${knownHostsPath}`,
+  '-o', `UserKnownHostsFile="${knownHostsPath.replaceAll('"', '\\"')}"`,
   '-o', 'ServerAliveInterval=30',
   '-o', 'ServerAliveCountMax=3',
   '-o', 'ExitOnForwardFailure=yes',
@@ -118,7 +118,7 @@ function shutdown(signal) {
   }
   console.log(`[tunnel] ${signal}: stopped`);
   setTimeout(() => {
-    if (activeChild && activeChild.exitCode === null && !activeChild.killed) {
+    if (activeChild && activeChild.exitCode === null && activeChild.signalCode === null) {
       try {
         activeChild.kill('SIGKILL');
       } catch {

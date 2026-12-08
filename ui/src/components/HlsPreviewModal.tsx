@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { AlertTriangle, Cpu, ExternalLink, Play, X } from 'lucide-react';
-import { apiFetch, getApiBase } from '../lib/api';
+import { apiFetch, getApiBase, getStoredToken } from '../lib/api';
 
 export interface PreviewTarget {
   kind: 'live' | 'movie' | 'episode';
@@ -23,36 +23,56 @@ export function HlsPreviewModal({ target, onClose, onToast }: HlsPreviewModalPro
   const [remuxLoading, setRemuxLoading] = useState(false);
   const [launching, setLaunching] = useState<'mpv' | 'vlc' | null>(null);
 
+  const targetId = target?.id || null;
+  const targetKind = target?.kind || null;
+
   useEffect(() => {
     setRemuxMode(false);
     setRemuxLoading(false);
-  }, [target?.id, target?.kind]);
+  }, [targetId, targetKind]);
+
+  const handleClose = useCallback(() => {
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
-    if (!target) return;
+    if (!targetId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [targetId, handleClose]);
+
+  useEffect(() => {
+    if (!targetId || !targetKind) return;
     setError(null);
     const video = videoRef.current;
     if (!video) return;
 
     const base = getApiBase();
-    const pass = encodeURIComponent(localStorage.getItem('doc_iptv_admin_token') || 'local');
+    const token = getStoredToken();
+    const pass = encodeURIComponent(token || 'local');
     const url =
-      target.kind === 'live'
+      targetKind === 'live'
         ? remuxMode
-          ? `${base}/api/preview/hls/${encodeURIComponent(target.id)}/index.m3u8`
-          : `${base}/live/local/${pass}/${encodeURIComponent(target.id)}.m3u8`
-        : target.kind === 'movie'
-          ? `${base}/movie/local/${pass}/${encodeURIComponent(target.id)}.mp4`
-          : `${base}/series/local/${pass}/${encodeURIComponent(target.id)}.mp4`;
+          ? `${base}/api/preview/hls/${encodeURIComponent(targetId)}/index.m3u8`
+          : `${base}/live/local/${pass}/${encodeURIComponent(targetId)}.m3u8`
+        : targetKind === 'movie'
+          ? `${base}/movie/local/${pass}/${encodeURIComponent(targetId)}.mp4`
+          : `${base}/series/local/${pass}/${encodeURIComponent(targetId)}.mp4`;
 
     let hls: Hls | null = null;
     if (remuxMode) setRemuxLoading(true);
 
-    if (target.kind === 'live' && Hls.isSupported()) {
+    if (targetKind === 'live' && Hls.isSupported()) {
       hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        maxBufferLength: 15
+        maxBufferLength: 15,
+        xhrSetup: (xhr) => {
+          if (token) xhr.setRequestHeader('x-admin-token', token);
+        }
       });
       hls.loadSource(url);
       hls.attachMedia(video);
@@ -85,28 +105,18 @@ export function HlsPreviewModal({ target, onClose, onToast }: HlsPreviewModalPro
       };
     }
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-
     return () => {
-      window.removeEventListener('keydown', onKey);
       if (hls) hls.destroy();
       if (video) {
         video.pause();
         video.removeAttribute('src');
         video.load();
       }
+      if (targetKind === 'live' && remuxMode) {
+        apiFetch(`/api/preview/hls/${encodeURIComponent(targetId)}`, { method: 'DELETE' }).catch(() => {});
+      }
     };
-  }, [target, remuxMode, onClose]);
-
-  const handleClose = () => {
-    if (target?.kind === 'live' && remuxMode) {
-      apiFetch(`/api/preview/hls/${encodeURIComponent(target.id)}`, { method: 'DELETE' }).catch(() => {});
-    }
-    onClose();
-  };
+  }, [targetId, targetKind, remuxMode]);
 
   if (!target) return null;
 

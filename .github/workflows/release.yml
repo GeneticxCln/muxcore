@@ -24,11 +24,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Resolve tag & version
         id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG:-$REF_NAME}"
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -59,6 +64,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Install Tauri 2 & packaging dependencies
         run: |
@@ -134,7 +141,8 @@ jobs:
           mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
           install -m755 "$DIR/doc-iptv-control-center" "$HOME/.local/bin/doc-iptv-control-center"
           install -m644 "$DIR/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/doc-iptv-control-center.png"
-          sed "s|^Exec=.*|Exec=$HOME/.local/bin/doc-iptv-control-center|" "$DIR/doc-iptv-control-center.desktop" > "$HOME/.local/share/applications/doc-iptv-control-center.desktop"
+          BIN_ESCAPED="$(printf '%s\n' "$HOME/.local/bin/doc-iptv-control-center" | sed 's/[&|\\]/\\&/g')"
+          sed "s|^Exec=.*|Exec=\"${BIN_ESCAPED}\"|" "$DIR/doc-iptv-control-center.desktop" > "$HOME/.local/share/applications/doc-iptv-control-center.desktop"
           echo "Installed Doc IPTV Control Center to ~/.local/bin/doc-iptv-control-center"
           INSTALLER
           chmod +x "${PKG_DIR}/install-user.sh"
@@ -144,7 +152,7 @@ jobs:
 
           # Portable Node.js server + pre-built OLED UI archive
           tar --zstd -cf "release-artifacts/stremio-doc-iptv-addon-${VERSION}-server.tar.zst" \
-            package.json package-lock.json README.md src scripts doc/README.md ui/dist kodi/plugin.video.doc.iptv.zip
+            package.json package-lock.json README.md src scripts deploy doc/README.md ui/dist kodi/plugin.video.doc.iptv.zip
 
           # Stage raw binary + icon for the Arch makepkg job
           mkdir -p arch-inputs
@@ -180,7 +188,7 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          pacman -Sy --noconfirm base-devel zstd
+          pacman -Syu --noconfirm base-devel zstd
           useradd -m builder
           chmod +x /tmp/arch-build/doc-iptv-control-center
 
@@ -198,7 +206,7 @@ jobs:
 
           cat > /tmp/arch-build/PKGBUILD <<PKGBUILD
           pkgname=doc-iptv-control-center
-          pkgver=${VERSION}
+          pkgver=${VERSION//-/.}
           pkgrel=1
           pkgdesc="OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)"
           arch=('x86_64')

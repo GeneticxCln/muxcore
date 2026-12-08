@@ -80,14 +80,15 @@ export function ScansView({ status, onToast }: ScansViewProps) {
       return JSON.parse(s.expansion_diagnostics) as {
         budget?: number;
         uniqueEntriesDiscovered?: number;
-        totalEntriesKept?: number;
-        playlistsExpanded?: number;
-        perPlaylist?: Array<{
-          url?: string;
+        entriesExtracted?: number;
+        entriesSelected?: number;
+        playlistsDiscovered?: number;
+        limitedPlaylists?: Array<{
           host?: string;
-          discovered?: number;
-          kept?: number;
-          error?: string;
+          entriesSeen?: number;
+          parseLimit?: number;
+          truncated?: boolean;
+          parseCapped?: boolean;
         }>;
       };
     } catch {
@@ -284,24 +285,22 @@ export function ScansView({ status, onToast }: ScansViewProps) {
               <tr className="border-b border-white/[0.06] text-[11px] uppercase tracking-wider text-zinc-500">
                 <th className="px-4 py-2.5">Provider</th>
                 <th className="px-3 py-2.5 text-right">Active Ch</th>
-                <th className="px-3 py-2.5 text-right">Active Streams</th>
-                <th className="px-4 py-2.5 text-right">Total Indexed</th>
+                <th className="px-4 py-2.5 text-right">Active Streams</th>
               </tr>
             </thead>
             <tbody id="providersBody" className="divide-y divide-white/[0.05]">
               {providers.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
+                  <td colSpan={3} className="px-4 py-8 text-center text-zinc-500">
                     No provider metrics yet
                   </td>
                 </tr>
               ) : (
                 providers.map((p, i) => (
-                  <tr key={i} className="hover:bg-white/[0.02]">
-                    <td className="px-4 py-2.5 font-mono text-zinc-200 truncate max-w-[220px]">{p.provider}</td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-400">{fmtNum(p.active_channels)}</td>
-                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-sky-300">{fmtNum(p.active_sources)}</td>
-                    <td className="px-4 py-2.5 text-right font-mono tabular-nums text-zinc-500">{fmtNum(p.total_sources)}</td>
+                  <tr key={p.hostname || i} className="hover:bg-white/[0.02]">
+                    <td className="px-4 py-2.5 font-mono text-zinc-200 truncate max-w-[220px]">{p.hostname}</td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-400">{fmtNum(p.activeChannels)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono tabular-nums text-sky-300">{fmtNum(p.activeStreams)}</td>
                   </tr>
                 ))
               )}
@@ -325,16 +324,16 @@ export function ScansView({ status, onToast }: ScansViewProps) {
               {latestExpansion ? (
                 <>
                   <tr>
-                    <td className="py-2 text-zinc-400">Playlists Expanded</td>
-                    <td className="py-2 text-right font-mono text-zinc-200">{fmtNum(latestExpansion.playlistsExpanded)}</td>
+                    <td className="py-2 text-zinc-400">Playlists Discovered</td>
+                    <td className="py-2 text-right font-mono text-zinc-200">{fmtNum(latestExpansion.playlistsDiscovered)}</td>
                   </tr>
                   <tr>
                     <td className="py-2 text-zinc-400">Unique Discovered</td>
                     <td className="py-2 text-right font-mono text-sky-300">{fmtNum(latestExpansion.uniqueEntriesDiscovered)}</td>
                   </tr>
                   <tr>
-                    <td className="py-2 text-zinc-400">Total Kept</td>
-                    <td className="py-2 text-right font-mono text-emerald-400">{fmtNum(latestExpansion.totalEntriesKept)}</td>
+                    <td className="py-2 text-zinc-400">Total Extracted</td>
+                    <td className="py-2 text-right font-mono text-emerald-400">{fmtNum(latestExpansion.entriesExtracted)}</td>
                   </tr>
                 </>
               ) : (
@@ -346,14 +345,18 @@ export function ScansView({ status, onToast }: ScansViewProps) {
               )}
             </tbody>
           </table>
-          {(latestExpansion?.perPlaylist || []).length > 0 && (
+          {(latestExpansion?.limitedPlaylists || []).length > 0 && (
             <div className="max-h-44 overflow-y-auto border-t border-white/[0.06] pt-2">
               <table className="w-full text-left text-[11px] font-mono">
                 <tbody id="expansionPlaylistsBody" className="divide-y divide-white/[0.04]">
-                  {latestExpansion!.perPlaylist!.map((pl, idx) => (
+                  {latestExpansion!.limitedPlaylists!.map((pl, idx) => (
                     <tr key={idx}>
-                      <td className="py-1.5 text-zinc-300 truncate max-w-[200px]">{pl.host || pl.url || 'playlist'}</td>
-                      <td className="py-1.5 text-right text-emerald-400">{fmtNum(pl.kept)} kept</td>
+                      <td className="py-1.5 text-zinc-300 truncate max-w-[200px]">{pl.host || 'playlist'}</td>
+                      <td className="py-1.5 text-right text-amber-300">
+                        {fmtNum(pl.entriesSeen)} seen
+                        {pl.parseLimit ? ` / cap ${fmtNum(pl.parseLimit)}` : ''}
+                        {pl.truncated ? ' · truncated' : pl.parseCapped ? ' · capped' : ''}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

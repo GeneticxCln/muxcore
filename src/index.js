@@ -15,6 +15,7 @@ import { createApp } from './server/index.js';
 import { regenerateDoc } from './docRegenerator.js';
 import { generateWorkingDocsFromDb } from './docCleaner.js';
 import { AutoUpdater } from './updater.js';
+import { WebRemuxManager } from './server/webRemux.js';
 
 export function startAddonServer(env = process.env) {
   const config = loadConfig(env);
@@ -108,7 +109,13 @@ export function startAddonServer(env = process.env) {
   if (config.dbPath !== ':memory:') {
     updater.startScheduler();
   }
-  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod, epg, updater });
+  const webRemux = new WebRemuxManager({
+    config,
+    logActivity: (msg, level) => {
+      try { repo.appendActivity(msg, level); } catch { /* ignore */ }
+    }
+  });
+  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod, epg, updater, webRemux });
   const app = createApp({ repo, config, scanner, dashboardRouter, vod, epg });
 
   const server = http.createServer(app);
@@ -237,15 +244,26 @@ export function startAddonServer(env = process.env) {
       clearTimeout(watchTimer);
       if (intervalTimer) clearInterval(intervalTimer);
       updater.stopScheduler();
+      webRemux.stopAll({ sync: true });
+      process.off('SIGINT', onSigInt);
+      process.off('SIGTERM', onSigTerm);
       if (watcher) watcher.close();
       if (vodWatcher) vodWatcher.close();
       scanner.abort?.();
       killAllPlaybackChildren();
       if (scanner.inFlightPromise) {
-        await Promise.race([
-          scanner.inFlightPromise.catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 3000))
-        ]);
+        let scanWaitTimer;
+        try {
+          await Promise.race([
+            scanner.inFlightPromise.catch(() => {}),
+            new Promise((resolve) => {
+              scanWaitTimer = setTimeout(resolve, 3000);
+              scanWaitTimer.unref?.();
+            })
+          ]);
+        } finally {
+          clearTimeout(scanWaitTimer);
+        }
       }
       await closePinnedAgent().catch(() => {});
       await new Promise((resolve) => {
@@ -275,8 +293,10 @@ export function startAddonServer(env = process.env) {
     return shutdownPromise;
   };
 
-  process.once('SIGINT', () => shutdown('SIGINT', { exitProcess: true }));
-  process.once('SIGTERM', () => shutdown('SIGTERM', { exitProcess: true }));
+  const onSigInt = () => shutdown('SIGINT', { exitProcess: true });
+  const onSigTerm = () => shutdown('SIGTERM', { exitProcess: true });
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
 
   return { server, db, repo, scanner, vod, vodWatcher, config, shutdown };
 }

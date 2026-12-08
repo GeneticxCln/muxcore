@@ -749,10 +749,12 @@ export class VodStore {
 
     const idx = this._ensureIndex()[kind];
     if (!idx) return [];
-    const combined = [...idx.regular.all, ...idx.adult.all];
-    const filtered = category ? combined.filter((i) => (i.group || (i.isAdult ? '18+ Adult' : 'General')) === category) : combined;
-    return filtered.map((item, i) => ({
-      numId: i + 1,
+    const combined = [...idx.regular.all, ...idx.adult.all].map((item, i) => ({ item, numId: i + 1 }));
+    const filtered = category
+      ? combined.filter(({ item }) => (item.group || (item.isAdult ? '18+ Adult' : 'General')) === category)
+      : combined;
+    return filtered.map(({ item, numId }) => ({
+      numId,
       id: item.id,
       name: item.name,
       group: item.group || (item.isAdult ? '18+ Adult' : 'General'),

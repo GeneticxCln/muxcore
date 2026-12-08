@@ -1,50 +1,74 @@
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    Manager, RunEvent,
 };
 
-fn ensure_addon_running() {
-    if TcpStream::connect_timeout(
-        &"127.0.0.1:7000".parse().unwrap(),
-        Duration::from_millis(350),
-    )
-    .is_ok()
-    {
-        return;
-    }
+static STOPPED_ONCE: AtomicBool = AtomicBool::new(false);
 
-    // Best-effort auto-start of the local user systemd service if stopped
-    let _ = Command::new("systemctl")
-        .args(["--user", "start", "stremio-doc-addon.service"])
-        .status();
+fn configured_port() -> u16 {
+    std::env::var("PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|&p| p >= 1)
+        .unwrap_or(7000)
+}
 
-    for _ in 0..16 {
-        if TcpStream::connect_timeout(
-            &"127.0.0.1:7000".parse().unwrap(),
-            Duration::from_millis(250),
-        )
-        .is_ok()
-        {
+fn port_open(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+fn wait_for_port(port: u16) {
+    for _ in 0..32 {
+        if port_open(port) {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
 }
 
+fn start_backend_services() {
+    let port = configured_port();
+    if !port_open(port) {
+        let _ = Command::new("systemctl")
+            .args(["--user", "start", "stremio-doc-addon.service"])
+            .status();
+        wait_for_port(port);
+    }
+}
+
+fn stop_backend_services() {
+    if STOPPED_ONCE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = Command::new("systemctl")
+        .args([
+            "--user",
+            "stop",
+            "stremio-doc-addon.service",
+            "stremio-doc-proxy.service",
+            "stremio-doc-tunnel.service",
+        ])
+        .status();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    ensure_addon_running();
+    // Server starts ONLY when the user opens the Control Center app
+    start_backend_services();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             let show_i = MenuItem::with_id(app, "show", "Open Control Center", true, None::<&str>)?;
-            let restart_i = MenuItem::with_id(app, "restart_svc", "Restart Addon Service", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &restart_i, &quit_i])?;
+            let hide_i = MenuItem::with_id(app, "hide", "Hide to Tray (Keep Running)", true, None::<&str>)?;
+            let restart_i = MenuItem::with_id(app, "restart_svc", "Restart Server", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit & Stop Server", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &restart_i, &quit_i])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -52,16 +76,30 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
                             let _ = window.show();
                             let _ = window.set_focus();
                         }
                     }
+                    "hide" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.hide();
+                        }
+                    }
                     "restart_svc" => {
-                        let _ = Command::new("systemctl")
-                            .args(["--user", "restart", "stremio-doc-addon.service"])
-                            .spawn();
+                        let app_handle = app.clone();
+                        std::thread::spawn(move || {
+                            let _ = Command::new("systemctl")
+                                .args(["--user", "restart", "stremio-doc-addon.service"])
+                                .status();
+                            wait_for_port(configured_port());
+                            if let Some(window) = app_handle.get_webview_window("main") {
+                                let _ = window.eval("window.location.reload()");
+                            }
+                        });
                     }
                     "quit" => {
+                        stop_backend_services();
                         app.exit(0);
                     }
                     _ => {}
@@ -75,6 +113,7 @@ pub fn run() {
                     {
                         let app = tray.app_handle();
                         if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
                             let _ = window.show();
                             let _ = window.set_focus();
                         }
@@ -88,6 +127,12 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Doc IPTV Control Center");
+        .build(tauri::generate_context!())
+        .expect("error while building Doc IPTV Control Center");
+
+    app.run(|_app_handle, event| {
+        if let RunEvent::Exit = event {
+            stop_backend_services();
+        }
+    });
 }

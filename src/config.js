@@ -76,7 +76,7 @@ export function loadConfig(env = process.env) {
     // Grouping & Stremio
     addonId: env.ADDON_ID || 'local.doc.iptv.addon',
     addonName: env.ADDON_NAME || 'Doc M3U IPTV',
-    addonVersion: '2.2.0',
+    addonVersion: '2.2.1',
     idPrefix: env.ID_PREFIX || 'docsrc_',
     groupingMode,
     catalogPageSize: parseIntClamped(env.CATALOG_PAGE_SIZE, 100, 10, 200),

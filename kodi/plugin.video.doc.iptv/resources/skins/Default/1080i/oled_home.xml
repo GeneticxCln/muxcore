@@ -177,7 +177,8 @@
       <texturenofocus>oled_sidebar.png</texturenofocus>
       <label>Filter by Genre...</label>
       <onup>204</onup>
-      <ondown>206</ondown>
+      <ondown condition="Control.IsVisible(206)">206</ondown>
+      <ondown>207</ondown>
       <onright>500</onright>
     </control>
 
@@ -223,7 +224,8 @@
       <texturefocus>oled_focus.png</texturefocus>
       <texturenofocus>oled_sidebar.png</texturenofocus>
       <label>Add-on Settings</label>
-      <onup>206</onup>
+      <onup condition="Control.IsVisible(206)">206</onup>
+      <onup>205</onup>
       <ondown>208</ondown>
       <onright>500</onright>
     </control>

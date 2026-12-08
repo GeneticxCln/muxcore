@@ -35,12 +35,13 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onToast }: So
 
   useEffect(() => {
     if (initialFilter) {
-      if (initialFilter.stage !== undefined) setStage(initialFilter.stage);
-      if (initialFilter.activeOnly !== undefined) setActiveOnly(initialFilter.activeOnly);
-      if (initialFilter.errorFilter !== undefined) setErrorFilter(initialFilter.errorFilter);
+      setStage(initialFilter.stage || '');
+      setActiveOnly(Boolean(initialFilter.activeOnly));
+      setErrorFilter(initialFilter.errorFilter || '');
       setPage(1);
+      onClearInitialFilter?.();
     }
-  }, [initialFilter]);
+  }, [initialFilter, onClearInitialFilter]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -54,7 +55,11 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onToast }: So
     setLoading(true);
     try {
       const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-      if (stage) qs.set('stage', stage);
+      if (stage === 'iptv_playlist') {
+        qs.set('sourceType', 'iptv_playlist');
+      } else if (stage) {
+        qs.set('stage', stage);
+      }
       if (activeOnly) qs.set('activeOnly', '1');
       if (errorFilter) qs.set('errorFilter', errorFilter);
       if (debouncedSearch) qs.set('search', debouncedSearch);
@@ -108,7 +113,7 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onToast }: So
   const stageTone = (st: string) => {
     if (st === 'playable') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
     if (st === 'valid_media') return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
-    if (st === 'iptv_playlist') return 'bg-purple-500/15 text-purple-300 border-purple-500/30';
+    if (st === 'iptv_playlist' || st === 'valid_playlist') return 'bg-purple-500/15 text-purple-300 border-purple-500/30';
     if (st === 'dead') return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
     return 'bg-zinc-900 text-zinc-400 border-zinc-800';
   };

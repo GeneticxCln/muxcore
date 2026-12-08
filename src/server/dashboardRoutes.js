@@ -221,10 +221,11 @@ const VOD_CATALOG_MAP = {
  * Localhost smart command-center dashboard and protected control routes.
  * Intentionally does NOT emit wildcard Access-Control-Allow-Origin headers.
  */
-export function createDashboardRouter({ repo, scanner, config, vod = null, epg = null, updater = null }) {
+export function createDashboardRouter({ repo, scanner, config, vod = null, epg = null, updater = null, webRemux = null }) {
   const router = express.Router();
   const controlGuard = requireControlAuth(config);
   const apiReadGuard = requireDashboardReadAuth(config);
+  const sseReadGuard = requireDashboardReadAuth(config, { allowQueryToken: true });
   const htmlGuard = requireDashboardReadAuth(config, { allowHtmlShellWhenTokenSet: true });
 
   const logActivity = (message, level = 'info') => {
@@ -250,8 +251,8 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
   const uiDistDir = path.join(config.rootDir, 'ui', 'dist');
   const uiIndexPath = path.join(uiDistDir, 'index.html');
 
-  // Serve built React/Vite Control Center static assets (JS/CSS/icons) when present
-  router.use('/assets', apiReadGuard, express.static(path.join(uiDistDir, 'assets'), { maxAge: '1d' }));
+  // Serve built React/Vite Control Center static assets (JS/CSS/icons) when present (htmlGuard allows login shell to load remotely)
+  router.use('/assets', htmlGuard, express.static(path.join(uiDistDir, 'assets'), { maxAge: '1d' }));
 
   router.get('/', htmlGuard, (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -393,10 +394,11 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     const genre = typeof req.query.genre === 'string' && req.query.genre ? req.query.genre : null;
     const search = typeof req.query.search === 'string' && req.query.search ? req.query.search : null;
     const includeHidden = req.query.includeHidden === '1' || req.query.includeHidden === 'true';
+    const favoritesOnly = req.query.favoritesOnly === '1' || req.query.favoritesOnly === 'true';
     const page = Number.parseInt(req.query.page, 10) || 1;
     const pageSize = Number.parseInt(req.query.pageSize, 10) || 24;
 
-    const result = repo.queryChannelsPaginated({ genre, search, page, pageSize, includeHidden });
+    const result = repo.queryChannelsPaginated({ genre, search, page, pageSize, includeHidden, favoritesOnly });
     res.json({
       ...result,
       genres: repo.getActiveGenres(),
@@ -862,14 +864,7 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
 
   const activeUpdater = updater || new AutoUpdater({ config, logActivity });
   const xmltvService = new XmltvService({ repo, config, logActivity });
-  const webRemux = new WebRemuxManager({ config, logActivity });
-
-  // Serve standard XMLTV EPG feed for Kodi / IPTVnator / Plex / Jellyfin
-  router.get('/xmltv.php', apiReadGuard, (_req, res) => {
-    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.send(xmltvService.buildXmltvDocument());
-  });
+  const activeWebRemux = webRemux || new WebRemuxManager({ config, logActivity });
 
   // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload, Updater, Relay, XMLTV, Web-Remux)
   router.use(createControlCenterRouter({
@@ -879,8 +874,9 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     vod,
     updater: activeUpdater,
     xmltv: xmltvService,
-    webRemux,
+    webRemux: activeWebRemux,
     apiReadGuard,
+    sseReadGuard,
     controlGuard,
     logActivity,
     getDocCleanJob: () => ({ ...docCleanJob }),

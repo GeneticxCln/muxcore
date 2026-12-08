@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=@PROJECT_ROOT@
 Environment="VOD_MIN_SPEED_KBPS=350"
-ExecStart=@NODE_BIN@ scripts/import-vod.js --refresh
+ExecStart="@NODE_BIN@" scripts/import-vod.js --refresh
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=30min

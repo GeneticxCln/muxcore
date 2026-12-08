@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Film, Play, Search, Tv, X } from 'lucide-react';
 import type { VodItem } from '../types';
 import { apiFetch, fmtNum } from '../lib/api';
@@ -34,6 +34,7 @@ export function VodView({ onPreview, onToast }: VodViewProps) {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [seriesModal, setSeriesModal] = useState<{ item: VodItem; loading: boolean; meta: SeriesMeta | null } | null>(null);
+  const seriesReqIdRef = useRef(0);
   const pageSize = 24;
 
   useEffect(() => {
@@ -85,12 +86,20 @@ export function VodView({ onPreview, onToast }: VodViewProps) {
     }
   };
 
+  const closeSeries = () => {
+    seriesReqIdRef.current += 1;
+    setSeriesModal(null);
+  };
+
   const openSeries = async (item: VodItem) => {
+    const reqId = ++seriesReqIdRef.current;
     setSeriesModal({ item, loading: true, meta: null });
     try {
       const res = await apiFetch<{ meta: SeriesMeta }>(`/api/vod/series/${encodeURIComponent(item.id)}`);
+      if (seriesReqIdRef.current !== reqId) return;
       setSeriesModal({ item, loading: false, meta: res.meta });
     } catch (err) {
+      if (seriesReqIdRef.current !== reqId) return;
       onToast((err as Error).message, 'bad');
       setSeriesModal({ item, loading: false, meta: null });
     }
@@ -271,7 +280,7 @@ export function VodView({ onPreview, onToast }: VodViewProps) {
       {seriesModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
-          onClick={() => setSeriesModal(null)}
+          onClick={closeSeries}
         >
           <div
             className="w-full max-w-2xl max-h-[82vh] flex flex-col rounded-xl border border-zinc-800 bg-[#090a0d] overflow-hidden"
@@ -282,7 +291,7 @@ export function VodView({ onPreview, onToast }: VodViewProps) {
                 <h3 className="text-sm font-semibold text-zinc-100 truncate">{seriesModal.item.name}</h3>
                 <p className="text-xs text-zinc-500">{seriesModal.item.group}</p>
               </div>
-              <button onClick={() => setSeriesModal(null)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
+              <button onClick={closeSeries} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>

@@ -1,6 +1,6 @@
 [package]
 name = "doc-iptv-control-center"
-version = "2.2.0"
+version = "2.2.1"
 description = "Doc M3U IPTV — Native OLED Control Center"
 authors = ["Doc M3U IPTV"]
 edition = "2021"

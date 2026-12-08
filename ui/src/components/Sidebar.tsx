@@ -64,7 +64,7 @@ export function Sidebar({
   const portalsCount = status?.vod?.portals ?? 0;
   const sourcesTotal = status?.counts?.total_sources ?? 0;
   const healthOverall = status?.health?.overall;
-  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.2.0';
+  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.2.1';
   const hasUpdate = Boolean(updater?.updateAvailable);
 
   const groups: NavGroup[] = [

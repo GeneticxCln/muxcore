@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=@PROJECT_ROOT@
-ExecStart=@NODE_BIN@ src/index.js
+ExecStart="@NODE_BIN@" src/index.js
 Environment="PORT=@ADDON_PORT@"
 Environment="MIN_LIVE_HEIGHT=720"
 Environment="ENABLE_STREAM_RELAY=true"

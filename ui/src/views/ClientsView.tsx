@@ -1,6 +1,6 @@
 import { Copy, Download, ExternalLink, MonitorPlay, RadioTower, Tv, Zap } from 'lucide-react';
 import type { StatusResponse } from '../types';
-import { copyToClipboard, fmtNum, getApiBase, getBootstrapMeta } from '../lib/api';
+import { copyToClipboard, downloadWithAuth, fmtNum, getBootstrapMeta, getStoredToken } from '../lib/api';
 
 interface ClientsViewProps {
   status: StatusResponse | null;
@@ -9,10 +9,13 @@ interface ClientsViewProps {
 
 export function ClientsView({ status, onToast }: ClientsViewProps) {
   const meta = getBootstrapMeta();
-  const base = getApiBase() || meta.serverBase;
+  const storedToken = getStoredToken();
+  const xtreamPass = storedToken || 'local';
   const xtreamHost = meta.serverBase;
-  const m3uUrl = `${meta.serverBase}/get.php?username=local&password=local&type=m3u_plus&output=ts`;
-  const xmltvUrl = `${meta.serverBase}/xmltv.php`;
+  const m3uUrl = `${meta.serverBase}/get.php?username=local&password=${encodeURIComponent(xtreamPass)}&type=m3u_plus&output=ts`;
+  const xmltvUrl = storedToken
+    ? `${meta.serverBase}/xmltv.php?username=local&password=${encodeURIComponent(storedToken)}`
+    : `${meta.serverBase}/xmltv.php`;
   const tunnelUrl = status?.tunnel?.manifestUrl || null;
 
   const copy = async (val: string, label: string) => {
@@ -83,12 +86,19 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
           </div>
 
           <div className="space-y-2">
-            <a
-              href={`${base}/api/kodi-addon.zip`}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-black hover:bg-emerald-400 transition"
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await downloadWithAuth('/api/kodi-addon.zip', 'plugin.video.doc.iptv.zip');
+                } catch (err) {
+                  onToast((err as Error).message, 'bad');
+                }
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-black hover:bg-emerald-400 transition cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" /> Download plugin.video.doc.iptv.zip
-            </a>
+            </button>
             <button
               onClick={() => copy('plugin://plugin.video.doc.iptv/?action=live', 'Kodi Widget Path')}
               className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-black py-1.5 text-xs text-zinc-300 hover:bg-zinc-900 cursor-pointer"

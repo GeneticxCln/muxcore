@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -32,6 +32,7 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
   const [selectedUnit, setSelectedUnit] = useState('stremio-doc-addon.service');
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
+  const logsReqIdRef = useRef(0);
 
   const loadServices = useCallback(async () => {
     try {
@@ -44,16 +45,19 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
 
   const loadLogs = useCallback(
     async (unit: string) => {
+      const reqId = ++logsReqIdRef.current;
       setLogsLoading(true);
       try {
         const res = await apiFetch<{ lines: string[] }>(
           `/api/services/${encodeURIComponent(unit)}/logs?lines=100`
         );
+        if (logsReqIdRef.current !== reqId) return;
         setLogLines(res.lines || []);
       } catch (err) {
+        if (logsReqIdRef.current !== reqId) return;
         setLogLines([`Error fetching logs: ${(err as Error).message}`]);
       } finally {
-        setLogsLoading(false);
+        if (logsReqIdRef.current === reqId) setLogsLoading(false);
       }
     },
     []
@@ -253,7 +257,7 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
           {activity.map((a, i) => (
             <div key={a.id ?? i} className="flex items-center justify-between gap-3 text-xs py-1.5 border-b border-zinc-900/60">
               <span className="text-zinc-300">{a.message}</span>
-              <span className="font-mono text-[10px] text-zinc-500 shrink-0">{fmtRelativeTime(a.ts)}</span>
+              <span className="font-mono text-[10px] text-zinc-500 shrink-0">{fmtRelativeTime(a.at)}</span>
             </div>
           ))}
         </div>

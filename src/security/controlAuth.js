@@ -54,11 +54,12 @@ function isSameLocalOrigin(originHeader, hostHeader) {
   }
 }
 
-function extractSuppliedToken(req) {
+function extractSuppliedToken(req, { allowQueryToken = false } = {}) {
   const auth = req.headers.authorization || '';
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   const headerToken = req.headers['x-admin-token'] || '';
-  return bearer || headerToken;
+  const queryToken = allowQueryToken && typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+  return bearer || headerToken || queryToken;
 }
 
 function checkSameOriginHeaders(req, res) {
@@ -82,7 +83,7 @@ function checkSameOriginHeaders(req, res) {
  * - Loopback clients are permitted without a token for seamless localhost UI usage.
  * - Non-loopback clients require ADMIN_TOKEN (401) when configured, or are rejected (403) when unset.
  */
-export function requireDashboardReadAuth(config, { allowHtmlShellWhenTokenSet = false } = {}) {
+export function requireDashboardReadAuth(config, { allowHtmlShellWhenTokenSet = false, allowQueryToken = false } = {}) {
   return (req, res, next) => {
     if (!checkSameOriginHeaders(req, res)) return;
 
@@ -101,7 +102,7 @@ export function requireDashboardReadAuth(config, { allowHtmlShellWhenTokenSet = 
       return;
     }
 
-    const supplied = extractSuppliedToken(req);
+    const supplied = extractSuppliedToken(req, { allowQueryToken });
     if (!supplied || !safeCompare(supplied, config.adminToken)) {
       res.status(401).json({ error: 'Valid admin token required' });
       return;

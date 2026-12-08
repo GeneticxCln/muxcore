@@ -66,10 +66,9 @@ export interface ScanRecord {
 }
 
 export interface ProviderBreakdownItem {
-  provider: string;
-  active_channels: number;
-  active_sources: number;
-  total_sources: number;
+  hostname: string;
+  activeChannels: number;
+  activeStreams: number;
 }
 
 export interface HostStatItem {
@@ -84,7 +83,7 @@ export interface HostStatItem {
 
 export interface ActivityEntry {
   id?: number;
-  ts: string;
+  at: string;
   level: 'ok' | 'info' | 'warn' | 'bad';
   message: string;
 }
@@ -298,7 +297,15 @@ export interface DocCleanJob {
   inputFile: string | null;
   format: string;
   startedAt: string | null;
-  progress: { phase?: string; tested?: number; total?: number; playable?: number } | null;
+  progress: {
+    phase?: string;
+    totalQueued?: number;
+    httpCompleted?: number;
+    playableFound?: number;
+    tested?: number;
+    total?: number;
+    playable?: number;
+  } | null;
   lastResult: {
     outputFile?: string;
     inputFile?: string;
@@ -327,10 +334,10 @@ export interface ChannelItem {
 }
 
 export interface GroupStat {
-  group_name: string;
-  channel_count: number;
-  hidden_count: number;
-  is_hidden: boolean;
+  group: string;
+  channels: number;
+  streams: number;
+  hidden: boolean;
 }
 
 export interface VodItem {

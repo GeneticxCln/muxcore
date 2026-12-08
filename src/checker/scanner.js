@@ -96,7 +96,19 @@ export class SourceScanner {
   }
 
   getLiveProgress() {
-    return { ...this.liveProgress };
+    const p = this.liveProgress;
+    const elapsedSec = p.startedAt ? Math.max(0.5, (Date.now() - Date.parse(p.startedAt)) / 1000) : 0;
+    const tested = p.httpCompleted || 0;
+    const total = p.totalQueued || 0;
+    const playable = p.playableFound || 0;
+    return {
+      ...p,
+      tested,
+      total,
+      playable,
+      dead: Math.max(0, tested - playable),
+      linksPerSec: p.running && elapsedSec > 0 ? Number((tested / elapsedSec).toFixed(1)) : 0
+    };
   }
 
   abort() {

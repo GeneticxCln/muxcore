@@ -193,18 +193,25 @@ export function isIpAllowed(ip, options = {}) {
   const trustedCidrs = (options.trustedPrivateCidrs || []).map(parseCidr).filter(Boolean);
   const explicitlyTrusted = trustedCidrs.some((c) => ipMatchesCidr(ip, c));
 
-  // Unwrap IPv4-embedded IPv6 prefixes so ::ffff:127.0.0.1, NAT64, and 6to4 forms cannot bypass IPv4 blocks.
+  // Unwrap IPv4-embedded IPv6 prefixes so ::ffff:127.0.0.1, ::/96, NAT64, and 6to4 forms cannot bypass IPv4 blocks.
   let embeddedV4 = null;
+  let forceIpv6Blocklist = false;
   if (version === 6) {
     if (
       ipMatchesCidr(ip, IPV4_MAPPED_V6) ||
       ipMatchesCidr(ip, IPV4_TRANSLATED_V6) ||
-      ipMatchesCidr(ip, NAT64_WELL_KNOWN) ||
-      ipMatchesCidr(ip, NAT64_LOCAL_USE)
+      ipMatchesCidr(ip, NAT64_WELL_KNOWN)
     ) {
       embeddedV4 = extractEmbeddedIpv4(ip);
+    } else if (ipMatchesCidr(ip, NAT64_LOCAL_USE)) {
+      embeddedV4 = extractEmbeddedIpv4(ip);
+      forceIpv6Blocklist = true;
     } else if (ipMatchesCidr(ip, SIXTOFOUR_V6)) {
       embeddedV4 = extractEmbeddedIpv4(ip, { from6to4: true });
+      forceIpv6Blocklist = true;
+    } else if (ip !== '::' && ip !== '::1' && ipMatchesCidr(ip, parseCidr('::/96'))) {
+      embeddedV4 = extractEmbeddedIpv4(ip);
+      forceIpv6Blocklist = true;
     }
   }
 
@@ -218,7 +225,10 @@ export function isIpAllowed(ip, options = {}) {
 
   if (explicitlyTrusted) return { allowed: true };
 
-  if (embeddedV4 !== null) return isIpAllowed(embeddedV4, options);
+  if (embeddedV4 !== null) {
+    const v4Check = isIpAllowed(embeddedV4, options);
+    if (!v4Check.allowed || !forceIpv6Blocklist) return v4Check;
+  }
 
   if (options.allowPrivateHosts) return { allowed: true };
 

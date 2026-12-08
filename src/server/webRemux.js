@@ -14,7 +14,7 @@ export class WebRemuxManager {
   constructor({ config, logActivity = null }) {
     this.config = config;
     this.logActivity = logActivity;
-    // Map<sourceId, { dir, proc, lastTouch, readyPromise }>
+    // Map<sourceId, { dir, proc, lastTouch, readyPromise, cancelPoll }>
     this.sessions = new Map();
     this.sweeper = setInterval(() => this._sweepIdle(), 8000);
     this.sweeper.unref?.();
@@ -29,25 +29,39 @@ export class WebRemuxManager {
     }
   }
 
-  stop(sourceId) {
+  stop(sourceId, { sync = false } = {}) {
     const key = String(sourceId);
     const s = this.sessions.get(key);
     if (!s) return;
     this.sessions.delete(key);
     try {
+      s.cancelPoll?.();
+    } catch {
+      // ignore
+    }
+    try {
       s.proc.kill('SIGTERM');
     } catch {
       // ignore
     }
-    setTimeout(() => {
+    if (sync) {
+      try { s.proc.kill('SIGKILL'); } catch { /* ignore */ }
       try { fs.rmSync(s.dir, { recursive: true, force: true }); } catch { /* ignore */ }
-    }, 500).unref?.();
+      return;
+    }
+    const killTimer = setTimeout(() => {
+      if (s.proc.exitCode === null && s.proc.signalCode === null) {
+        try { s.proc.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+      try { fs.rmSync(s.dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }, 600);
+    killTimer.unref?.();
   }
 
-  stopAll() {
+  stopAll({ sync = false } = {}) {
     clearInterval(this.sweeper);
     for (const sid of [...this.sessions.keys()]) {
-      this.stop(sid);
+      this.stop(sid, { sync });
     }
   }
 
@@ -91,10 +105,16 @@ export class WebRemuxManager {
       playlistPath
     ];
 
-    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const ffmpegBin = this.config?.ffmpegPath || 'ffmpeg';
+    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderrTail = '';
+    let spawnErr = null;
+
     proc.stderr?.on('data', (chunk) => {
       stderrTail = (stderrTail + chunk.toString('utf8')).slice(-400);
+    });
+    proc.on('error', (err) => {
+      spawnErr = err;
     });
 
     const session = {
@@ -102,35 +122,61 @@ export class WebRemuxManager {
       playlistPath,
       proc,
       lastTouch: Date.now(),
-      readyPromise: null
+      readyPromise: null,
+      cancelPoll: null
     };
 
     proc.on('exit', () => {
       if (this.sessions.get(key) === session) {
         this.sessions.delete(key);
-        setTimeout(() => {
+        const t = setTimeout(() => {
           try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-        }, 1000).unref?.();
+        }, 800);
+        t.unref?.();
       }
     });
 
     session.readyPromise = new Promise((resolve, reject) => {
       const deadline = Date.now() + 12000;
+      let timer = null;
+      let settled = false;
+
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      session.cancelPoll = () => finish(new Error('Web remux session stopped'));
+
       const poll = () => {
-        if (fs.existsSync(playlistPath) && fs.statSync(playlistPath).size > 20) {
-          resolve();
+        if (settled) return;
+        if (spawnErr) {
+          this.stop(key);
+          finish(new Error(`Could not spawn ${ffmpegBin}: ${spawnErr.message}`));
           return;
         }
-        if (proc.exitCode !== null) {
-          reject(new Error(stderrTail.trim() || `FFmpeg exited with code ${proc.exitCode}`));
+        try {
+          if (fs.existsSync(playlistPath) && fs.statSync(playlistPath).size > 20) {
+            finish(null);
+            return;
+          }
+        } catch {
+          // Ignore transient ENOENT during FFmpeg atomic playlist rename
+        }
+        if (proc.exitCode !== null || proc.signalCode !== null || this.sessions.get(key) !== session) {
+          finish(new Error(stderrTail.trim() || `FFmpeg exited (${proc.exitCode ?? proc.signalCode})`));
           return;
         }
         if (Date.now() > deadline) {
           this.stop(key);
-          reject(new Error('FFmpeg web remux timed out waiting for HLS segments'));
+          finish(new Error('FFmpeg web remux timed out waiting for HLS segments'));
           return;
         }
-        setTimeout(poll, 250);
+        timer = setTimeout(poll, 250);
+        timer.unref?.();
       };
       poll();
     });

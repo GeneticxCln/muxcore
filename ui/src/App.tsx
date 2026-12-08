@@ -59,8 +59,10 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
   const [tokenInput, setTokenInput] = useState(getStoredToken);
+  const [tokenVersion, setTokenVersion] = useState(0);
 
-  const { tick, connected } = useLiveEvents();
+  const { tick, connected } = useLiveEvents(tokenVersion);
+  const closePreview = useCallback(() => setPreviewTarget(null), []);
   const prevRunningRef = useRef<boolean>(false);
 
   const toast = useCallback((msg: string, level: 'ok' | 'warn' | 'bad' | 'info' = 'info') => {
@@ -239,6 +241,7 @@ export function App() {
   const saveToken = (e: React.FormEvent) => {
     e.preventDefault();
     setStoredToken(tokenInput);
+    setTokenVersion((v) => v + 1);
     setTokenModalOpen(false);
     toast('Saved ADMIN_TOKEN', 'ok');
     fetchGlobal();
@@ -325,7 +328,7 @@ export function App() {
         onNavigate={navigate}
         onAction={handlePaletteAction}
       />
-      <HlsPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} onToast={toast} />
+      <HlsPreviewModal target={previewTarget} onClose={closePreview} onToast={toast} />
 
       {tokenModalOpen && (
         <div

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CalendarClock,
   ChevronLeft,
@@ -24,8 +24,8 @@ interface LiveTvViewProps {
 }
 
 interface EpgPayload {
-  now?: { title: string; start?: string; end?: string; description?: string };
-  next?: { title: string; start?: string; end?: string };
+  now?: { title: string; start?: string; end?: string; startIso?: string; endIso?: string; description?: string };
+  next?: { title: string; start?: string; end?: string; startIso?: string; endIso?: string };
 }
 
 function fmtLocalHm(iso?: string): string {
@@ -51,6 +51,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
   const [epgChannel, setEpgChannel] = useState<{ ch: ChannelItem; loading: boolean; data: EpgPayload | null } | null>(null);
   const [probingId, setProbingId] = useState<number | null>(null);
+  const epgReqRef = useRef(0);
   const pageSize = 24;
 
   useEffect(() => {
@@ -71,6 +72,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       if (genre) qs.set('genre', genre);
       if (debouncedSearch) qs.set('search', debouncedSearch);
       if (includeHidden) qs.set('includeHidden', '1');
+      if (favoritesOnly) qs.set('favoritesOnly', '1');
       const data = await apiFetch<{
         items: ChannelItem[];
         total: number;
@@ -86,7 +88,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [page, genre, debouncedSearch, includeHidden, onToast]);
+  }, [page, genre, debouncedSearch, includeHidden, favoritesOnly, onToast]);
 
   useEffect(() => {
     load();
@@ -148,30 +150,38 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   };
 
   const openEpg = async (ch: ChannelItem) => {
+    const reqId = ++epgReqRef.current;
     setEpgChannel({ ch, loading: true, data: null });
     try {
       const res = await apiFetch<{ epg: EpgPayload | null }>(`/api/channels/${encodeURIComponent(ch.id)}/epg`);
+      if (epgReqRef.current !== reqId) return;
       setEpgChannel({ ch, loading: false, data: res.epg });
     } catch {
+      if (epgReqRef.current !== reqId) return;
       setEpgChannel({ ch, loading: false, data: null });
     }
+  };
+
+  const closeEpg = () => {
+    epgReqRef.current += 1;
+    setEpgChannel(null);
   };
 
   const toggleGroupHidden = async (g: GroupStat) => {
     try {
       const res = await apiFetch<{ groups: GroupStat[] }>('/api/groups/toggle', {
         method: 'POST',
-        json: { group: g.group_name, hidden: !g.is_hidden }
+        json: { group: g.group, hidden: !g.hidden }
       });
       setGroups(res.groups || []);
-      onToast(`${!g.is_hidden ? 'Hidden' : 'Restored'} group "${g.group_name}"`, 'ok');
+      onToast(`${!g.hidden ? 'Hidden' : 'Restored'} group "${g.group}"`, 'ok');
       load();
     } catch (err) {
       onToast((err as Error).message, 'bad');
     }
   };
 
-  const visibleItems = favoritesOnly ? items.filter((c) => Boolean(c.isFavorite)) : items;
+  const visibleItems = items;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
@@ -205,7 +215,10 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
         </select>
 
         <button
-          onClick={() => setFavoritesOnly((v) => !v)}
+          onClick={() => {
+            setFavoritesOnly((v) => !v);
+            setPage(1);
+          }}
           className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
             favoritesOnly
               ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
@@ -408,7 +421,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       {epgChannel && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setEpgChannel(null)}
+          onClick={closeEpg}
         >
           <div
             className="w-full max-w-md rounded-xl border border-zinc-800 bg-[#090a0d] p-5"
@@ -418,7 +431,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
               <h3 className="text-sm font-semibold text-zinc-100">
                 EPG — {cleanDisplayName(epgChannel.ch.name)}
               </h3>
-              <button onClick={() => setEpgChannel(null)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
+              <button onClick={closeEpg} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -435,7 +448,8 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                     <div className="flex items-center justify-between text-[10px] font-mono text-emerald-400 mb-1">
                       <span>ON NOW</span>
                       <span>
-                        {fmtLocalHm(epgChannel.data.now.start)} – {fmtLocalHm(epgChannel.data.now.end)}
+                        {fmtLocalHm(epgChannel.data.now.startIso || epgChannel.data.now.start)} –{' '}
+                        {fmtLocalHm(epgChannel.data.now.endIso || epgChannel.data.now.end)}
                       </span>
                     </div>
                     <div className="text-sm font-semibold text-zinc-100">{epgChannel.data.now.title}</div>
@@ -449,7 +463,8 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                     <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 mb-1">
                       <span>UP NEXT</span>
                       <span>
-                        {fmtLocalHm(epgChannel.data.next.start)} – {fmtLocalHm(epgChannel.data.next.end)}
+                        {fmtLocalHm(epgChannel.data.next.startIso || epgChannel.data.next.start)} –{' '}
+                        {fmtLocalHm(epgChannel.data.next.endIso || epgChannel.data.next.end)}
                       </span>
                     </div>
                     <div className="text-xs font-medium text-zinc-200">{epgChannel.data.next.title}</div>
@@ -474,7 +489,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-100">Manage Live TV Groups</h3>
-                <p className="text-xs text-zinc-500">Hide noisy categories from Stremio, Kodi & IPTVnator</p>
+                <p className="text-xs text-zinc-500">Hide noisy categories from Stremio, Kodi &amp; IPTVnator</p>
               </div>
               <button onClick={() => setGroupsModalOpen(false)} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">
                 <X className="w-4 h-4" />
@@ -483,22 +498,24 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             <div className="overflow-y-auto p-4 space-y-2">
               {groups.map((g) => (
                 <div
-                  key={g.group_name}
+                  key={g.group}
                   className="flex items-center justify-between gap-3 rounded-lg border border-zinc-900 bg-black/60 px-3.5 py-2.5"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-medium text-zinc-200 truncate">{g.group_name}</div>
-                    <div className="text-[11px] font-mono text-zinc-500">{g.channel_count} channels</div>
+                    <div className="text-xs font-medium text-zinc-200 truncate">{g.group}</div>
+                    <div className="text-[11px] font-mono text-zinc-500">
+                      {g.channels} channels · {g.streams} streams
+                    </div>
                   </div>
                   <button
                     onClick={() => toggleGroupHidden(g)}
                     className={`rounded-lg border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
-                      g.is_hidden
+                      g.hidden
                         ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
                         : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
                     }`}
                   >
-                    {g.is_hidden ? 'Hidden (Restore)' : 'Visible (Hide)'}
+                    {g.hidden ? 'Hidden (Restore)' : 'Visible (Hide)'}
                   </button>
                 </div>
               ))}

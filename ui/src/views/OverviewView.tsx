@@ -285,7 +285,7 @@ export function OverviewView({
                   />
                   <span className="text-zinc-300 break-words">{a.message}</span>
                 </div>
-                <span className="shrink-0 text-[10px] font-mono text-zinc-500">{fmtRelativeTime(a.ts)}</span>
+                <span className="shrink-0 text-[10px] font-mono text-zinc-500">{fmtRelativeTime(a.at)}</span>
               </div>
             ))}
           </div>

@@ -41,12 +41,20 @@ for template in "${UNIT_SRC}"/*.in; do
 done
 
 systemctl --user daemon-reload
-systemctl --user enable --now \
-  stremio-doc-addon.service \
-  stremio-doc-proxy.service \
-  stremio-doc-tunnel.service \
-  stremio-doc-health.timer \
+UNITS_TO_ENABLE=(
+  stremio-doc-addon.service
+  stremio-doc-health.timer
   stremio-doc-vod-refresh.timer
+)
+if [ -s "${ROOT}/data/tunnel-secret" ]; then
+  UNITS_TO_ENABLE+=(stremio-doc-proxy.service)
+  if [ -s "${ROOT}/data/tunnel-key" ]; then
+    UNITS_TO_ENABLE+=(stremio-doc-tunnel.service)
+  fi
+else
+  echo "Skipping stremio-doc-proxy/tunnel auto-start (no data/tunnel-secret configured)."
+fi
+systemctl --user enable --now "${UNITS_TO_ENABLE[@]}"
 
 if ! loginctl enable-linger "${USER}" >/dev/null 2>&1; then
   echo "Warning: could not enable linger. The services may not start at boot until you log in." >&2
