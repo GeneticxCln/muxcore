@@ -82,6 +82,8 @@ export class SourceScanner {
     this.inFlightPromise = null;
     this._aborted = false;
     this._paused = false;
+    this._pausedAtMs = null;
+    this._pausedTotalMs = 0;
     this._pauseWaiters = [];
     this.liveProgress = {
       running: false,
@@ -93,17 +95,24 @@ export class SourceScanner {
       playbackQueued: 0,
       playbackCompleted: 0,
       playableFound: 0,
+      deadFound: 0,
       startedAt: null,
       lastResult: null
     };
   }
 
+  _effectivePausedMs() {
+    return this._pausedTotalMs + (this._paused && this._pausedAtMs ? Math.max(0, Date.now() - this._pausedAtMs) : 0);
+  }
+
   getLiveProgress() {
     const p = this.liveProgress;
-    const elapsedSec = p.startedAt ? Math.max(0.5, (Date.now() - Date.parse(p.startedAt)) / 1000) : 0;
+    const rawElapsedMs = p.startedAt ? Math.max(0, Date.now() - Date.parse(p.startedAt)) : 0;
+    const elapsedSec = p.startedAt ? Math.max(0.5, (rawElapsedMs - this._effectivePausedMs()) / 1000) : 0;
     const tested = p.httpCompleted || 0;
     const total = p.totalQueued || 0;
     const playable = p.playableFound || 0;
+    const dead = p.deadFound || 0;
     const linksPerSec = p.running && !this._paused && elapsedSec > 0 ? Number((tested / elapsedSec).toFixed(1)) : 0;
     const remaining = Math.max(0, total - tested);
     const etaSec =
@@ -116,7 +125,7 @@ export class SourceScanner {
       tested,
       total,
       playable,
-      dead: Math.max(0, tested - playable),
+      dead,
       linksPerSec,
       etaSec
     };
@@ -134,14 +143,19 @@ export class SourceScanner {
   }
 
   pause() {
-    if (!this.liveProgress.running) return false;
+    if (!this.liveProgress.running || this._paused) return false;
     this._paused = true;
+    this._pausedAtMs = Date.now();
     this.liveProgress.paused = true;
     return true;
   }
 
   resume() {
     if (!this._paused) return false;
+    if (this._pausedAtMs) {
+      this._pausedTotalMs += Math.max(0, Date.now() - this._pausedAtMs);
+      this._pausedAtMs = null;
+    }
     this._paused = false;
     this.liveProgress.paused = false;
     this._wakePauseWaiters();
@@ -150,6 +164,10 @@ export class SourceScanner {
 
   abort() {
     this._aborted = true;
+    if (this._pausedAtMs) {
+      this._pausedTotalMs += Math.max(0, Date.now() - this._pausedAtMs);
+      this._pausedAtMs = null;
+    }
     this._paused = false;
     this.liveProgress.paused = false;
     this._wakePauseWaiters();
@@ -162,9 +180,12 @@ export class SourceScanner {
 
     this._aborted = false;
     this._paused = false;
+    this._pausedAtMs = null;
+    this._pausedTotalMs = 0;
     this.inFlightPromise = this._executeScan({ trigger, includeRecentlyDead, onlyNew })
       .finally(() => {
         this._paused = false;
+        this._pausedAtMs = null;
         this._wakePauseWaiters();
         this.inFlightPromise = null;
       });
@@ -201,6 +222,7 @@ export class SourceScanner {
       playbackQueued: 0,
       playbackCompleted: 0,
       playableFound: 0,
+      deadFound: 0,
       startedAt: startedIso,
       lastResult: this.liveProgress.lastResult
     };
@@ -338,6 +360,8 @@ export class SourceScanner {
         pendingDbBatch.push(obs);
         if (obs.stage === 'playable') {
           this.liveProgress.playableFound += 1;
+        } else if (obs.sourceType !== 'iptv_playlist' && obs.stage !== 'valid_media') {
+          this.liveProgress.deadFound += 1;
         }
         await flushObservations(false);
       };
@@ -496,14 +520,20 @@ export class SourceScanner {
       // Every discovered playlist gets a turn before any playlist gets a second one.
       // Selected children are probed before the next round so nested playlists are included.
       const expansionStartedMs = Date.now();
+      const expansionPausedBaseline = this._effectivePausedMs();
+      const mutedHosts = this.repo.getMutedHostSet?.() || new Set();
       while (pendingPlaylists.length > 0 && !this._aborted) {
+        await this._waitWhilePaused();
+        if (this._aborted) break;
         const remainingCap = Math.max(0, this.config.remoteM3uMaxChannels - totalRemoteChannelsExtracted);
         if (remainingCap === 0) {
           remoteExpansionComplete = false;
           expansionDiagnostics.budgetExhausted = true;
           break;
         }
-        if ((Date.now() - expansionStartedMs) >= this.config.remoteM3uMaxTotalMs) {
+        const expansionActiveElapsedMs =
+          Date.now() - expansionStartedMs - Math.max(0, this._effectivePausedMs() - expansionPausedBaseline);
+        if (expansionActiveElapsedMs >= this.config.remoteM3uMaxTotalMs) {
           remoteExpansionComplete = false;
           expansionDiagnostics.timeLimitReached = true;
           break;
@@ -528,6 +558,7 @@ export class SourceScanner {
               const entry = playlist.entries[pos];
               pos += 1;
               if (visitedUrls.has(entry.url) || selectedUrls.has(entry.url)) continue;
+              if (mutedHosts.size > 0 && mutedHosts.has(getHostnameSafe(entry.url))) continue;
               selected.push({
                 entry,
                 parentId: playlist.item.id,

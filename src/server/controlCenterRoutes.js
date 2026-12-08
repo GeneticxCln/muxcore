@@ -418,6 +418,10 @@ export function createControlCenterRouter({
       } else if (spec.type === 'string') {
         const s = String(raw || '').trim().slice(0, 160);
         if (!s) continue;
+        if (key === 'updateRepo' && !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(s)) {
+          res.status(400).json({ error: 'updateRepo must be in "owner/repo" format' });
+          return;
+        }
         coerced = s;
       } else {
         continue;
@@ -548,6 +552,10 @@ export function createControlCenterRouter({
   router.post('/api/portals', controlGuard, async (req, res) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
     const probeFirst = req.body?.probe !== false;
+    if (/[\r\n]/.test(rawUrl)) {
+      res.status(400).json({ error: 'Portal URL must be a single line' });
+      return;
+    }
     const parsed = parsePortalUrl(rawUrl);
     if (!parsed) {
       res.status(400).json({ error: 'Invalid Xtream portal URL (must include username and password query parameters)' });
@@ -568,7 +576,7 @@ export function createControlCenterRouter({
     fs.mkdirSync(path.dirname(config.vodPortalsPath), { recursive: true });
     const prevText = fs.existsSync(config.vodPortalsPath) ? fs.readFileSync(config.vodPortalsPath, 'utf8') : '';
     const sep = prevText && !prevText.endsWith('\n') ? '\n' : '';
-    fs.writeFileSync(config.vodPortalsPath, `${prevText}${sep}${rawUrl}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(config.vodPortalsPath, `${prevText}${sep}${parsed.url}\n`, { encoding: 'utf8', mode: 0o600 });
     try { fs.chmodSync(config.vodPortalsPath, 0o600); } catch { /* ignore */ }
 
     logActivity(`Added Xtream VOD portal: ${parsed.host}`, 'ok');
@@ -623,7 +631,7 @@ export function createControlCenterRouter({
     }
     const t0 = Date.now();
     try {
-      const account = await fetchXtreamAccountInfo(parsed, config);
+      const account = await fetchXtreamAccountInfo(parsed.url, config);
       const latencyMs = Date.now() - t0;
       if (!account) {
         res.status(502).json({ error: `Portal ${parsed.host} returned no valid Xtream account info`, latencyMs });
@@ -1033,7 +1041,14 @@ export function createControlCenterRouter({
   router.post('/api/epg/sources', controlGuard, (req, res) => {
     const name = String(req.body?.name || '').trim() || 'XMLTV Feed';
     const url = String(req.body?.url || '').trim();
-    if (!/^https?:\/\/\S+/i.test(url)) {
+    let validUrl = false;
+    try {
+      const u = new URL(url);
+      validUrl = (u.protocol === 'http:' || u.protocol === 'https:') && !/[\r\n\s]/.test(url);
+    } catch {
+      validUrl = false;
+    }
+    if (!validUrl) {
       res.status(400).json({ error: 'Valid http(s) XMLTV URL is required' });
       return;
     }
@@ -1091,8 +1106,29 @@ export function createControlCenterRouter({
     const toMs = nowMs + hours * 3600 * 1000;
     const search = typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : null;
 
-    const chPage = repo.queryChannelsPaginated({ search, genre, page, pageSize, includeHidden: false });
-    const rows = repo.queryGuideWindow({ fromMs, toMs, limit: 12000 });
+    const chPage = repo.queryChannelsPaginated({
+      search,
+      genre,
+      page,
+      pageSize,
+      includeHidden: false,
+      hasEpg: onlyMatched
+    });
+
+    const pageKeys = [];
+    const chKeyMap = new Map();
+    for (const ch of chPage.items || []) {
+      const keys = [
+        normalizeEpgKey(ch.epgTvgId),
+        normalizeEpgKey(ch.name),
+        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
+        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
+      ].filter(Boolean);
+      chKeyMap.set(ch.id, keys);
+      pageKeys.push(...keys);
+    }
+
+    const rows = repo.queryEpgForKeys(pageKeys, { fromMs, toMs, limit: 15000 });
     const byKey = new Map();
     for (const r of rows) {
       if (!byKey.has(r.channel_key)) byKey.set(r.channel_key, []);
@@ -1105,13 +1141,8 @@ export function createControlCenterRouter({
       });
     }
 
-    let channels = (chPage.items || []).map((ch) => {
-      const keys = [
-        normalizeEpgKey(ch.epgTvgId),
-        normalizeEpgKey(ch.name),
-        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
-        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
-      ].filter(Boolean);
+    const channels = (chPage.items || []).map((ch) => {
+      const keys = chKeyMap.get(ch.id) || [];
       let matched = [];
       for (const k of keys) {
         if (byKey.has(k)) {
@@ -1129,10 +1160,6 @@ export function createControlCenterRouter({
         programs: matched
       };
     });
-
-    if (onlyMatched) {
-      channels = channels.filter((c) => c.programs.length > 0);
-    }
 
     // Sort channels with matched EPG programs first so the guide grid is immediately populated
     channels.sort((a, b) => (b.programs.length > 0 ? 1 : 0) - (a.programs.length > 0 ? 1 : 0));
@@ -1163,34 +1190,33 @@ export function createControlCenterRouter({
     }
 
     const nowMs = Date.now();
-    const progRows = repo.searchEpgPrograms(q, {
-      fromMs: nowMs,
-      toMs: nowMs + hours * 3600 * 1000,
-      limit: limit * 3
-    });
+    // Single-JOIN load of all active channels + normalized EPG keys (avoids N+1 paginated loop)
+    const activeChannels = repo.listActiveChannelsForEpg();
+    const keyToChannel = new Map();
+    for (const ch of activeChannels) {
+      const keys = [
+        normalizeEpgKey(ch.epgTvgId),
+        normalizeEpgKey(ch.name),
+        ...ch.rawTvgIds.map((t) => normalizeEpgKey(t)),
+        ...ch.rawNames.map((n) => normalizeEpgKey(n))
+      ].filter(Boolean);
+      for (const k of keys) {
+        if (!keyToChannel.has(k)) keyToChannel.set(k, ch);
+      }
+    }
 
-    if (progRows.length === 0) {
+    const allowedKeys = [...keyToChannel.keys()];
+    if (allowedKeys.length === 0) {
       res.json({ items: [], nowMs });
       return;
     }
 
-    // Build lookup map of active channels by normalized EPG key
-    const keyToChannel = new Map();
-    for (let page = 1; page <= 15; page += 1) {
-      const batch = repo.queryChannelsPaginated({ page, pageSize: 100, includeHidden: false });
-      for (const ch of batch.items || []) {
-        const keys = [
-          normalizeEpgKey(ch.epgTvgId),
-          normalizeEpgKey(ch.name),
-          ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
-          ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
-        ].filter(Boolean);
-        for (const k of keys) {
-          if (!keyToChannel.has(k)) keyToChannel.set(k, ch);
-        }
-      }
-      if ((batch.items || []).length < 100) break;
-    }
+    const progRows = repo.searchEpgPrograms(q, {
+      fromMs: nowMs,
+      toMs: nowMs + hours * 3600 * 1000,
+      limit: limit * 2,
+      allowedKeys
+    });
 
     const items = [];
     const seen = new Set();
@@ -1207,7 +1233,7 @@ export function createControlCenterRouter({
         logo: ch.logo || null,
         bestSourceId: ch.bestSourceId,
         resolution: ch.bestResolution || null,
-        streams: ch.streams || [],
+        streams: [],
         title: r.title,
         description: r.description || '',
         category: r.category || '',

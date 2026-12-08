@@ -173,7 +173,8 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
   useEffect(() => {
     if (!selectedProg) return;
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedProg(null);
+      // A dialog layered above (palette / confirm / token) owns Escape first
+      if (e.key === 'Escape' && !document.querySelector('[data-modal-layer="top"]')) setSelectedProg(null);
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);

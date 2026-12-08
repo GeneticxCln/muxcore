@@ -113,8 +113,26 @@
         errEl.style.display = 'block';
         var btn = document.getElementById('retry');
         btn.style.display = 'inline-block';
+        btn.disabled = false;
+        btn.textContent = 'Retry Connection';
         btn.onclick = function () {
-          window.location.href = targetUrl || 'http://127.0.0.1:7000/';
+          var target = targetUrl || 'http://127.0.0.1:7000/';
+          var invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+          // Outside the desktop shell (plain browser) there is no backend to restart.
+          if (typeof invoke !== 'function') {
+            window.location.href = target;
+            return;
+          }
+          btn.disabled = true;
+          btn.textContent = 'Restarting…';
+          document.getElementById('status').textContent = 'Restarting the local gateway…';
+          invoke('restart_backend')
+            .then(function () {
+              window.location.href = target;
+            })
+            .catch(function (err) {
+              window.__setBootError(String((err && err.message) || err), target);
+            });
         };
       };
     </script>

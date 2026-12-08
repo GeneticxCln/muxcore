@@ -75,25 +75,46 @@ export function App() {
   const closePreview = useCallback(() => setPreviewTarget(null), []);
   const prevRunningRef = useRef<boolean>(false);
   const toastHoverRef = useRef<boolean>(false);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    const t = toastTimersRef.current.get(id);
+    if (t) {
+      window.clearTimeout(t);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((x) => x.id !== id));
   }, []);
 
   const toast = useCallback((msg: string, level: 'ok' | 'warn' | 'bad' | 'info' = 'info') => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev.slice(-4), { id, msg, level }]);
     const scheduleRemove = () => {
-      setTimeout(() => {
+      const handle = window.setTimeout(() => {
         if (toastHoverRef.current) {
           scheduleRemove();
         } else {
+          toastTimersRef.current.delete(id);
           setToasts((prev) => prev.filter((t) => t.id !== id));
         }
       }, 4500);
+      toastTimersRef.current.set(id, handle);
     };
     scheduleRemove();
+  }, []);
+
+  // Reset stuck hover flag whenever the stack empties (onMouseLeave never fires on unmount)
+  useEffect(() => {
+    if (toasts.length === 0) toastHoverRef.current = false;
+  }, [toasts.length]);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const h of timers.values()) window.clearTimeout(h);
+      timers.clear();
+    };
   }, []);
 
   const navigate = useCallback((tab: TabId) => {
@@ -111,8 +132,14 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    // Which dialog is currently on top (palette / shortcuts / confirm / token / mobile nav / snapshot)
+    const topLayerId = () =>
+      document.querySelector('[data-modal-layer="top"]')?.getAttribute('data-modal-id') || null;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        // Toggle from the page or the palette itself, but never stack the palette over another dialog
+        const layer = topLayerId();
+        if (layer && layer !== 'palette') return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
@@ -121,6 +148,9 @@ export function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) {
         return;
       }
+      const layer = topLayerId();
+      // While a dialog is up, `?` may only toggle the shortcuts overlay itself
+      if (layer && !(e.key === '?' && !e.ctrlKey && !e.metaKey && layer === 'shortcuts')) return;
       if (e.key === '?' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
@@ -179,10 +209,13 @@ export function App() {
               ? {
                   ...prev.surfacing,
                   liveChannels: tick.counts.active_channels,
-                  movies: tick.vod.movies,
-                  series: tick.vod.series,
+                  liveStreams: tick.counts.active_sources,
+                  // tick.vod.movies/series include adult titles; /api/status surfacing excludes them
+                  movies: Math.max(0, tick.vod.movies - (tick.vod.adultMovies || 0)),
+                  series: Math.max(0, tick.vod.series - (tick.vod.adultSeries || 0)),
                   nsfwMovies: tick.vod.adultMovies,
-                  nsfwSeries: tick.vod.adultSeries
+                  nsfwSeries: tick.vod.adultSeries,
+                  totalItems: (tick.counts.active_channels || 0) + tick.vod.movies + tick.vod.series
                 }
               : prev.surfacing
           }
@@ -411,7 +444,7 @@ export function App() {
           onAbortScan={abortScan}
         />
 
-        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div ref={scrollContainerRef} data-main-scroll className="flex-1 overflow-y-auto overflow-x-hidden">
           <main key={activeTab} className="p-4 lg:p-6 max-w-[1680px] w-full mx-auto animate-view-enter">
           {(activeTab === 'sources' || activeTab === 'docs' || activeTab === 'scans') && (
             <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#06070b] p-1.5">
@@ -499,7 +532,9 @@ export function App() {
 
       {tokenModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          data-modal-layer="top"
+          data-modal-id="token"
           onClick={() => setTokenModalOpen(false)}
           role="dialog"
           aria-modal="true"
@@ -564,6 +599,7 @@ export function App() {
       <ToastStack
         toasts={toasts}
         onDismiss={dismissToast}
+        dockOffset={Boolean(previewTarget)}
         onHoverChange={(h) => {
           toastHoverRef.current = h;
         }}

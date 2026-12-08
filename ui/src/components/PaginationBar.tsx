@@ -28,7 +28,9 @@ export function PaginationBar({
     const clamped = Math.max(1, Math.min(totalPages, next));
     if (clamped !== page) {
       onPageChange(clamped);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      const scroller = document.querySelector('[data-main-scroll]') as HTMLElement | null;
+      if (scroller) scroller.scrollTo({ top: 0, behavior: 'smooth' });
+      else window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 

@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/GeneticxCln/stremio-doc-iptv-addon/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node.js-22.5%2B-10b981?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0_Native_Linux-38bdf8?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app)
-[![Tests](https://img.shields.io/badge/Tests-89_Passing-10b981?style=flat-square)](./test)
+[![Tests](https://img.shields.io/badge/Tests-112_Passing-10b981?style=flat-square)](./test)
 [![Packages](https://img.shields.io/badge/Packages-.deb_%7C_.rpm_%7C_.pkg.tar.zst_%7C_.tar.zst-a855f7?style=flat-square)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
 
 **A self-hosted IPTV & VOD media engine with a pure-OLED Web & Tauri 2 Desktop Control Center.**
@@ -20,7 +20,18 @@ Ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` files from `doc/`, veri
 
 ---
 
-## Highlights in v2.2.0
+## Highlights in v2.4.1
+
+- **Dockable Mini-Player & Channel Zapping** — Minimize the HLS preview to a floating corner player (`I`), zap through the channel queue with `[` / `]`, and see an in-player Now/Next EPG strip with progress.
+- **Smarter Live TV** — Inline Now-Playing EPG on every card, Grid/Compact-List views, quick filter pills (`1080p+`, `Multi-Mirror`, `Has EPG`, Favorites), bulk pin/move actions, a Recently Watched rail, and a live JPEG snapshot lightbox.
+- **"What's On" TV Guide Search** — Search live and upcoming programmes across every channel, with a red NOW needle and one-click jump-to-now.
+- **Stream Diagnostics & Health Scorecards** — DRM and geoblock classification, resolution label-mismatch flags (`4K` in the name but 1080p on the wire), and 0–10 provider/group health scores (25% latency · 40% alive ratio · 35% HD/HEVC quality).
+- **Scan Pause / Resume + Live ETA**, desktop notifications on completion, and an Export menu (`.m3u`, `.csv`, `.json`) with selection/filter scopes.
+- **Global Search (`Ctrl+K` or `/`)** across channels, on-air programmes, movies and shows; pinned sidebar tabs, density & accent presets, and a `?` shortcuts overlay.
+- **Linux Desktop Hardening** — Bundled boot splash (fixes the blank-window regression), NVIDIA/Wayland DMA-BUF guard, tiling-WM titlebar auto-hide, HiDPI-safe window size persistence, and a non-fatal tray.
+- **Security & Correctness Audit Fixes** — SSRF-safe thumbnails (ffmpeg only ever reads a locally downloaded sample), no wildcard CORS on Xtream endpoints without `ADMIN_TOKEN`, `ADMIN_TOKEN` never sent to third-party HLS hosts, URL newline-injection rejection, and cycle-safe recursive SQL.
+
+### Platform Capabilities (since v2.0 – v2.2)
 
 - **Stream Multiplexing (1 Upstream → N Viewers) & Live Active Streams Monitor** — Shared per-source `MultiplexHub` ring buffer lets multiple devices watch the same channel using a single provider connection slot, with real-time viewer count, Mbps throughput, and 1-click Disconnect in Overview.
 - **Runtime QoS Mirror Ranking & Provider Maintenance Mode** — Real playback successes, failures, and failovers automatically rank proven mirrors to #1; 1-click Mute/Restore per host cleanly bypasses dying providers without deleting them.
@@ -35,8 +46,8 @@ Ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` files from `doc/`, veri
 - **Interactive System Pipeline Topology & Analytics Studio** — Real-time pulsing topology diagram, 4-stage Verification **Sankey Flow**, Scan History & Throughput charts, Resolution & Dual-Ring Protocol/Codec Donuts, VOD Portal Throughput Benchmarks, and Host Reliability telemetry.
 - **Built-in HLS Preview + 1-Click Native MPV / VLC Launch** — Preview live channels in-browser via `hls.js`, or launch any Live TV channel, Movie, or TV Show episode directly into hardware-accelerated **MPV** or **VLC**.
 - **VOD Portals Studio** — Add/probe/remove Xtream VOD portals right from the UI, benchmark download speeds, and run full or incremental imports with live streaming console logs and hot SQLite FTS5 cache reload.
-- **Systemd Service Manager, Live `journalctl` & Runtime Settings Studio** — Start/stop/restart `addon`, `proxy`, `tunnel`, and timer units, run on-demand health checks, inspect live logs, and hot-edit quality/relay/scanner settings (`data/settings.json`) without touching `.env`.
-- **Multi-Client Hub** — Serves **Stremio** (Local + HTTPS Tunnel), **Kodi 20/21** (native `plugin.video.doc.iptv.zip` v1.1.1 with full-screen OLED UI), and **IPTVnator / TiviMate** (built-in local Xtream Codes API v2 server).
+- **Systemd Service Manager, Live `journalctl` & Runtime Settings Studio** — Start/stop/restart `addon`, `proxy`, `tunnel`, and timer units, run on-demand health checks, inspect live logs, and hot-edit quality/relay/scanner settings (`data/settings.json`) without editing environment variables.
+- **Multi-Client Hub** — Serves **Stremio** (Local + HTTPS Tunnel), **Kodi 20/21** (native `plugin.video.doc.iptv.zip` v1.1.2 with full-screen OLED UI), and **IPTVnator / TiviMate** (built-in local Xtream Codes API v2 server).
 - **Native Linux Packages** — Pre-built `.deb`, `.rpm`, Arch/CachyOS `.pkg.tar.zst`, portable `.tar.zst`, and Kodi `.zip` attached to every GitHub Release.
 
 ---
@@ -121,10 +132,10 @@ Download the package for your distribution from [**Releases (latest)**](https://
 
 | Distribution | Package | Install Command |
 | :--- | :--- | :--- |
-| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.4.0_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.4.0_amd64.deb` |
-| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.4.0-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.4.0-1.x86_64.rpm` |
-| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.4.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.4.0-1-x86_64.pkg.tar.zst` |
-| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.4.0-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.4.0-linux-x86_64.tar.zst` |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.4.1_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.4.1_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.4.1-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.4.1-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.4.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.4.1-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.4.1-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.4.1-linux-x86_64.tar.zst` |
 | **Kodi 20 / 21 Add-on** | `plugin.video.doc.iptv.zip` | Kodi → *Add-ons → Install from zip file* |
 
 > [!NOTE]
@@ -219,23 +230,23 @@ Drop any messy playlist or paste raw URLs into the **Doc Cleaner & Files** view 
 | `npm run build:kodi` | Repackage `kodi/plugin.video.doc.iptv.zip` |
 | `npm run health` | Run system health checks (`data/health.json`) |
 | `npm run services:install` | Install systemd user services and timers |
-| `npm test` | Run all 83 unit & integration tests (Node built-in test runner) |
+| `npm test` | Run all 112 unit & integration tests across 21 files (Node built-in test runner) |
 
 ---
 
 ## Configuration & Runtime Settings
 
-All key runtime knobs can be changed live in the **Settings Studio** tab (persisted to `data/settings.json`) or via `.env`:
+All key runtime knobs can be changed live in the **Settings Studio** tab (persisted to `data/settings.json`) or via environment variables (exported in your shell, or set in the systemd unit — `.env` files are **not** loaded automatically). Defaults shown are the built-in values; the systemd unit installed by `npm run services:install` additionally sets `MIN_LIVE_HEIGHT=720` and `ENABLE_STREAM_RELAY=true`:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `HOST` / `PORT` | `127.0.0.1` / `7000` | Bind address and HTTP port |
 | `ADMIN_TOKEN` | *(empty)* | Optional bearer / `x-admin-token` secret for mutating Control Center APIs |
-| `MIN_LIVE_HEIGHT` | `720` | Minimum vertical video resolution (px) for active Live TV streams |
+| `MIN_LIVE_HEIGHT` | `0` (`720` under systemd) | Minimum vertical video resolution (px) for active Live TV streams |
 | `REQUIRE_VIDEO_STREAM` | `true` | Exclude audio-only streams from Live TV |
 | `FILTER_PROMO_DIVIDERS` | `true` | Hide `=== HEADER ===` divider rows & promo banners |
 | `FILTER_VOD_IN_LIVE_TV` | `true` | Exclude `.mp4`/`.mkv` VOD entries from Live TV |
-| `ENABLE_STREAM_RELAY` | `true` | Route playback through the HMAC-signed mirror-failover relay |
+| `ENABLE_STREAM_RELAY` | `false` (`true` under systemd) | Route playback through the HMAC-signed mirror-failover relay |
 | `RELAY_MAX_CONCURRENT` | `8` | Maximum simultaneous active relay streams |
 | `RELAY_PROXY_HLS_SEGMENTS` | `true` | Proxy HLS segments through the signed relay |
 | `XTREAM_PREFER_HLS` | `true` | Prefer verified `.m3u8` HLS siblings on Xtream Live channels |
@@ -259,10 +270,13 @@ All key runtime knobs can be changed live in the **Settings Studio** tab (persis
 ## Testing
 
 ```bash
-npm test
+npm test              # backend, API and integration suites
+npm --prefix ui test  # Control Center UI interaction tests
 ```
 
-Runs **19 test suites (89 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, 1→N stream multiplexing, runtime QoS & provider maintenance mode, HDHomeRun emulation, XMLTV EPG aggregation, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, SHA-256 verified Auto-Updater, and all Control Center API routes.
+Runs **21 test files (112 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, 1→N stream multiplexing, runtime QoS & provider maintenance mode, HDHomeRun emulation, XMLTV EPG aggregation, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, SHA-256 verified Auto-Updater, and all Control Center API routes.
+
+The UI interaction tests (Vitest + Testing Library on jsdom) drive the real `App` shell and cover the global shortcuts (`Ctrl/Cmd+K`, `/`, `?`, the typing guard) plus dialog layering: Escape closes only the top dialog, and shortcuts cannot stack the palette, shortcuts overlay, token dialog, confirm dialog or mobile drawer on top of each other.
 
 ---
 

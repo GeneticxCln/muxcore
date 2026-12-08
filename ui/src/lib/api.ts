@@ -39,14 +39,25 @@ export function setStoredToken(token: string): void {
 export function getBootstrapMeta() {
   const getMeta = (name: string, fallback: string) =>
     document.querySelector(`meta[name="${name}"]`)?.getAttribute('content') || fallback;
-  const origin = window.location.origin.startsWith('http')
-    ? window.location.origin
-    : getApiBase() || 'http://127.0.0.1:7000';
+  const customBase = (localStorage.getItem('doc_iptv_server_base') || '').replace(/\/+$/, '');
+  const origin = customBase
+    ? customBase
+    : window.location.origin.startsWith('http')
+      ? window.location.origin
+      : getApiBase() || 'http://127.0.0.1:7000';
+  // Server-injected meta may contain an unroutable wildcard bind address (0.0.0.0 / [::]) or be stale
+  // relative to a user-chosen custom backend URL; in those cases derive URLs from the real origin.
+  const metaIsUsable = (value: string) => Boolean(value) && !/\/\/(0\.0\.0\.0|\[::\])(:|\/|$)/.test(value);
+  const pick = (name: string, fallback: string) => {
+    if (customBase) return fallback;
+    const v = getMeta(name, '');
+    return metaIsUsable(v) ? v : fallback;
+  };
   return {
     addonName: getMeta('addon-name', 'Doc M3U IPTV'),
-    manifestHttp: getMeta('addon-manifest-http', `${origin}/manifest.json`),
-    manifestStremio: getMeta('addon-manifest-stremio', `stremio://${origin.replace(/^https?:\/\//, '')}/manifest.json`),
-    serverBase: getMeta('addon-server-base', origin)
+    manifestHttp: pick('addon-manifest-http', `${origin}/manifest.json`),
+    manifestStremio: pick('addon-manifest-stremio', `stremio://${origin.replace(/^https?:\/\//, '')}/manifest.json`),
+    serverBase: pick('addon-server-base', origin)
   };
 }
 

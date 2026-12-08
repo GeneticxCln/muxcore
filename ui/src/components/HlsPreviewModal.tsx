@@ -144,12 +144,18 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
     if (!effectiveId) return;
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape' && !minimized) handleClose();
+      if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) {
+        if (e.key === 'Escape' && !minimized && !e.defaultPrevented) handleClose();
         return;
       }
+      // A focused <button> (e.g. Pin / Retry) should keep native Space/Enter behavior
+      if (tag === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
+      // Another dialog (palette / shortcuts / confirm) sits above the player: do not close it underneath
+      if (e.key === 'Escape' && document.querySelector('[data-modal-layer="top"]')) return;
       if (e.key === 'Escape' && !minimized) {
         handleClose();
+      } else if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
       } else if (e.key === '[' || (e.key === 'ArrowLeft' && !minimized && targetKind === 'live' && queue.length > 1)) {
         e.preventDefault();
         zapChannel(-1);
@@ -206,8 +212,17 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
         enableWorker: true,
         lowLatencyMode: false,
         maxBufferLength: 15,
-        xhrSetup: (xhr) => {
-          if (token) xhr.setRequestHeader('x-admin-token', token);
+        xhrSetup: (xhr, reqUrl) => {
+          // Only send ADMIN_TOKEN to our own backend — never leak it to third-party IPTV hosts
+          if (!token) return;
+          try {
+            const appOrigin = new URL(base || window.location.origin, window.location.origin).origin;
+            if (new URL(reqUrl, window.location.origin).origin === appOrigin) {
+              xhr.setRequestHeader('x-admin-token', token);
+            }
+          } catch {
+            // malformed URL: do not attach the token
+          }
         }
       });
       hlsRef.current = hls;

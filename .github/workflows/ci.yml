@@ -41,6 +41,9 @@ jobs:
       - name: Build OLED Control Center UI
         run: npm run build:ui
 
+      - name: Run OLED UI interaction tests
+        run: npm --prefix ui test
+
       - name: Build & validate Kodi add-on zip
         run: npm run build:kodi
 
@@ -59,7 +62,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf
 

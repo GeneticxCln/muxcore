@@ -70,7 +70,7 @@ pkgdesc="OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)"
 arch=('x86_64')
 url="https://github.com/GeneticxCln/stremio-doc-iptv-addon"
 license=('MIT')
-depends=('webkit2gtk-4.1' 'gtk3' 'libappindicator-gtk3')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator')
 options=('!strip' '!debug')
 
 package() {
@@ -80,13 +80,17 @@ package() {
 }
 PKGBUILD
 
-(
-  cd "${ARCH_WORK}"
-  PKGEXT='.pkg.tar.zst' makepkg -f --nodeps --skipinteg
-)
-ARCH_PKG="$(find "${ARCH_WORK}" -maxdepth 1 -name '*.pkg.tar.zst' | head -n 1)"
-cp "${ARCH_PKG}" "${OUT_DIR}/doc-iptv-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
-echo "    Built: doc-iptv-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
+if command -v makepkg >/dev/null 2>&1; then
+  (
+    cd "${ARCH_WORK}"
+    PKGEXT='.pkg.tar.zst' makepkg -f --nodeps --skipinteg
+  )
+  ARCH_PKG="$(find "${ARCH_WORK}" -maxdepth 1 -name '*.pkg.tar.zst' | head -n 1)"
+  cp "${ARCH_PKG}" "${OUT_DIR}/doc-iptv-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
+  echo "    Built: doc-iptv-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
+else
+  echo "    SKIPPED: makepkg not found (non-Arch host) — Arch package is built by the CI release workflow."
+fi
 
 echo "==> [5/6] Building portable Linux desktop .tar.zst & server .tar.zst..."
 PORTABLE_DIR="${ARCH_WORK}/doc-iptv-control-center-${VERSION}"

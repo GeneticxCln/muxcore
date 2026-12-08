@@ -431,7 +431,12 @@ class OledHomeWindow(xbmcgui.WindowXML):
             if pick > 0:
                 chosen = streams[pick - 1]
                 url = self._play_url('live', '{}.m3u8'.format(chosen['id']))
-                xbmc.Player().play(url)
+                # Pass a ListItem so the OSD shows the mirror name instead of the raw playback URL
+                li = xbmcgui.ListItem(label=opts[pick], path=url)
+                logo = item.get('logo') or self.addon_icon
+                li.setArt({'icon': logo, 'thumb': logo, 'poster': logo})
+                li.setProperty('IsPlayable', 'true')
+                xbmc.Player().play(url, li)
 
     def _toggle_favorite(self):
         _, item = self._current_item()

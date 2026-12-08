@@ -819,7 +819,14 @@ export function createDashboardRouter({
     const name = String(req.body?.name || '').trim() || 'Custom Stream';
     const group = String(req.body?.group || '').trim() || 'Custom';
     const probeNow = req.body?.probe !== false;
-    if (!/^https?:\/\/\S+/i.test(url)) {
+    let validUrl = false;
+    try {
+      const parsed = new URL(url);
+      validUrl = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !/[\r\n\s]/.test(url);
+    } catch {
+      validUrl = false;
+    }
+    if (!validUrl) {
       res.status(400).json({ error: 'Valid http(s) stream URL is required' });
       return;
     }

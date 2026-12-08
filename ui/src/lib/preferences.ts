@@ -111,13 +111,20 @@ export function recordRecentWatch(item: Omit<RecentWatchItem, 'watchedAt'>): Rec
   return next;
 }
 
-export function clearRecentWatches(): void {
+export function clearRecentWatches(scope: 'all' | 'live' | 'vod' = 'all'): void {
   try {
-    localStorage.removeItem(RECENT_KEY);
+    if (scope === 'all') {
+      localStorage.removeItem(RECENT_KEY);
+    } else {
+      const keep = loadRecentWatches().filter((x) =>
+        scope === 'live' ? x.kind !== 'live' : x.kind === 'live'
+      );
+      localStorage.setItem(RECENT_KEY, JSON.stringify(keep));
+    }
   } catch {
     // ignore
   }
-  window.dispatchEvent(new CustomEvent(RECENT_EVENT, { detail: [] }));
+  window.dispatchEvent(new CustomEvent(RECENT_EVENT, { detail: loadRecentWatches() }));
 }
 
 export function useRecentWatches(): RecentWatchItem[] {

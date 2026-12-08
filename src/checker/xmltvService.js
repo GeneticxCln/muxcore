@@ -12,16 +12,20 @@ export function normalizeEpgKey(raw) {
     .trim();
 }
 
+function stripCdata(str) {
+  return String(str || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+}
+
 function decodeXmlEntities(str) {
   const safeCodePoint = (cp) => (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '');
-  return String(str || '')
-    .replace(/&amp;/g, '&')
+  return stripCdata(str)
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&#(\d+);/g, (_m, n) => safeCodePoint(Number(n)))
     .replace(/&#x([0-9a-f]+);/gi, (_m, h) => safeCodePoint(parseInt(h, 16)))
+    .replace(/&amp;/g, '&')
     .trim();
 }
 
@@ -65,9 +69,9 @@ export function parseXmltvText(xmlText, { nowMs = Date.now(), windowHoursBack = 
   const minMs = nowMs - windowHoursBack * 3600 * 1000;
   const maxMs = nowMs + windowHoursAhead * 3600 * 1000;
 
-  // Map raw channel id -> display name
+  // Map raw channel id -> display name (supports both single and double quotes)
   const channelNames = new Map();
-  const chRe = /<channel\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/gi;
+  const chRe = /<channel\b[^>]*\bid=["']([^"']+)["'][^>]*>([\s\S]*?)<\/channel>/gi;
   let chMatch;
   while ((chMatch = chRe.exec(xmlText)) !== null) {
     const chId = decodeXmlEntities(chMatch[1]);
@@ -82,9 +86,9 @@ export function parseXmltvText(xmlText, { nowMs = Date.now(), windowHoursBack = 
   while ((m = progRe.exec(xmlText)) !== null) {
     const attrs = m[1];
     const body = m[2];
-    const startM = attrs.match(/\bstart="([^"]+)"/i);
-    const stopM = attrs.match(/\bstop="([^"]+)"/i);
-    const chM = attrs.match(/\bchannel="([^"]+)"/i);
+    const startM = attrs.match(/\bstart=["']([^"']+)["']/i);
+    const stopM = attrs.match(/\bstop=["']([^"']+)["']/i);
+    const chM = attrs.match(/\bchannel=["']([^"']+)["']/i);
     if (!startM || !stopM || !chM) continue;
 
     const startMs = parseXmltvTimestamp(startM[1]);
@@ -170,15 +174,26 @@ export class XmltvService {
 
     const chunks = [];
     let total = 0;
-    for await (const c of res.body) {
-      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
-      total += buf.length;
-      if (total > MAX_XMLTV_BYTES) {
-        res.body.on('error', () => {});
-        res.body.destroy();
-        throw new Error('XMLTV feed exceeds 40 MB limit');
+    let bodyTimedOut = false;
+    const bodyTimer = setTimeout(() => {
+      bodyTimedOut = true;
+      res.body.on('error', () => {});
+      res.body.destroy();
+    }, 30_000);
+    try {
+      for await (const c of res.body) {
+        const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+        total += buf.length;
+        if (total > MAX_XMLTV_BYTES) {
+          res.body.on('error', () => {});
+          res.body.destroy();
+          throw new Error('XMLTV feed exceeds 40 MB limit');
+        }
+        chunks.push(buf);
       }
-      chunks.push(buf);
+      if (bodyTimedOut) throw new Error('XMLTV download timed out after 30s');
+    } finally {
+      clearTimeout(bodyTimer);
     }
 
     const rawBuf = Buffer.concat(chunks, total);

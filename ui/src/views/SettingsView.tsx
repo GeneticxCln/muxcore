@@ -278,16 +278,26 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
 
   const dirty = JSON.stringify(formatForDraft(values)) !== JSON.stringify(draft);
 
+  // Only send keys the user actually changed so untouched settings never become persisted overrides
+  const changedDraft = useCallback((): Record<string, unknown> => {
+    const baseline = formatForDraft(values) as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(draft)) {
+      if (JSON.stringify(baseline[k]) !== JSON.stringify(v)) out[k] = v;
+    }
+    return out;
+  }, [values, draft]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && dirty && !saving) {
         e.preventDefault();
-        saveKeys(draft);
+        saveKeys(changedDraft());
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dirty, saving, draft, saveKeys]);
+  }, [dirty, saving, changedDraft, saveKeys]);
   const q = filterText.trim().toLowerCase();
   const isUpdating = Boolean(updater?.updating || sseTick?.updater?.updating || applyingUpdate);
   const isChecking = Boolean(updater?.checking || checkingUpdate);
@@ -407,7 +417,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.4.0'}
+                  Current: v{updater?.currentVersion || '2.4.1'}
                 </span>
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
@@ -638,7 +648,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
             <RotateCcw className="w-3.5 h-3.5" /> Reset
           </button>
           <button
-            onClick={() => saveKeys(draft)}
+            onClick={() => saveKeys(changedDraft())}
             disabled={saving || !dirty}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
           >

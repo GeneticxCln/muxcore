@@ -6,6 +6,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+    return String(pkg.version || '2.4.1');
+  } catch {
+    return '2.4.1';
+  }
+}
+
 function parseBool(value, defaultValue) {
   if (value === undefined || value === null || value === '') return defaultValue;
   return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
@@ -76,7 +85,7 @@ export function loadConfig(env = process.env) {
     // Grouping & Stremio
     addonId: env.ADDON_ID || 'local.doc.iptv.addon',
     addonName: env.ADDON_NAME || 'Doc M3U IPTV',
-    addonVersion: '2.4.0',
+    addonVersion: readPackageVersion(),
     idPrefix: env.ID_PREFIX || 'docsrc_',
     groupingMode,
     catalogPageSize: parseIntClamped(env.CATALOG_PAGE_SIZE, 100, 10, 200),

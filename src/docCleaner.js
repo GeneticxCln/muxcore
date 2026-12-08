@@ -151,7 +151,7 @@ export function selectPlayableSourcesByDocFile(db) {
         SELECT id, COALESCE(source_file, 'doc.m3u')
         FROM sources
         WHERE origin_type = 'local_doc' AND present_in_doc = 1
-        UNION ALL
+        UNION
         SELECT s.id, dt.root_file
         FROM sources s
         JOIN doc_tree dt ON s.parent_source_id = dt.id

@@ -61,10 +61,13 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
   const xmltvSvc = xmltv || new XmltvService({ repo, config });
 
   const xtreamCors = (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', '*');
-    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    // Only allow cross-origin CORS when ADMIN_TOKEN is set; without a token, block cross-origin browser exfiltration
+    if (config.adminToken) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', '*');
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -93,9 +96,16 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
       return;
     }
 
-    // Without ADMIN_TOKEN, strictly restrict Xtream endpoints to loopback only
+    // Without ADMIN_TOKEN, strictly restrict Xtream endpoints to loopback & block cross-site browser requests
     if (!isLoopbackAddress(req.socket?.remoteAddress)) {
       res.status(403).json({ error: 'Local Xtream API is restricted to loopback unless ADMIN_TOKEN is set' });
+      return;
+    }
+    const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    const origin = String(req.headers.origin || '');
+    const hostHeader = String(req.headers.host || '');
+    if (fetchSite === 'cross-site' || (origin && hostHeader && !origin.endsWith(`://${hostHeader}`))) {
+      res.status(403).json({ error: 'Cross-origin browser requests require ADMIN_TOKEN' });
       return;
     }
     next();
@@ -440,8 +450,12 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
         const listings = [];
         const pushEntry = (entry, idx) => {
           if (!entry?.title) return;
-          const startTs = toUnixSec(entry.startIso) || Math.floor(Date.now() / 1000);
-          const stopTs = toUnixSec(entry.endIso) || (startTs + 3600);
+          const startTs =
+            (Number.isFinite(entry.startMs) ? Math.floor(entry.startMs / 1000) : toUnixSec(entry.startIso || entry.start)) ||
+            Math.floor(Date.now() / 1000);
+          const stopTs =
+            (Number.isFinite(entry.endMs) ? Math.floor(entry.endMs / 1000) : toUnixSec(entry.endIso || entry.end)) ||
+            (startTs + 3600);
           listings.push({
             id: String(idx),
             epg_id: source.channel_id,

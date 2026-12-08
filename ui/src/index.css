@@ -102,11 +102,11 @@ html[data-density="compact"] main {
 html[data-density="compact"] .oled-card {
   border-radius: 0.65rem;
 }
-html[data-density="compact"] .space-y-5 > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 0.85rem;
+html[data-density="compact"] .space-y-5 > :not(:last-child) {
+  margin-block-end: 0.85rem !important;
 }
-html[data-density="compact"] .space-y-4 > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 0.65rem;
+html[data-density="compact"] .space-y-4 > :not(:last-child) {
+  margin-block-end: 0.65rem !important;
 }
 
 .tabular-nums {

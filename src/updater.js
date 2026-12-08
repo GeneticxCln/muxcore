@@ -23,14 +23,19 @@ export function normalizeVersion(v) {
  * Compare two semver strings (returns >0 if a > b, <0 if a < b, 0 if equal).
  */
 export function compareSemver(a, b) {
-  const pa = normalizeVersion(a).split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
-  const pb = normalizeVersion(b).split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const [aBase, aPre = ''] = normalizeVersion(a).split('-');
+  const [bBase, bPre = ''] = normalizeVersion(b).split('-');
+  const pa = aBase.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = bBase.split('.').map((n) => Number.parseInt(n, 10) || 0);
   const len = Math.max(pa.length, pb.length, 3);
   for (let i = 0; i < len; i++) {
     const diff = (pa[i] || 0) - (pb[i] || 0);
     if (diff !== 0) return diff;
   }
-  return 0;
+  // Stable release > prerelease of same base version (e.g. 2.4.0 > 2.4.0-rc.1)
+  if (!aPre && bPre) return 1;
+  if (aPre && !bPre) return -1;
+  return aPre.localeCompare(bPre);
 }
 
 export function parseSha256Sums(text) {
@@ -60,8 +65,8 @@ export class AutoUpdater {
     this.config = config;
     this.logActivity = logActivity;
     this.fetchImpl = fetchImpl;
-    this.repo = config.updateRepo || DEFAULT_REPO;
     this.timer = null;
+    this._checkPromise = null;
 
     this.state = {
       currentVersion: normalizeVersion(config.addonVersion || '2.0.0'),
@@ -82,6 +87,11 @@ export class AutoUpdater {
       error: null,
       logs: []
     };
+  }
+
+  get repo() {
+    const raw = String(this.config.updateRepo || DEFAULT_REPO).trim();
+    return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(raw) ? raw : DEFAULT_REPO;
   }
 
   _log(msg, level = 'info') {
@@ -138,10 +148,11 @@ export class AutoUpdater {
   }
 
   async checkForUpdates({ allowAutoInstall = false } = {}) {
-    if (this.state.checking) return this.getStatus();
+    if (this._checkPromise) return this._checkPromise;
     this.state.checking = true;
     this.state.error = null;
 
+    this._checkPromise = (async () => {
     try {
       const apiUrl = `https://api.github.com/repos/${this.repo}/releases/latest`;
       const baseHeaders = {
@@ -150,16 +161,23 @@ export class AutoUpdater {
         'Cache-Control': 'no-cache'
       };
 
-      let res = await this.fetchImpl(apiUrl, { headers: baseHeaders, cache: 'no-store' });
+      let res = await this.fetchImpl(apiUrl, {
+        headers: baseHeaders,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000)
+      });
       let usedAuth = false;
 
       // Private repos return 404/401 unauthenticated — transparently retry with GITHUB_TOKEN or local `gh auth token`
       if (res.status === 404 || res.status === 401 || res.status === 403) {
+        res.body?.cancel?.().catch(() => {});
         const token = await this._resolveGithubToken();
         if (token) {
           usedAuth = true;
           res = await this.fetchImpl(apiUrl, {
-            headers: { ...baseHeaders, Authorization: `Bearer ${token}` }
+            headers: { ...baseHeaders, Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+            signal: AbortSignal.timeout(15000)
           });
         }
       }
@@ -211,9 +229,12 @@ export class AutoUpdater {
       this._log(`Update check failed: ${err.message}`, 'warn');
     } finally {
       this.state.checking = false;
+      this._checkPromise = null;
     }
 
     return this.getStatus();
+    })();
+    return this._checkPromise;
   }
 
   async _downloadVerified(asset, expectedSha256) {
@@ -229,8 +250,13 @@ export class AutoUpdater {
 
     let res = null;
     for (let hop = 0; hop < 6; hop += 1) {
-      res = await this.fetchImpl(currentUrl, { redirect: 'manual', headers });
+      res = await this.fetchImpl(currentUrl, {
+        redirect: 'manual',
+        headers,
+        signal: AbortSignal.timeout(60000)
+      });
       if (res.status >= 300 && res.status < 400) {
+        res.body?.cancel?.().catch(() => {});
         const loc = res.headers.get('location');
         if (!loc) throw new Error(`Redirect missing Location header for ${asset.name}`);
         const prevOrigin = new URL(currentUrl).origin;
@@ -272,6 +298,9 @@ export class AutoUpdater {
     try {
       if (!this.state.latestVersion || this.state.assets.length === 0) {
         await this.checkForUpdates({ allowAutoInstall: false });
+      }
+      if (this.state.error) {
+        throw new Error(this.state.error);
       }
       if (!force && !this.state.updateAvailable) {
         this.state.progress = null;
@@ -317,13 +346,25 @@ export class AutoUpdater {
       const depsChanged = JSON.stringify(prevPkg.dependencies || {}) !== JSON.stringify(nextPkg.dependencies || {});
 
       // Copy safe application directories & files (never touching data/ or user doc/*)
-      const safeEntries = ['src', 'scripts', 'ui/dist', 'package.json', 'package-lock.json', 'README.md', 'kodi/plugin.video.doc.iptv.zip'];
+      const safeEntries = ['src', 'scripts', 'deploy', 'package.json', 'package-lock.json', 'README.md', 'kodi/plugin.video.doc.iptv.zip'];
       for (const relPath of safeEntries) {
         const srcPath = path.join(extractDir, relPath);
         if (!fs.existsSync(srcPath)) continue;
         const destPath = path.join(this.config.rootDir, relPath);
         fs.mkdirSync(path.dirname(destPath), { recursive: true });
         fs.cpSync(srcPath, destPath, { recursive: true, force: true });
+      }
+      // Replace ui/dist cleanly so old hashed Vite bundles do not accumulate
+      const extractedDist = path.join(extractDir, 'ui', 'dist');
+      if (fs.existsSync(extractedDist)) {
+        const destDist = path.join(this.config.rootDir, 'ui', 'dist');
+        const tmpDist = `${destDist}.new-${process.pid}`;
+        const prevDist = `${destDist}.old-${process.pid}`;
+        fs.mkdirSync(path.dirname(destDist), { recursive: true });
+        fs.cpSync(extractedDist, tmpDist, { recursive: true, force: true });
+        if (fs.existsSync(destDist)) fs.renameSync(destDist, prevDist);
+        fs.renameSync(tmpDist, destDist);
+        if (fs.existsSync(prevDist)) fs.rmSync(prevDist, { recursive: true, force: true });
       }
       this._log('Applied updated server engine, OLED UI, and Kodi add-on zip', 'ok');
 

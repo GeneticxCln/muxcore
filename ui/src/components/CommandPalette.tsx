@@ -57,6 +57,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
   const [selected, setSelected] = useState(0);
   const [liveResults, setLiveResults] = useState<CommandItem[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const items = useMemo<CommandItem[]>(
     () => [
@@ -220,6 +221,13 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
     }
   }, [open]);
 
+  // Keep the keyboard-selected row visible while arrowing through a long result list
+  useEffect(() => {
+    if (!open) return;
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-palette-index="${selected}"]`);
+    row?.scrollIntoView({ block: 'nearest' });
+  }, [open, selected, filtered.length]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -245,7 +253,9 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/80 backdrop-blur-sm pt-[11vh] px-4"
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/80 backdrop-blur-sm pt-[11vh] px-4"
+      data-modal-layer="top"
+      data-modal-id="palette"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -272,7 +282,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
           </kbd>
         </div>
 
-        <div className="max-h-88 overflow-y-auto p-2">
+        <div ref={listRef} className="max-h-88 overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-zinc-500">No matching commands, channels, or movies</div>
           ) : (
@@ -282,6 +292,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
               return (
                 <button
                   key={item.id}
+                  data-palette-index={idx}
                   onMouseEnter={() => setSelected(idx)}
                   onClick={() => {
                     item.run();

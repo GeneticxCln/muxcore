@@ -71,7 +71,8 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onPreview, on
   useEffect(() => {
     if (!addModalOpen) return;
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAddModalOpen(false);
+      // A dialog layered above (palette / confirm / token) owns Escape first
+      if (e.key === 'Escape' && !document.querySelector('[data-modal-layer="top"]')) setAddModalOpen(false);
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
@@ -153,14 +154,22 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onPreview, on
     if (selectedIds.length === 0) return;
     setBulkBusy(true);
     try {
-      const res = await apiFetch<{ count: number; playable?: number }>('/api/sources/bulk', {
-        method: 'POST',
-        json: { action, ids: selectedIds }
-      });
+      // Backend caps each bulk request at 40 ids; chunk so large selections are never silently truncated
+      let count = 0;
+      let playable = 0;
+      for (let i = 0; i < selectedIds.length; i += 40) {
+        const chunk = selectedIds.slice(i, i + 40);
+        const res = await apiFetch<{ count: number; playable?: number }>('/api/sources/bulk', {
+          method: 'POST',
+          json: { action, ids: chunk }
+        });
+        count += res.count || 0;
+        playable += res.playable || 0;
+      }
       if (action === 'probe') {
-        onToast(`Bulk probed ${res.count} source(s): ${res.playable ?? 0} playable`, 'ok');
+        onToast(`Bulk probed ${count} source(s): ${playable} playable`, 'ok');
       } else {
-        onToast(`Bulk ${action}d ${res.count} source(s)`, 'ok');
+        onToast(`Bulk ${action}d ${count} source(s)`, 'ok');
       }
       load();
     } catch (err) {
@@ -459,7 +468,7 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onPreview, on
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap text-right">
                       <div className="inline-flex items-center gap-1.5">
-                        {onPreview && (s.stage === 'playable' || s.stage === 'valid_media') && (
+                        {onPreview && Boolean(s.is_active) && (s.stage === 'playable' || s.stage === 'valid_media') && (
                           <button
                             onClick={() =>
                               onPreview({

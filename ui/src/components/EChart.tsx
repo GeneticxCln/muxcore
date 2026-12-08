@@ -34,6 +34,16 @@ export function EChart({ option, height = 280, className = '', onItemClick }: EC
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
+    const optTooltip =
+      option.tooltip && !Array.isArray(option.tooltip) ? (option.tooltip as Record<string, unknown>) : {};
+    const optTooltipText = (optTooltip.textStyle as Record<string, unknown> | undefined) || {};
+    const mergedTooltip = {
+      backgroundColor: '#090a0d',
+      borderColor: '#27272a',
+      borderWidth: 1,
+      ...optTooltip,
+      textStyle: { color: '#f4f4f5', fontSize: 12, ...optTooltipText }
+    };
     chart.setOption(
       {
         backgroundColor: 'transparent',
@@ -41,13 +51,9 @@ export function EChart({ option, height = 280, className = '', onItemClick }: EC
           fontFamily: "'Inter', system-ui, sans-serif",
           color: '#a1a1aa'
         },
-        tooltip: {
-          backgroundColor: '#090a0d',
-          borderColor: '#27272a',
-          borderWidth: 1,
-          textStyle: { color: '#f4f4f5', fontSize: 12 }
-        },
-        ...option
+        ...option,
+        // Applied last so per-chart `tooltip: { trigger }` merges with (not replaces) the OLED theme
+        tooltip: mergedTooltip
       },
       { notMerge: true }
     );

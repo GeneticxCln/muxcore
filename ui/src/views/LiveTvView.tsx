@@ -95,11 +95,66 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [pageSize, setPageSize] = useState(24);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [thumbModal, setThumbModal] = useState<{ idx: number; nonce: number; loading: boolean; error: string | null } | null>(null);
+  const [thumbBlobUrl, setThumbBlobUrl] = useState<string | null>(null);
+
+  // Fetch snapshot with the x-admin-token header (the endpoint rejects ?token= query auth)
+  const thumbIdx = thumbModal?.idx ?? -1;
+  const thumbNonce = thumbModal?.nonce ?? 0;
+  useEffect(() => {
+    if (thumbIdx < 0) {
+      setThumbBlobUrl(null);
+      return;
+    }
+    const ch = items[thumbIdx];
+    const sid = ch ? (ch.bestSourceId ?? ch.streams?.[0]?.id ?? null) : null;
+    if (!sid) {
+      setThumbModal((t) => (t ? { ...t, loading: false, error: 'No active stream source available for this channel.' } : t));
+      return;
+    }
+    let cancelled = false;
+    let objUrl: string | null = null;
+    setThumbBlobUrl(null);
+    const headers: Record<string, string> = {};
+    const tok = getStoredToken();
+    if (tok) headers['x-admin-token'] = tok;
+    fetch(`${getApiBase()}/api/sources/${sid}/thumbnail${thumbNonce > 0 ? '?refresh=1' : ''}`, { headers })
+      .then(async (res) => {
+        if (!res.ok) {
+          let msg = `Snapshot failed (HTTP ${res.status})`;
+          try {
+            const j = await res.json();
+            if (j?.error) msg = String(j.error);
+          } catch {
+            // non-JSON error body
+          }
+          throw new Error(msg);
+        }
+        return res.blob();
+      })
+      .then((blob) => {
+        if (cancelled) return;
+        objUrl = URL.createObjectURL(blob);
+        setThumbBlobUrl(objUrl);
+        setThumbModal((t) => (t ? { ...t, loading: false, error: null } : t));
+      })
+      .catch((err: Error) => {
+        if (cancelled) return;
+        setThumbBlobUrl(null);
+        setThumbModal((t) => (t ? { ...t, loading: false, error: err.message } : t));
+      });
+    return () => {
+      cancelled = true;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thumbIdx, thumbNonce]);
   const epgReqRef = useRef(0);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // A dialog layered above owns Escape; the snapshot lightbox itself is a top layer too
+        if (document.querySelector('[data-modal-layer="top"]:not([data-modal-id="snapshot"])')) return;
         if (thumbModal) setThumbModal(null);
         else if (exportMenuOpen) setExportMenuOpen(false);
         else if (editChannel) setEditChannel(null);
@@ -445,7 +500,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
               Recently Watched
             </div>
             <button
-              onClick={() => clearRecentWatches()}
+              onClick={() => clearRecentWatches('live')}
               className="text-[10px] text-zinc-500 hover:text-zinc-300 cursor-pointer"
             >
               Clear
@@ -1373,15 +1428,12 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
         const ch = visibleItems[thumbModal.idx];
         const sid = getSourceId(ch);
         const name = cleanDisplayName(ch.name);
-        const token = getStoredToken();
-        const thumbUrl = sid
-          ? `${getApiBase()}/api/sources/${sid}/thumbnail?nonce=${thumbModal.nonce}${
-              thumbModal.nonce > 0 ? '&refresh=1' : ''
-            }${token ? `&token=${encodeURIComponent(token)}` : ''}`
-          : '';
+        const thumbUrl = thumbBlobUrl || '';
         return (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+            data-modal-layer="top"
+            data-modal-id="snapshot"
             onClick={() => setThumbModal(null)}
             role="dialog"
             aria-modal="true"
@@ -1465,13 +1517,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                     key={thumbUrl}
                     src={thumbUrl}
                     alt={name}
-                    onLoad={() => setThumbModal((t) => (t ? { ...t, loading: false, error: null } : null))}
-                    onError={() =>
-                      setThumbModal((t) =>
-                        t ? { ...t, loading: false, error: 'Could not capture frame from this stream (timeout or offline).' } : null
-                      )
-                    }
-                    className={`w-full h-full object-contain transition-opacity ${thumbModal.loading ? 'opacity-20' : 'opacity-100'}`}
+                    className="w-full h-full object-contain"
                   />
                 )}
                 {thumbModal.loading && (

@@ -81,11 +81,52 @@ fn save_desktop_state(state: &DesktopState) {
     }
 }
 
+fn systemd_user_unit_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("systemd").join("user");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home)
+        .join(".config")
+        .join("systemd")
+        .join("user")
+}
+
+fn unit_file(unit: &str) -> PathBuf {
+    systemd_user_unit_dir().join(unit)
+}
+
+/// Reads `Environment="PORT=…"` from the unit rendered by `npm run services:install`, so the
+/// desktop app probes the same port the installed service listens on (a custom PORT was ignored).
+fn port_from_unit(unit: &str) -> Option<u16> {
+    let text = fs::read_to_string(unit_file(unit)).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(raw) = trimmed.strip_prefix("Environment=") else {
+            continue;
+        };
+        for token in raw.split_whitespace() {
+            let token = token.trim_matches('"');
+            if let Some(value) = token.strip_prefix("PORT=") {
+                if let Ok(port) = value.trim_matches('"').parse::<u16>() {
+                    if port >= 1 {
+                        return Some(port);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn configured_port() -> u16 {
     std::env::var("PORT")
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
         .filter(|&p| p >= 1)
+        .or_else(|| port_from_unit("stremio-doc-addon.service"))
         .unwrap_or(7000)
 }
 
@@ -142,6 +183,36 @@ fn start_backend_async(port: u16) -> Result<(), String> {
     }
 }
 
+/// Quitting stops the companion units too, so a relaunch has to bring back the ones that are
+/// actually installed or the signed proxy/tunnel stay dead until the user starts them by hand.
+fn start_optional_services() {
+    for unit in ["stremio-doc-proxy.service", "stremio-doc-tunnel.service"] {
+        if !unit_file(unit).exists() {
+            continue;
+        }
+        let _ = Command::new("systemctl")
+            .args(["--user", "start", unit])
+            .status();
+    }
+}
+
+/// Invoked by the boot splash "Retry Connection" button (see ui/public/boot.html).
+#[tauri::command]
+fn restart_backend() -> Result<(), String> {
+    let port = configured_port();
+    let _ = Command::new("systemctl")
+        .args(["--user", "restart", "stremio-doc-addon.service"])
+        .status();
+    if wait_for_port(port, 48) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Server is still not listening on 127.0.0.1:{} after restart",
+            port
+        ))
+    }
+}
+
 fn stop_backend_services() {
     if STOPPED_ONCE.swap(true, Ordering::SeqCst) {
         return;
@@ -175,20 +246,38 @@ fn navigate_to_backend(app: &tauri::AppHandle, port: u16) {
     }
 }
 
+enum InstanceLock {
+    /// We are the primary instance (listener may be None if the socket could not be bound).
+    Primary(Option<UnixListener>),
+    /// An existing instance was signaled to come to front; caller should exit quietly.
+    Secondary,
+}
+
 /// Pure-Rust single-instance lock using a per-user Unix domain socket.
-/// Returns `None` if an existing instance was signaled to come to front (caller should exit).
-fn acquire_single_instance() -> Option<UnixListener> {
+/// A bind failure (unwritable runtime dir, over-long socket path, sandbox) must NOT silently
+/// exit: we log it and still launch as the primary instance without focus-IPC.
+fn acquire_single_instance() -> InstanceLock {
     let sock = instance_sock_path();
     if let Ok(mut stream) = UnixStream::connect(&sock) {
         let _ = stream.write_all(b"SHOW\n");
         let _ = stream.flush();
-        return None;
+        return InstanceLock::Secondary;
     }
     let _ = fs::remove_file(&sock);
     if let Some(parent) = sock.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    UnixListener::bind(&sock).ok()
+    match UnixListener::bind(&sock) {
+        Ok(listener) => InstanceLock::Primary(Some(listener)),
+        Err(err) => {
+            eprintln!(
+                "single-instance socket unavailable ({}): {} — continuing without second-launch focus",
+                sock.display(),
+                err
+            );
+            InstanceLock::Primary(None)
+        }
+    }
 }
 
 /// NVIDIA proprietary drivers < 555 lack Wayland explicit sync, causing WebKitGTK's
@@ -239,8 +328,8 @@ pub fn run() {
 
     // Enforce single instance so launching twice focuses the existing window instead of killing the backend
     let instance_listener = match acquire_single_instance() {
-        Some(listener) => Some(listener),
-        None => return,
+        InstanceLock::Primary(listener) => listener,
+        InstanceLock::Secondary => return,
     };
 
     let state = Arc::new(Mutex::new(load_desktop_state()));
@@ -283,6 +372,7 @@ pub fn run() {
                 std::thread::sleep(Duration::from_millis(150));
                 match start_backend_async(port) {
                     Ok(()) => {
+                        start_optional_services();
                         navigate_to_backend(&boot_handle, port);
                     }
                     Err(err_msg) => {
@@ -304,6 +394,7 @@ pub fn run() {
                     for conn in listener.incoming().flatten() {
                         let mut buf = [0u8; 32];
                         let mut s = conn;
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
                         if s.read(&mut buf).is_ok() {
                             focus_main_window(&ipc_handle);
                         }
@@ -378,16 +469,26 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            let _ = tray_builder.build(app)?;
+            // A missing tray/StatusNotifier host (common with the portable build or minimal desktops)
+            // must never abort startup — the window itself is fully usable without it.
+            if let Err(err) = tray_builder.build(app) {
+                eprintln!("System tray unavailable, continuing without it: {err}");
+            }
 
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![restart_backend])
         .on_window_event(move |window, event| match event {
             WindowEvent::Resized(size) => {
-                if size.width >= 1024 && size.height >= 680 {
+                // `size` is PHYSICAL pixels but we restore it as LOGICAL on launch, so persist logical
+                // pixels or the window grows by the HiDPI scale factor on every restart.
+                let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                let logical = size.to_logical::<f64>(scale);
+                let (lw, lh) = (logical.width.round() as u32, logical.height.round() as u32);
+                if lw >= 1024 && lh >= 680 {
                     if let Ok(mut st) = state_for_win.lock() {
-                        st.width = size.width;
-                        st.height = size.height;
+                        st.width = lw;
+                        st.height = lh;
                     }
                 }
             }

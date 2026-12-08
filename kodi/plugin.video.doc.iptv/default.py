@@ -296,7 +296,12 @@ def pick_live_mirror(channel_id, title):
     if choice >= 0:
         chosen = streams[choice]
         stream_url = build_xtream_play_url('live', f"{chosen['id']}.m3u8")
-        xbmc.Player().play(stream_url)
+        # Pass a ListItem so the OSD shows the channel/mirror name instead of the raw playback URL
+        li = xbmcgui.ListItem(label=labels[choice], path=stream_url)
+        logo = (ch or {}).get('logo') or ADDON_ICON
+        li.setArt({'icon': logo, 'thumb': logo, 'poster': logo, 'fanart': ADDON_FANART})
+        li.setProperty('IsPlayable', 'true')
+        xbmc.Player().play(stream_url, li)
 
 
 def list_vod_genres(catalog):

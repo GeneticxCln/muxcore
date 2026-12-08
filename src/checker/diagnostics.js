@@ -1,14 +1,22 @@
 import { spawn } from 'node:child_process';
 
 /**
- * Parse vertical pixel height from a resolution string such as "1920x1080" or "3840x2160".
+ * Parse vertical pixel height from a resolution string such as "1920x1080", "1080p", or "720".
  */
 export function parseResolutionHeight(resolution) {
   if (!resolution) return null;
-  const m = String(resolution).match(/(\d{3,4})\s*[x×]\s*(\d{3,4})/i);
-  if (!m) return null;
-  const h = Number.parseInt(m[2], 10);
-  return Number.isFinite(h) && h > 0 ? h : null;
+  const s = String(resolution).trim();
+  const wxh = s.match(/(\d{3,4})\s*[x×]\s*(\d{3,4})/i);
+  if (wxh) {
+    const h = Number.parseInt(wxh[2], 10);
+    return Number.isFinite(h) && h > 0 ? h : null;
+  }
+  const pMatch = s.match(/\b(\d{3,4})\s*p\b/i) || s.match(/^(\d{3,4})$/);
+  if (pMatch) {
+    const h = Number.parseInt(pMatch[1], 10);
+    return Number.isFinite(h) && h > 0 ? h : null;
+  }
+  return null;
 }
 
 /**

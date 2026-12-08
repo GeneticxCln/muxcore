@@ -60,7 +60,8 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
   useEffect(() => {
     if (!seriesModal) return;
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeSeries();
+      // A dialog layered above (palette / confirm / token) owns Escape first
+      if (e.key === 'Escape' && !document.querySelector('[data-modal-layer="top"]')) closeSeries();
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
@@ -176,7 +177,7 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
               <Clock className="w-3.5 h-3.5 text-sky-400" />
               Continue Watching (VOD)
             </div>
-            <button onClick={() => clearRecentWatches()} className="text-[10px] text-zinc-500 hover:text-zinc-300 cursor-pointer">
+            <button onClick={() => clearRecentWatches('vod')} className="text-[10px] text-zinc-500 hover:text-zinc-300 cursor-pointer">
               Clear
             </button>
           </div>

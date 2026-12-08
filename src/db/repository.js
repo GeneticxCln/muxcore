@@ -559,7 +559,7 @@ export class AddonRepository {
         this.db.prepare(`
           WITH RECURSIVE reachable_sources(id) AS (
             SELECT id FROM sources WHERE origin_type = 'local_doc' AND present_in_doc = 1
-            UNION ALL
+            UNION
             SELECT s.id
             FROM sources s
             JOIN reachable_sources rs ON s.parent_source_id = rs.id
@@ -773,8 +773,9 @@ export class AddonRepository {
     }
     const minH = Number(this.config.minLiveHeight) || 0;
     if (minH > 0) {
-      // Enforce minimum resolution floor on streams whose resolution was detected by ffprobe
-      clauses.push(`(${alias}.resolution IS NULL OR ${alias}.resolution = '' OR CAST(${alias}.resolution AS INTEGER) >= ${Math.floor(minH)})`);
+      const normRes = `REPLACE(LOWER(${alias}.resolution), '×', 'x')`;
+      const parsedHeight = `CASE WHEN INSTR(${normRes}, 'x') > 0 THEN CAST(SUBSTR(${normRes}, INSTR(${normRes}, 'x') + 1) AS INTEGER) ELSE CAST(${alias}.resolution AS INTEGER) END`;
+      clauses.push(`(${alias}.resolution IS NULL OR ${alias}.resolution = '' OR ${parsedHeight} >= ${Math.floor(minH)})`);
     }
     return clauses.length > 0 ? ` AND ${clauses.join(' AND ')}` : '';
   }
@@ -1300,12 +1301,13 @@ export class AddonRepository {
 
     const safeMinHeight = Number.parseInt(minHeight, 10) || 0;
     if (safeMinHeight > 0) {
+      const normRes = `REPLACE(LOWER(sm_h.resolution), '×', 'x')`;
+      const parsedHeight = `CASE WHEN INSTR(${normRes}, 'x') > 0 THEN CAST(SUBSTR(${normRes}, INSTR(${normRes}, 'x') + 1) AS INTEGER) ELSE CAST(sm_h.resolution AS INTEGER) END`;
       where.push(`EXISTS (
         SELECT 1 FROM sources sm_h
         WHERE sm_h.channel_id = c.id AND sm_h.is_active = 1${this._activeVideoClause('sm_h')}
-          AND sm_h.resolution IS NOT NULL
-          AND INSTR(LOWER(sm_h.resolution), 'x') > 0
-          AND CAST(SUBSTR(LOWER(sm_h.resolution), INSTR(LOWER(sm_h.resolution), 'x') + 1) AS INTEGER) >= ?
+          AND sm_h.resolution IS NOT NULL AND sm_h.resolution <> ''
+          AND ${parsedHeight} >= ?
       )`);
       params.push(safeMinHeight);
     }
@@ -1319,20 +1321,53 @@ export class AddonRepository {
 
     if (hasEpg) {
       const nowMs = Date.now();
-      where.push(`(
-        (c.epg_tvg_id IS NOT NULL AND TRIM(c.epg_tvg_id) <> '')
-        OR EXISTS (
-          SELECT 1 FROM sources sm_e
-          WHERE sm_e.channel_id = c.id AND sm_e.is_active = 1${this._activeVideoClause('sm_e')}
-            AND sm_e.raw_tvg_id IS NOT NULL AND TRIM(sm_e.raw_tvg_id) <> ''
-        )
-        OR EXISTS (
-          SELECT 1 FROM epg_programs ep
-          WHERE ep.end_ms >= ? AND ep.start_ms <= ?
-            AND (ep.channel_key = LOWER(c.display_name) OR (c.epg_tvg_id IS NOT NULL AND ep.channel_key = LOWER(c.epg_tvg_id)))
-        )
-      )`);
-      params.push(nowMs - 1800000, nowMs + 12 * 3600000);
+      // Must match normalizeEpgKey() in src/checker/xmltvService.js so channel names and stored EPG keys compare equal
+      const normKey = (raw) =>
+        String(raw || '')
+          .toLowerCase()
+          .replace(/^[a-z]{2,3}\s*[:|]\s*/i, '')
+          .replace(/\b(4k|uhd|fhd|hd|sd|hevc|h265|vip|backup|raw|low)\b/gi, ' ')
+          .replace(/[^a-z0-9]+/g, '')
+          .trim();
+      // Normalize both sides: any legacy/un-normalized stored key still matches
+      const activeKeys = new Set(
+        this.db
+          .prepare(`SELECT DISTINCT channel_key FROM epg_programs WHERE end_ms >= ? AND start_ms <= ?`)
+          .all(nowMs - 1800000, nowMs + 12 * 3600000)
+          .map((r) => normKey(r.channel_key))
+          .filter(Boolean)
+      );
+      if (activeKeys.size === 0) {
+        where.push(`1 = 0`);
+      } else {
+        const candidateRows = this.db
+          .prepare(`
+            SELECT c.id, c.display_name, c.epg_tvg_id, s.raw_name, s.raw_tvg_id
+            FROM channels c
+            JOIN sources s ON s.channel_id = c.id AND s.is_active = 1${this._activeVideoClause('s')}
+          `)
+          .all();
+        const matchedChannelIds = new Set();
+        for (const row of candidateRows) {
+          if (matchedChannelIds.has(row.id)) continue;
+          if (
+            activeKeys.has(normKey(row.epg_tvg_id)) ||
+            activeKeys.has(normKey(row.display_name)) ||
+            activeKeys.has(normKey(row.raw_tvg_id)) ||
+            activeKeys.has(normKey(row.raw_name))
+          ) {
+            matchedChannelIds.add(row.id);
+          }
+        }
+        if (matchedChannelIds.size === 0) {
+          where.push(`1 = 0`);
+        } else {
+          const ids = [...matchedChannelIds];
+          const placeholders = ids.map(() => '?').join(',');
+          where.push(`c.id IN (${placeholders})`);
+          params.push(...ids);
+        }
+      }
     }
 
     if (genre) {
@@ -1594,7 +1629,8 @@ export class AddonRepository {
     return this.db.prepare(`
       SELECT s.id, s.channel_id, s.url, s.raw_name, s.raw_group,
              s.raw_tvg_id, s.raw_tvg_name, s.raw_logo, s.headers_json,
-             s.latency_ms, s.resolution, s.consecutive_failures,
+             s.latency_ms, s.resolution, s.video_codec, s.audio_codec, s.source_type,
+             s.consecutive_failures,
              c.display_name, c.group_name, c.logo_url
       FROM sources s
       JOIN channels c ON c.id = s.channel_id
@@ -1778,17 +1814,61 @@ export class AddonRepository {
     });
   }
 
-  queryEpgForKeys(keys, { fromMs = Date.now() - 3600000, toMs = Date.now() + 8 * 3600000 } = {}) {
+  queryEpgForKeys(keys, { fromMs = Date.now() - 3600000, toMs = Date.now() + 8 * 3600000, limit = 10000 } = {}) {
     const cleanKeys = [...new Set((keys || []).map((k) => String(k || '').trim().toLowerCase()).filter(Boolean))];
     if (cleanKeys.length === 0) return [];
-    const placeholders = cleanKeys.map(() => '?').join(',');
-    return this.db.prepare(`
-      SELECT channel_key, channel_name, title, description, category, start_ms, end_ms
-      FROM epg_programs
-      WHERE channel_key IN (${placeholders}) AND end_ms >= ? AND start_ms <= ?
-      ORDER BY start_ms ASC
-      LIMIT 400
-    `).all(...cleanKeys, fromMs, toMs);
+    const results = [];
+    const chunkSize = 400;
+    for (let i = 0; i < cleanKeys.length; i += chunkSize) {
+      const chunk = cleanKeys.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(',');
+      const remaining = Math.max(1, limit - results.length);
+      const rows = this.db.prepare(`
+        SELECT channel_key, channel_name, title, description, category, start_ms, end_ms
+        FROM epg_programs
+        WHERE channel_key IN (${placeholders}) AND end_ms >= ? AND start_ms <= ?
+        ORDER BY start_ms ASC
+        LIMIT ?
+      `).all(...chunk, fromMs, toMs, remaining);
+      results.push(...rows);
+      if (results.length >= limit) break;
+    }
+    return results;
+  }
+
+  listActiveChannelsForEpg() {
+    const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
+    const rows = this.db.prepare(`
+      SELECT c.id AS channel_id, c.display_name, c.group_name, c.logo_url, c.epg_tvg_id,
+             s.id AS source_id, s.raw_name, s.raw_tvg_id, s.resolution, s.latency_ms
+      FROM channels c
+      JOIN sources s ON s.channel_id = c.id AND s.is_active = 1${videoClause}
+      WHERE 1 = 1${channelClause}
+      ORDER BY c.id ASC, COALESCE(s.latency_ms, 999999) ASC, s.id ASC
+    `).all();
+
+    const byChannel = new Map();
+    for (const r of rows) {
+      let entry = byChannel.get(r.channel_id);
+      if (!entry) {
+        entry = {
+          id: r.channel_id,
+          name: r.display_name,
+          group: r.group_name || 'General',
+          logo: r.logo_url || null,
+          epgTvgId: r.epg_tvg_id || null,
+          bestSourceId: r.source_id,
+          bestResolution: r.resolution || null,
+          rawTvgIds: [],
+          rawNames: []
+        };
+        byChannel.set(r.channel_id, entry);
+      }
+      if (r.raw_tvg_id) entry.rawTvgIds.push(r.raw_tvg_id);
+      if (r.raw_name) entry.rawNames.push(r.raw_name);
+    }
+    return [...byChannel.values()];
   }
 
   queryGuideWindow({ fromMs = Date.now() - 1800000, toMs = Date.now() + 6 * 3600000, limit = 5000 } = {}) {
@@ -1801,10 +1881,41 @@ export class AddonRepository {
     `).all(fromMs, toMs, limit);
   }
 
-  searchEpgPrograms(query, { fromMs = Date.now(), toMs = Date.now() + 24 * 3600000, limit = 60 } = {}) {
+  searchEpgPrograms(query, { fromMs = Date.now(), toMs = Date.now() + 24 * 3600000, limit = 60, allowedKeys = null } = {}) {
     const q = String(query || '').trim().toLowerCase();
     if (!q) return [];
     const p = `%${escapeLikePattern(q)}%`;
+    const safeLimit = Math.max(1, Math.min(200, limit));
+    if (Array.isArray(allowedKeys) && allowedKeys.length > 0) {
+      const results = [];
+      const chunkSize = 400;
+      for (let i = 0; i < allowedKeys.length; i += chunkSize) {
+        const chunk = allowedKeys.slice(i, i + chunkSize);
+        const placeholders = chunk.map(() => '?').join(',');
+        const rows = this.db.prepare(`
+          SELECT channel_key, channel_name, title, description, category, start_ms, end_ms
+          FROM epg_programs
+          WHERE channel_key IN (${placeholders}) AND end_ms >= ? AND start_ms <= ?
+            AND (
+              LOWER(title) LIKE ? ESCAPE '\\'
+              OR LOWER(COALESCE(description, '')) LIKE ? ESCAPE '\\'
+              OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '\\'
+              OR LOWER(COALESCE(channel_name, '')) LIKE ? ESCAPE '\\'
+            )
+          ORDER BY
+            CASE WHEN start_ms <= ? AND end_ms > ? THEN 0 ELSE 1 END ASC,
+            start_ms ASC
+          LIMIT ?
+        `).all(...chunk, fromMs, toMs, p, p, p, p, fromMs, fromMs, safeLimit);
+        results.push(...rows);
+      }
+      results.sort((a, b) => {
+        const aLive = a.start_ms <= fromMs && a.end_ms > fromMs ? 0 : 1;
+        const bLive = b.start_ms <= fromMs && b.end_ms > fromMs ? 0 : 1;
+        return aLive - bLive || a.start_ms - b.start_ms;
+      });
+      return results.slice(0, safeLimit);
+    }
     return this.db.prepare(`
       SELECT channel_key, channel_name, title, description, category, start_ms, end_ms
       FROM epg_programs
@@ -1819,7 +1930,7 @@ export class AddonRepository {
         CASE WHEN start_ms <= ? AND end_ms > ? THEN 0 ELSE 1 END ASC,
         start_ms ASC
       LIMIT ?
-    `).all(fromMs, toMs, p, p, p, p, fromMs, fromMs, Math.max(1, Math.min(200, limit)));
+    `).all(fromMs, toMs, p, p, p, p, fromMs, fromMs, safeLimit);
   }
 
   bulkUpdateChannels({ channelIds = [], action = '', group = null } = {}) {

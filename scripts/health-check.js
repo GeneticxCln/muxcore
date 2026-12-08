@@ -17,20 +17,26 @@ const tunnelUrl = fs.existsSync(tunnelUrlPath)
 const targets = [
   {
     name: 'addon server',
+    optional: false,
     url: `http://127.0.0.1:${process.env.PORT || '7000'}/manifest.json`
   },
   {
     name: 'secret proxy',
+    optional: true,
     url: secret ? `http://127.0.0.1:${process.env.TUNNEL_PROXY_PORT || '7100'}/${secret}/manifest.json` : null
   },
   {
     name: 'stable tunnel',
+    optional: true,
     url: tunnelUrl || null
   }
 ];
 
 async function check(target) {
   if (!target.url) {
+    if (target.optional) {
+      return { name: target.name, ok: true, skipped: true, detail: 'not configured (local mode)' };
+    }
     return { name: target.name, ok: false, error: 'configuration missing' };
   }
 
@@ -70,9 +76,11 @@ const failed = checks.filter((c) => !c.ok);
 const report = {
   checkedAt: new Date().toISOString(),
   overall: failed.length === 0 ? 'ok' : 'down',
-  checks: checks.map(({ name, ok, statusCode, latencyMs, error }) => ({
+  checks: checks.map(({ name, ok, skipped, detail, statusCode, latencyMs, error }) => ({
     name,
     ok,
+    ...(skipped ? { skipped: true } : {}),
+    ...(detail ? { detail } : {}),
     statusCode,
     latencyMs,
     error

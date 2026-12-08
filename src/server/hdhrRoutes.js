@@ -34,7 +34,7 @@ export function createHdhrRouter({ repo, config, relaySigner = null }) {
       ModelNumber: 'HDHR4-2US',
       FirmwareName: 'hdhomerun4_atsc',
       TunerCount: Math.max(1, Number(config.relayMaxConcurrent) || 8),
-      FirmwareVersion: String(config.addonVersion || '2.4.0'),
+      FirmwareVersion: String(config.addonVersion || '2.4.1'),
       DeviceID: deviceId,
       DeviceAuth: 'doc-iptv-local',
       BaseURL: base,

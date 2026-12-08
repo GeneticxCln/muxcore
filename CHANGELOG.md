@@ -2,7 +2,65 @@
 
 All notable changes to this project.
 
-## [Unreleased]
+## [2.4.1] — 2026-12-08
+
+### Fixed
+
+- **Resolution parsing:** `minHeight` filters, label-mismatch detection, health-score HD ratios and `minLiveHeight` now understand ffprobe's `1080p` form as well as `1920x1080`; previously `minHeight` always returned zero channels.
+- **Exports:** CSV/JSON channel exports now include `video_codec`, `audio_codec` and `source_type` (they were always blank).
+- **EPG:** `hasEpg` matches normalized XMLTV keys (normalizing stored keys too) instead of false-positiving on any `tvg-id`; the guide queries only the current page's keys (no global row cap dropping late-alphabet channels); `/api/epg/search` loads active channels in one JOIN and filters by active keys; Xtream `get_short_epg` returns real programme timestamps.
+- **XMLTV parser:** no double entity decoding, CDATA is stripped, single-quoted attributes are accepted, and feed downloads have a 30s wall-clock timeout.
+- **Scanner:** pause/resume no longer inflates elapsed time, corrupts ETA/throughput or trips the remote-expansion deadline; the Dead counter reflects real failures instead of `tested - playable`; muted providers are skipped during remote-playlist expansion.
+- **Updater:** the repo is read live and validated as `owner/repo`; fetches have timeouts and redirect sockets are released; `applyUpdate` no longer reports a false "already up to date" after a failed check; prerelease versions rank below their stable release; `deploy/` is updated and `ui/dist` is replaced atomically.
+- **Portals:** `POST /api/portals/:id/probe` no longer crashes with `Invalid URL`.
+- **Health check:** the optional secret proxy and tunnel are skipped (not failed) when unconfigured, so the timer stops reporting a permanent `down`.
+- **Desktop (Tauri):** HiDPI window size is persisted in logical pixels, a missing system tray no longer aborts startup, and a single-instance socket bind failure no longer exits silently. Relaunching restarts the installed proxy/tunnel units, the app discovers a custom `PORT` from the installed unit instead of assuming 7000, and the boot splash's **Retry Connection** now restarts the backend service before navigating.
+- **Kodi:** choosing a backup mirror passes a `ListItem`, so the OSD shows the channel/mirror name instead of the raw playback URL (legacy plugin and OLED UI).
+- **UI:** SSE ticks no longer double-count adult VOD; toasts no longer lock up after dismissing the last one; chart tooltips use the OLED theme; pagination scrolls the real content pane; compact density works with Tailwind v4; the Command Palette and dialogs stack above the player; Settings saves only changed keys; scoped "Clear" for Live vs VOD history; bulk source actions are chunked to the server's 40-row cap; the custom backend URL is honored for copied client URLs; global `Ctrl+K` / `/` / `?` no longer stack dialogs over the confirm, token or mobile-nav layers; the token dialog and snapshot lightbox declare their modal layer so Escape closes only the top dialog; the mobile drawer closes on Escape; and arrow-key selection in the palette scrolls into view.
+- **Docs/CI:** README test counts, version headings, `.env` and default-value statements now match the code; CI/release use `libayatana-appindicator3-dev`; the release workflow verifies version parity across all manifests; local packaging skips `makepkg` on non-Arch hosts.
+
+### Security
+
+- Thumbnail capture downloads a bounded sample through the SSRF-protected client and runs ffmpeg with `-protocol_whitelist file,pipe` (no DNS rebinding, redirect or HLS-key SSRF). A sample that is itself a playlist is rejected, so a hostile host cannot hand ffmpeg an attacker-authored manifest whose URIs reach local files.
+- Xtream/`get.php`/`xmltv.php` endpoints no longer send wildcard CORS or Private-Network headers without `ADMIN_TOKEN`, and reject cross-site browser requests, closing a credential-exfiltration path from malicious web pages.
+- The HLS player only sends `ADMIN_TOKEN` to this app's own origin, never to third-party stream hosts.
+- Portal, custom-stream and XMLTV URLs reject embedded newlines (M3U/portals.txt directive injection).
+- Recursive `parent_source_id` CTEs use `UNION` so a cyclic playlist reference cannot hang the synchronous SQLite thread.
+
+### Tests
+
+- Added Control Center UI interaction tests (Vitest + Testing Library on jsdom, run with `npm --prefix ui test` and in CI) covering global shortcuts (`Ctrl/Cmd+K`, `/`, `?`, the input guard) and dialog layering across the command palette, shortcuts overlay, token and confirm dialogs and the mobile drawer.
+
+## [2.4.0]
+
+### Added
+
+- Dockable mini-player with channel zapping and an in-player Now/Next EPG strip; Recently Watched rails.
+- Live TV Grid/List views, quick filters, bulk actions, inline EPG, snapshot lightbox, and Export menu (`.m3u`/`.csv`/`.json`).
+- "What's On" cross-channel programme search, NOW needle and jump-to-now in the TV Guide.
+- DRM / geoblock classification, resolution label-mismatch flags, 0–10 provider and group health scorecards.
+- Scan pause/resume with live ETA and desktop notifications.
+- Global search, pinned sidebar tabs, density/accent presets, keyboard shortcuts overlay.
+- Linux: NVIDIA/Wayland DMA-BUF guard and tiling-WM titlebar auto-hide.
+
+### Fixed
+
+- Blank black window on launch (bundled `boot.html` + native `WebviewWindow::navigate`).
+- Sidebar and topbar now stay pinned while only the content pane scrolls.
+
+## [2.3.0]
+
+- Full UI/UX, Operator API and desktop-shell upgrade: channel editor, bulk source actions, backups restore, settings scopes, stream relay telemetry.
+
+## [2.2.1]
+
+- Full bug and security audit fixes (SSRF bypasses, HDHomeRun loopback restriction, relay QoS accounting, XMLTV entity handling, SSE token auth).
+
+## [2.0.0 – 2.2.0]
+
+- OLED Control Center (web + Tauri 2), stream multiplexing, QoS mirror ranking, HDHomeRun emulation, XMLTV aggregator, FFmpeg web-remux preview, SHA-256 verified GitHub Releases auto-updater.
+
+## [1.x]
 
 ### Added
 

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   Activity,
   ArrowUpCircle,
@@ -61,12 +62,22 @@ export function Sidebar({
 }: SidebarProps) {
   const meta = getBootstrapMeta();
   const [prefs, updatePrefs] = useUiPreferences();
+
+  // The mobile drawer behaves like a dialog: Escape closes it
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileOpen, onCloseMobile]);
   const liveCh = status?.counts?.active_channels ?? 0;
   const vodTotal = (status?.vod?.movies ?? 0) + (status?.vod?.series ?? 0);
   const portalsCount = status?.vod?.portals ?? 0;
   const sourcesTotal = status?.counts?.total_sources ?? 0;
   const healthOverall = status?.health?.overall;
-  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.4.0';
+  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.4.1';
   const hasUpdate = Boolean(updater?.updateAvailable);
 
   const isPipelineTab = (t: TabId) => t === 'sources' || t === 'docs' || t === 'scans';
@@ -464,7 +475,7 @@ export function Sidebar({
     <>
       <div className="hidden lg:block shrink-0 h-full">{renderContent(collapsed)}</div>
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
+        <div className="fixed inset-0 z-40 flex lg:hidden" data-modal-layer="top" data-modal-id="mobile-nav">
           <div className="fixed inset-0 bg-black/80 backdrop-blur-xs" onClick={onCloseMobile} />
           <div className="relative z-50 h-full">{renderContent(false)}</div>
         </div>

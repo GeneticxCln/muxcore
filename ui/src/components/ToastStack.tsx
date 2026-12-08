@@ -10,14 +10,18 @@ interface ToastStackProps {
   toasts: ToastItem[];
   onDismiss: (id: number) => void;
   onHoverChange?: (hovering: boolean) => void;
+  /** Lift toasts above the docked mini-player so they never cover its controls */
+  dockOffset?: boolean;
 }
 
-export function ToastStack({ toasts, onDismiss, onHoverChange }: ToastStackProps) {
+export function ToastStack({ toasts, onDismiss, onHoverChange, dockOffset = false }: ToastStackProps) {
   if (toasts.length === 0) return null;
 
   return (
     <div
-      className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] sm:w-auto pointer-events-none"
+      className={`fixed right-4 z-[65] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] sm:w-auto pointer-events-none ${
+        dockOffset ? 'bottom-[18.5rem]' : 'bottom-4'
+      }`}
       aria-live="polite"
       aria-atomic="false"
       onMouseEnter={() => onHoverChange?.(true)}
