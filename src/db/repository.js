@@ -758,8 +758,16 @@ export class AddonRepository {
 
     if (search) {
       const pattern = `%${escapeLikePattern(search.toLowerCase())}%`;
-      where.push(`(LOWER(c.display_name) LIKE ? ESCAPE '\\' OR LOWER(c.group_name) LIKE ? ESCAPE '\\')`);
-      params.push(pattern, pattern);
+      where.push(`(
+        LOWER(c.display_name) LIKE ? ESCAPE '\\'
+        OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
+        OR EXISTS (
+          SELECT 1 FROM sources sm
+          WHERE sm.channel_id = c.id AND sm.is_active = 1
+            AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
+        )
+      )`);
+      params.push(pattern, pattern, pattern, pattern);
     }
 
     const sql = `
@@ -964,7 +972,7 @@ export class AddonRepository {
       .all(safeLimit);
   }
 
-  querySourcesPaginated({ stage = null, activeOnly = false, search = null, page = 1, pageSize = 50 } = {}) {
+  querySourcesPaginated({ stage = null, sourceType = null, originType = null, activeOnly = false, search = null, errorFilter = null, page = 1, pageSize = 50 } = {}) {
     const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
     const safeSize = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 50));
     const offset = (safePage - 1) * safeSize;
@@ -976,13 +984,26 @@ export class AddonRepository {
       where.push(`s.stage = ?`);
       params.push(stage);
     }
+    if (sourceType) {
+      where.push(`s.source_type = ?`);
+      params.push(sourceType);
+    }
+    if (originType) {
+      where.push(`s.origin_type = ?`);
+      params.push(originType);
+    }
     if (activeOnly) {
       where.push(`s.is_active = 1`);
     }
+    if (errorFilter) {
+      const ep = `%${escapeLikePattern(errorFilter.toLowerCase())}%`;
+      where.push(`LOWER(COALESCE(s.last_error, '')) LIKE ? ESCAPE '\\'`);
+      params.push(ep);
+    }
     if (search) {
       const p = `%${escapeLikePattern(search.toLowerCase())}%`;
-      where.push(`(LOWER(s.raw_name) LIKE ? ESCAPE '\\' OR LOWER(s.url) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.raw_group, '')) LIKE ? ESCAPE '\\')`);
-      params.push(p, p, p);
+      where.push(`(LOWER(s.raw_name) LIKE ? ESCAPE '\\' OR LOWER(s.url) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.raw_group, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.last_error, '')) LIKE ? ESCAPE '\\')`);
+      params.push(p, p, p, p);
     }
 
     const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -993,7 +1014,7 @@ export class AddonRepository {
     const items = this.db
       .prepare(`
         SELECT s.id, s.channel_id, s.url, s.origin_type, s.source_file,
-               s.raw_name, s.raw_group, s.source_type, s.stage, s.is_active,
+               s.raw_name, s.raw_group, s.headers_json, s.source_type, s.stage, s.is_active,
                s.present_in_doc, s.latency_ms, s.resolution, s.video_codec,
                s.audio_codec, s.consecutive_failures, s.last_error,
                s.last_checked_at, s.playable_verified_at
@@ -1005,5 +1026,271 @@ export class AddonRepository {
       .all(...params, safeSize, offset);
 
     return { items, total, page: safePage, pageSize: safeSize };
+  }
+
+  getSourceById(id) {
+    return this.stmts.getSourceById.get(id) || null;
+  }
+
+  /**
+   * Paginated Live TV channel browser for the dashboard, including all active mirrors per channel.
+   */
+  queryChannelsPaginated({ genre = null, search = null, page = 1, pageSize = 24 } = {}) {
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const safeSize = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 24));
+    const offset = (safePage - 1) * safeSize;
+
+    const where = [
+      `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1)`
+    ];
+    const params = [];
+
+    if (genre) {
+      where.push(`c.group_name = ?`);
+      params.push(genre);
+    }
+    if (search) {
+      const p = `%${escapeLikePattern(search.toLowerCase())}%`;
+      where.push(`(
+        LOWER(c.display_name) LIKE ? ESCAPE '\\'
+        OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
+        OR EXISTS (
+          SELECT 1 FROM sources sm
+          WHERE sm.channel_id = c.id AND sm.is_active = 1
+            AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
+        )
+      )`);
+      params.push(p, p, p, p);
+    }
+
+    const whereSql = `WHERE ${where.join(' AND ')}`;
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS count FROM channels c ${whereSql}`)
+      .get(...params).count;
+
+    const channels = this.db
+      .prepare(`
+        SELECT c.id, c.display_name, c.group_name, c.logo_url
+        FROM channels c
+        ${whereSql}
+        ORDER BY c.display_name COLLATE NOCASE ASC, c.id ASC
+        LIMIT ? OFFSET ?
+      `)
+      .all(...params, safeSize, offset);
+
+    const items = channels.map((ch) => {
+      const streams = this.getActiveStreamsForChannel(ch.id);
+      const best = streams[0] || null;
+      return {
+        id: ch.id,
+        name: ch.display_name,
+        group: ch.group_name,
+        logo: ch.logo_url,
+        streamCount: streams.length,
+        bestResolution: best?.resolution || null,
+        bestLatencyMs: best?.latency_ms ?? null,
+        bestVideoCodec: best?.video_codec || null,
+        bestAudioCodec: best?.audio_codec || null,
+        bestSourceType: best?.source_type || null,
+        inGrace: streams.every((s) => s.consecutive_failures > 0 || s.present_in_doc === 0),
+        streams: streams.map((s) => ({
+          id: s.id,
+          rawName: s.raw_name,
+          url: s.url,
+          sourceType: s.source_type,
+          stage: s.stage,
+          resolution: s.resolution,
+          videoCodec: s.video_codec,
+          audioCodec: s.audio_codec,
+          latencyMs: s.latency_ms,
+          consecutiveFailures: s.consecutive_failures,
+          presentInDoc: s.present_in_doc === 1,
+          hasHeaders: Boolean(s.headers_json),
+          playableVerifiedAt: s.playable_verified_at
+        }))
+      };
+    });
+
+    return { items, total, page: safePage, pageSize: safeSize };
+  }
+
+  /**
+   * Rich analytics for the smart dashboard: quality/codec/protocol distributions,
+   * top failure causes, genre counts, and grace/orphan health counts.
+   */
+  getAnalytics() {
+    const qualities = this.db.prepare(`
+      SELECT COALESCE(NULLIF(resolution, ''), 'Unknown') AS label, COUNT(*) AS count
+      FROM sources
+      WHERE is_active = 1
+      GROUP BY label
+      ORDER BY count DESC
+    `).all();
+
+    const videoCodecs = this.db.prepare(`
+      SELECT COALESCE(NULLIF(video_codec, ''), 'unknown') AS label, COUNT(*) AS count
+      FROM sources
+      WHERE is_active = 1
+      GROUP BY label
+      ORDER BY count DESC
+      LIMIT 10
+    `).all();
+
+    const protocols = this.db.prepare(`
+      SELECT source_type AS label, COUNT(*) AS count
+      FROM sources
+      WHERE is_active = 1
+      GROUP BY source_type
+      ORDER BY count DESC
+    `).all();
+
+    const topErrors = this.db.prepare(`
+      SELECT
+        CASE
+          WHEN last_error IS NULL OR last_error = '' THEN 'Unknown error'
+          WHEN LENGTH(last_error) > 90 THEN SUBSTR(last_error, 1, 90) || '...'
+          ELSE last_error
+        END AS error,
+        stage,
+        COUNT(*) AS count
+      FROM sources
+      WHERE is_active = 0 AND source_type != 'iptv_playlist' AND present_in_doc = 1
+      GROUP BY error, stage
+      ORDER BY count DESC
+      LIMIT 12
+    `).all();
+
+    const topLiveGenres = this.db.prepare(`
+      SELECT c.group_name AS genre, COUNT(DISTINCT c.id) AS channels, COUNT(s.id) AS streams
+      FROM channels c
+      JOIN sources s ON s.channel_id = c.id AND s.is_active = 1
+      GROUP BY c.group_name
+      ORDER BY channels DESC, c.group_name COLLATE NOCASE ASC
+      LIMIT 20
+    `).all();
+
+    const healthFlags = this.db.prepare(`
+      SELECT
+        SUM(CASE WHEN is_active = 1 AND (consecutive_failures > 0 OR present_in_doc = 0) THEN 1 ELSE 0 END) AS grace_active,
+        SUM(CASE WHEN is_active = 0 AND present_in_doc = 0 THEN 1 ELSE 0 END) AS prunable_inactive,
+        SUM(CASE WHEN is_active = 0 AND stage = 'valid_media' AND present_in_doc = 1 THEN 1 ELSE 0 END) AS valid_media_failed_stage4,
+        ROUND(AVG(CASE WHEN is_active = 1 AND latency_ms IS NOT NULL THEN latency_ms END), 1) AS avg_active_latency_ms
+      FROM sources
+    `).get();
+
+    return {
+      qualities,
+      videoCodecs,
+      protocols,
+      topErrors,
+      topLiveGenres,
+      healthFlags: {
+        graceActive: healthFlags?.grace_active || 0,
+        prunableInactive: healthFlags?.prunable_inactive || 0,
+        validMediaFailedStage4: healthFlags?.valid_media_failed_stage4 || 0,
+        avgActiveLatencyMs: healthFlags?.avg_active_latency_ms ?? null
+      }
+    };
+  }
+
+  /**
+   * Persists a single on-demand live probe result from the dashboard Probe Lab.
+   */
+  applySingleProbeResult(sourceId, obs) {
+    const nowIso = obs.checkedAt || new Date().toISOString();
+    const minStage = this.config.minServeStage;
+    const isPlaylist = obs.sourceType === 'iptv_playlist';
+    const passes = !isPlaylist && meetsServeThreshold(obs.stage, minStage);
+
+    return this.runInTransaction(() => {
+      if (isPlaylist) {
+        this.stmts.updateSourceAsPlaylist.run(
+          obs.stage,
+          obs.latencyMs ?? null,
+          obs.error || null,
+          nowIso,
+          nowIso,
+          sourceId
+        );
+      } else if (passes) {
+        this.stmts.updateSourceOnPass.run(
+          obs.stage,
+          obs.sourceType || 'direct_media',
+          obs.latencyMs ?? null,
+          obs.resolution || null,
+          obs.videoCodec || null,
+          obs.audioCodec || null,
+          nowIso,
+          obs.stage,
+          nowIso,
+          nowIso,
+          sourceId
+        );
+      } else {
+        this.stmts.updateSourceOnFail.run(
+          obs.stage,
+          obs.sourceType || 'unknown',
+          obs.sourceType || 'unknown',
+          0,
+          obs.latencyMs ?? null,
+          1,
+          obs.error || null,
+          nowIso,
+          nowIso,
+          sourceId
+        );
+      }
+      return this.stmts.getSourceById.get(sourceId);
+    });
+  }
+
+  setSourceActive(sourceId, isActive) {
+    const existing = this.stmts.getSourceById.get(sourceId);
+    if (!existing) return null;
+    const nowIso = new Date().toISOString();
+    const next = isActive ? 1 : 0;
+    this.db.prepare(`
+      UPDATE sources
+      SET is_active = ?,
+          consecutive_failures = CASE WHEN ? = 1 THEN 0 ELSE consecutive_failures END,
+          updated_at = ?
+      WHERE id = ?
+    `).run(next, next, nowIso, sourceId);
+    return this.stmts.getSourceById.get(sourceId);
+  }
+
+  pruneInactiveMissingSources() {
+    return this.runInTransaction(() => {
+      const deletedSources = this.db.prepare(`
+        DELETE FROM sources
+        WHERE present_in_doc = 0 AND is_active = 0
+      `).run().changes;
+
+      const deletedChannels = this.db.prepare(`
+        DELETE FROM channels
+        WHERE NOT EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = channels.id)
+      `).run().changes;
+
+      return { deletedSources, deletedChannels };
+    });
+  }
+
+  getActiveSourcesForExport({ genre = null } = {}) {
+    const where = [`s.is_active = 1`, `s.source_type != 'iptv_playlist'`];
+    const params = [];
+    if (genre) {
+      where.push(`c.group_name = ?`);
+      params.push(genre);
+    }
+    return this.db.prepare(`
+      SELECT s.id, s.channel_id, s.url, s.raw_name, s.raw_group,
+             s.raw_tvg_id, s.raw_tvg_name, s.raw_logo, s.headers_json,
+             s.latency_ms, s.resolution, s.consecutive_failures,
+             c.display_name, c.group_name, c.logo_url
+      FROM sources s
+      JOIN channels c ON c.id = s.channel_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY c.group_name COLLATE NOCASE ASC, c.display_name COLLATE NOCASE ASC, s.id ASC
+    `).all(...params);
   }
 }

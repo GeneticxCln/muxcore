@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { safeHttpRequest, stripSensitiveHeaders } from '../security/ssrf.js';
+import { classifyM3uDocument } from '../parsers/m3uParser.js';
 import { readBoundedBody } from './httpStages.js';
 
 const activeChildren = new Set();
@@ -114,6 +115,43 @@ function headersForSampleUrl(sampleTarget, targetUrl) {
   return stripSensitiveHeaders(baseHeaders);
 }
 
+async function refreshLiveHlsTargets(sampleTarget, config, ssrfOpts, timeoutMs) {
+  const refreshUrl = sampleTarget.playlistUrl || sampleTarget.sourceUrl;
+  if (!refreshUrl) return null;
+
+  const headers = headersForSampleUrl(sampleTarget, refreshUrl);
+  const res = await safeHttpRequest(refreshUrl, { headers, timeoutMs }, ssrfOpts);
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    res.body.on('error', () => {});
+    res.body.destroy();
+    return null;
+  }
+  const read = await readBoundedBody(res.body, {
+    maxBytes: config.remoteM3uMaxBytes,
+    timeoutMs
+  });
+  const classified = classifyM3uDocument(read.buffer.toString('utf8'));
+  if (classified.format !== 'hls_media' || classified.segments.length === 0) return null;
+
+  let initUrl = null;
+  if (classified.initMapUri) {
+    try {
+      initUrl = new URL(classified.initMapUri, res.finalUrl).toString();
+    } catch {
+      initUrl = null;
+    }
+  }
+  const segmentUrls = [];
+  for (const seg of classified.segments.slice(0, 2)) {
+    try {
+      segmentUrls.push(new URL(seg, res.finalUrl).toString());
+    } catch {
+      // Ignore malformed segment entry
+    }
+  }
+  return segmentUrls.length > 0 ? { initUrl, segmentUrls } : null;
+}
+
 /**
  * Fetches a bounded media sample through our SSRF-validated, DNS-pinned HTTP client.
  * Neither ffprobe nor ffmpeg ever opens a network socket or performs DNS resolution.
@@ -142,53 +180,74 @@ async function downloadBoundedSample(sampleTarget, config, ssrfOptions) {
     return buffer;
   }
 
-  // HLS: fetch optional init map + first 1-2 segments within a shared overall budget
+  // HLS: fetch optional init map + first 1-2 segments within a shared overall budget.
+  // If the first segment rotated off a live sliding window (403/404/406/410) between
+  // Tier 1 and Tier 2, re-fetch the live media playlist once to grab current segments.
+  const fetchHlsBatch = async (initUrl, segUrls, deadline) => {
+    const remainingTime = () => Math.max(250, deadline - Date.now());
+    const chunks = [];
+    let totalBytes = 0;
+    let mediaBytes = 0;
+
+    if (initUrl) {
+      const initHeaders = headersForSampleUrl(sampleTarget, initUrl);
+      const res = await safeHttpRequest(initUrl, { headers: initHeaders, timeoutMs: remainingTime() }, ssrfOpts);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.body.on('error', () => {});
+        res.body.destroy();
+        const err = new Error(`HLS init map HTTP ${res.statusCode}`);
+        err.statusCode = res.statusCode;
+        throw err;
+      }
+      const { buffer } = await readBoundedBody(res.body, { maxBytes, timeoutMs: remainingTime() });
+      if (buffer.length > 0) {
+        chunks.push(buffer);
+        totalBytes += buffer.length;
+      }
+    }
+
+    for (const url of (segUrls || []).slice(0, 2)) {
+      const remaining = maxBytes - totalBytes;
+      if (remaining <= 0) break;
+      if (mediaBytes > 0 && Date.now() >= deadline) break;
+
+      const segHeaders = headersForSampleUrl(sampleTarget, url);
+      const res = await safeHttpRequest(url, { headers: segHeaders, timeoutMs: remainingTime() }, ssrfOpts);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.body.on('error', () => {});
+        res.body.destroy();
+        if (mediaBytes === 0) {
+          const err = new Error(`HLS sample segment HTTP ${res.statusCode}`);
+          err.statusCode = res.statusCode;
+          throw err;
+        }
+        break;
+      }
+
+      const { buffer } = await readBoundedBody(res.body, { maxBytes: remaining, timeoutMs: remainingTime() });
+      if (buffer.length > 0) {
+        chunks.push(buffer);
+        totalBytes += buffer.length;
+        mediaBytes += buffer.length;
+      }
+    }
+
+    if (mediaBytes === 0) throw new Error('HLS sample contained zero media bytes');
+    return Buffer.concat(chunks, totalBytes);
+  };
+
   const deadline = Date.now() + timeoutMs;
-  const remainingTime = () => Math.max(250, deadline - Date.now());
-  const chunks = [];
-  let totalBytes = 0;
-  let mediaBytes = 0;
-
-  if (sampleTarget.initUrl) {
-    const initHeaders = headersForSampleUrl(sampleTarget, sampleTarget.initUrl);
-    const res = await safeHttpRequest(sampleTarget.initUrl, { headers: initHeaders, timeoutMs: remainingTime() }, ssrfOpts);
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      res.body.on('error', () => {});
-      res.body.destroy();
-      throw new Error(`HLS init map HTTP ${res.statusCode}`);
+  try {
+    return await fetchHlsBatch(sampleTarget.initUrl, sampleTarget.segmentUrls, deadline);
+  } catch (err) {
+    if ([403, 404, 406, 410].includes(err.statusCode) && (sampleTarget.playlistUrl || sampleTarget.sourceUrl)) {
+      const refreshed = await refreshLiveHlsTargets(sampleTarget, config, ssrfOpts, timeoutMs);
+      if (refreshed) {
+        return await fetchHlsBatch(refreshed.initUrl, refreshed.segmentUrls, Date.now() + timeoutMs);
+      }
     }
-    const { buffer } = await readBoundedBody(res.body, { maxBytes, timeoutMs: remainingTime() });
-    if (buffer.length > 0) {
-      chunks.push(buffer);
-      totalBytes += buffer.length;
-    }
+    throw err;
   }
-
-  const segUrls = (sampleTarget.segmentUrls || []).slice(0, 2);
-  for (const url of segUrls) {
-    const remaining = maxBytes - totalBytes;
-    if (remaining <= 0) break;
-    if (mediaBytes > 0 && Date.now() >= deadline) break;
-
-    const segHeaders = headersForSampleUrl(sampleTarget, url);
-    const res = await safeHttpRequest(url, { headers: segHeaders, timeoutMs: remainingTime() }, ssrfOpts);
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      res.body.on('error', () => {});
-      res.body.destroy();
-      if (mediaBytes === 0) throw new Error(`HLS sample segment HTTP ${res.statusCode}`);
-      break;
-    }
-
-    const { buffer } = await readBoundedBody(res.body, { maxBytes: remaining, timeoutMs: remainingTime() });
-    if (buffer.length > 0) {
-      chunks.push(buffer);
-      totalBytes += buffer.length;
-      mediaBytes += buffer.length;
-    }
-  }
-
-  if (mediaBytes === 0) throw new Error('HLS sample contained zero media bytes');
-  return Buffer.concat(chunks, totalBytes);
 }
 
 /**

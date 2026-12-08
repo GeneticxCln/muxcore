@@ -42,9 +42,79 @@ export class VodStore {
     this.movies = [];
     this.series = [];
     this.loaded = false;
+    this.generatedAt = null;
     this.seriesInfoCache = new Map();
     this.seriesInfoTtlMs = 10 * 60 * 1000;
     this.seriesInfoMaxEntries = 500;
+    this._index = null;
+  }
+
+  _rebuildIndex() {
+    const sortAlpha = (a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' })
+      || String(a.id).localeCompare(String(b.id));
+
+    const buildKindIndex = (items) => {
+      const byId = new Map();
+      const regular = [];
+      const adult = [];
+      const searchText = new Map();
+
+      for (const item of items) {
+        byId.set(item.id, item);
+        if (item.isAdult) adult.push(item);
+        else regular.push(item);
+        searchText.set(
+          item.id,
+          [item.name, item.group, item.genre, item.year, item.director, item.cast]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+        );
+      }
+
+      regular.sort(sortAlpha);
+      adult.sort(sortAlpha);
+
+      const buildBucket = (sorted) => {
+        const byGenre = new Map();
+        for (const item of sorted) {
+          if (!item.group) continue;
+          let list = byGenre.get(item.group);
+          if (!list) {
+            list = [];
+            byGenre.set(item.group, list);
+          }
+          list.push(item);
+        }
+        const genres = [...byGenre.keys()].sort((a, b) => a.localeCompare(b));
+        const topGenres = [...byGenre.entries()]
+          .map(([genre, list]) => ({ genre, count: list.length }))
+          .sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre));
+        return { all: sorted, byGenre, genres, topGenres };
+      };
+
+      return {
+        byId,
+        searchText,
+        regular: buildBucket(regular),
+        adult: buildBucket(adult)
+      };
+    };
+
+    this._index = {
+      moviesRef: this.movies,
+      seriesRef: this.series,
+      movie: buildKindIndex(this.movies),
+      series: buildKindIndex(this.series)
+    };
+  }
+
+  _ensureIndex() {
+    if (!this._index || this._index.moviesRef !== this.movies || this._index.seriesRef !== this.series) {
+      this._rebuildIndex();
+    }
+    return this._index;
   }
 
   load() {
@@ -58,7 +128,9 @@ export class VodStore {
         this.movies = [];
         this.series = [];
         this.portals = new Map();
+        this.generatedAt = null;
         this.loaded = true;
+        this._rebuildIndex();
       }
       return { ok: true, empty: true, counts: this.counts() };
     }
@@ -67,6 +139,7 @@ export class VodStore {
       const parsed = JSON.parse(fs.readFileSync(this.cachePath, 'utf8'));
       this.movies = Array.isArray(parsed.movies) ? parsed.movies : [];
       this.series = Array.isArray(parsed.series) ? parsed.series : [];
+      this.generatedAt = parsed.generatedAt || null;
       this.portals = new Map(
         (Array.isArray(parsed.portals) ? parsed.portals : [])
           .filter((p) => p && p.id && p.url)
@@ -75,6 +148,7 @@ export class VodStore {
       this.seriesInfoCache.clear();
       this.lastLoadedAt = new Date().toISOString();
       this.loaded = true;
+      this._rebuildIndex();
       return { ok: true, counts: this.counts() };
     } catch (err) {
       // Keep serving the previous catalog if an atomic replacement is malformed.
@@ -121,26 +195,29 @@ export class VodStore {
   }
 
   counts() {
+    const idx = this._ensureIndex();
     return {
       movies: this.movies.length,
       series: this.series.length,
-      adultMovies: this.movies.filter((m) => m.isAdult).length,
-      adultSeries: this.series.filter((s) => s.isAdult).length,
+      adultMovies: idx.movie.adult.all.length,
+      adultSeries: idx.series.adult.all.length,
       portals: this.portals.size
     };
   }
 
-  _items(kind) {
-    return kind === 'movie' ? this.movies : kind === 'series' ? this.series : [];
+  topGenres(kind, { adult = false, limit = 15 } = {}) {
+    const idx = this._ensureIndex();
+    const kindIdx = idx[kind];
+    if (!kindIdx) return [];
+    const bucket = adult ? kindIdx.adult : kindIdx.regular;
+    return bucket.topGenres.slice(0, limit);
   }
 
   genres(kind, { adult = false } = {}) {
-    return [...new Set(
-      this._items(kind)
-        .filter((item) => Boolean(item.isAdult) === Boolean(adult))
-        .map((item) => item.group)
-        .filter(Boolean)
-    )].sort((a, b) => a.localeCompare(b));
+    const idx = this._ensureIndex();
+    const kindIdx = idx[kind];
+    if (!kindIdx) return [];
+    return (adult ? kindIdx.adult : kindIdx.regular).genres;
   }
 
   query(kind, { adult = false, genre = null, search = null, skip = 0, limit = 100 } = {}) {
@@ -148,31 +225,39 @@ export class VodStore {
     const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 100));
     const needle = String(search || '').trim().toLowerCase();
 
-    const filtered = this._items(kind)
-      .filter((item) => Boolean(item.isAdult) === Boolean(adult))
-      .filter((item) => !genre || item.group === genre)
-      .filter((item) => {
-        if (!needle) return true;
-        return String(item.name || '').toLowerCase().includes(needle)
-          || String(item.group || '').toLowerCase().includes(needle);
-      })
-      .sort((a, b) =>
-        String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' })
-        || String(a.id).localeCompare(String(b.id))
-      );
+    const idx = this._ensureIndex();
+    const kindIdx = idx[kind];
+    if (!kindIdx) return { total: 0, items: [] };
+
+    const bucket = adult ? kindIdx.adult : kindIdx.regular;
+    const baseList = genre ? (bucket.byGenre.get(genre) || []) : bucket.all;
+
+    if (!needle) {
+      return {
+        total: baseList.length,
+        items: baseList.slice(safeSkip, safeSkip + safeLimit)
+      };
+    }
+
+    const searchText = kindIdx.searchText;
+    const matched = [];
+    for (const item of baseList) {
+      const hay = searchText.get(item.id) || '';
+      if (hay.includes(needle)) matched.push(item);
+    }
 
     return {
-      total: filtered.length,
-      items: filtered.slice(safeSkip, safeSkip + safeLimit)
+      total: matched.length,
+      items: matched.slice(safeSkip, safeSkip + safeLimit)
     };
   }
 
   getMovie(id) {
-    return this.movies.find((item) => item.id === id) || null;
+    return this._ensureIndex().movie.byId.get(id) || null;
   }
 
   getSeries(id) {
-    return this.series.find((item) => item.id === id) || null;
+    return this._ensureIndex().series.byId.get(id) || null;
   }
 
   moviePreview(item) {

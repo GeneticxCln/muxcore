@@ -67,7 +67,7 @@ export function startAddonServer(env = process.env) {
     return result;
   };
 
-  const dashboardRouter = createDashboardRouter({ repo, scanner, config });
+  const dashboardRouter = createDashboardRouter({ repo, scanner, config, vod });
   const app = createApp({ repo, config, scanner, dashboardRouter, vod });
 
   const server = http.createServer(app);

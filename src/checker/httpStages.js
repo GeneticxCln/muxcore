@@ -268,9 +268,12 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
       finalUrl,
       sampleTarget: {
         kind: 'direct',
-        url: finalUrl,
+        // Use source.url (not finalUrl) so Stage 4 gets a fresh redirect/session token
+        // when providers issue short-lived edge redirect URLs.
+        url: source.url,
+        fallbackUrl: finalUrl,
         sourceOrigin: new URL(source.url).origin,
-        headers: headersForOrigin(headers, source.url, finalUrl)
+        headers
       }
     };
   }
@@ -514,6 +517,8 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
     finalUrl: mediaPlaylistUrl,
     sampleTarget: {
       kind: 'hls',
+      sourceUrl: source.url,
+      playlistUrl: mediaPlaylistUrl,
       initUrl,
       segmentUrls,
       sourceOrigin: new URL(source.url).origin,
