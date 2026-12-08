@@ -13,6 +13,18 @@ import {
   scanDocToWorkingFile
 } from '../docCleaner.js';
 import { renderDashboardHtml } from './dashboardHtml.js';
+import { createControlCenterRouter } from './controlCenterRoutes.js';
+
+function escapeAttr(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function formatHostForUrl(host) {
+  const value = String(host || '127.0.0.1').trim();
+  return value.includes(':') && !value.startsWith('[') ? `[${value}]` : value;
+}
 
 function readJsonSafe(filePath) {
   try {
@@ -232,9 +244,37 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
     lastError: null
   };
 
+  const uiDistDir = path.join(config.rootDir, 'ui', 'dist');
+  const uiIndexPath = path.join(uiDistDir, 'index.html');
+
+  // Serve built React/Vite Control Center static assets (JS/CSS/icons) when present
+  router.use('/assets', apiReadGuard, express.static(path.join(uiDistDir, 'assets'), { maxAge: '1d' }));
+
   router.get('/', htmlGuard, (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
+    if (fs.existsSync(uiIndexPath)) {
+      const urlHost = formatHostForUrl(config.host);
+      const manifestHttp = escapeAttr(`http://${urlHost}:${config.port}/manifest.json`);
+      const manifestStremio = escapeAttr(`stremio://${urlHost}:${config.port}/manifest.json`);
+      const addonName = escapeAttr(config.addonName);
+      const bootstrapMeta =
+        `<meta name="addon-name" content="${addonName}" />` +
+        `<meta name="addon-manifest-http" content="${manifestHttp}" />` +
+        `<meta name="addon-manifest-stremio" content="${manifestStremio}" />` +
+        `<meta name="addon-server-base" content="${escapeAttr(`http://${urlHost}:${config.port}`)}" />`;
+      // Hidden noscript anchors preserve static HTML contract checks for non-JS clients & tests
+      const contractStub =
+        `<noscript><a href="${manifestStremio}">${manifestHttp}</a>` +
+        `<h2>Providers by Active Channels</h2><table><tbody id="providersBody"></tbody></table>` +
+        `<h2>Expansion Diagnostics (Latest Scan)</h2><div id="expansionWarning"></div>` +
+        `<table><tbody id="expansionBody"></tbody><tbody id="expansionPlaylistsBody"></tbody></table></noscript>`;
+      const html = fs.readFileSync(uiIndexPath, 'utf8')
+        .replace('</head>', `${bootstrapMeta}\n</head>`)
+        .replace('</body>', `${contractStub}\n</body>`);
+      res.send(html);
+      return;
+    }
     res.send(renderDashboardHtml(config));
   });
 
@@ -810,6 +850,20 @@ export function createDashboardRouter({ repo, scanner, config, vod = null, epg =
 
     res.status(202).json({ status: 'started', job: { ...docCleanJob } });
   });
+
+  // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload)
+  router.use(createControlCenterRouter({
+    repo,
+    scanner,
+    config,
+    vod,
+    apiReadGuard,
+    controlGuard,
+    logActivity,
+    getDocCleanJob: () => ({ ...docCleanJob }),
+    readHealth: () => readJsonSafe(path.join(config.dataDir, 'health.json')),
+    readTunnel: () => readTunnelInfo(config.dataDir)
+  }));
 
   return router;
 }

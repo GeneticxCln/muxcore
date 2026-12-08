@@ -1,380 +1,260 @@
-# Stremio `doc/` IPTV Addon
+<div align="center">
 
-Turn any local folder of raw IPTV playlists, spreadsheets, or link dumps into a fast, verified, self-hosted **Stremio** addon — complete with an **OLED dark-mode command center**, **4-stage playback verification**, **Live EPG**, **Xtream VOD (Movies & TV Shows)**, and **automatic working-links doc generation**.
+# Doc M3U IPTV — Control Center & Multi-Client Media Engine
 
-![OLED Command Center — Overview](docs/dashboard.png)
+[![Release](https://img.shields.io/github/v/release/GeneticxCln/stremio-doc-iptv-addon?style=flat-square&color=38bdf8)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
+[![Node](https://img.shields.io/badge/Node.js-22.5%2B-10b981?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2.0_Native_Linux-38bdf8?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app)
+[![Tests](https://img.shields.io/badge/Tests-83_Passing-10b981?style=flat-square)](./test)
+[![Packages](https://img.shields.io/badge/Packages-.deb_%7C_.rpm_%7C_.pkg.tar.zst_%7C_.tar.zst-a855f7?style=flat-square)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
 
----
+**A self-hosted IPTV & VOD media engine with a pure-OLED Web & Tauri 2 Desktop Control Center.**
+Ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` files from `doc/`, verifies every link through a **4-stage FFmpeg pipeline**, indexes **80,000+ Movies & 13,000+ TV Shows** in **SQLite FTS5**, and serves clean, failover-protected streams simultaneously to **Stremio**, **Kodi 20/21**, **IPTVnator / TiviMate**, **MPV**, and **VLC**.
 
-## Key Features
+<br/>
 
-- **4-Stage Link Verification Before Stremio Sees Anything** — Every link passes SSRF-safe HTTP reachability → M3U/HLS playlist classification → binary media sniff → real local `ffprobe`/`ffmpeg` decode check. Dead links, HTML error pages, audio-only feeds, and low-res streams stay hidden.
-- **Scan Any Doc → Generate a Clean Working-Links Doc** — Drop a huge raw file (`.m3u`, `.m3u8`, `.txt`, `.md`, `.csv`, or `.docx`) into `doc/`, scan it from the **Tools & Export** tab or CLI (`npm run scan:doc`), and automatically generate a brand-new clean file in `doc/working/` containing **only verified working links** — without modifying your original file.
-- **OLED Dark-Mode Sidebar Dashboard** — True pitch-black `#000000` UI with 9 organized side tabs: Overview, Analytics, Live TV (with favorites pinning, 1-click group hiding, Live EPG lookup, Copy/VLC launch & mirror probing), Movies & TV Shows browser (SQLite FTS5 instant search), Sources & Probe Lab (masked credentials), Providers & Telemetry, Scans & Expansion, Tools & Export, and Health & Activity.
-- **Built-in Local Xtream Codes API Server (IPTVnator / TiviMate / Kodi)** — Connect any desktop or TV IPTV app to `http://127.0.0.1:7000` via Xtream Codes login (`local` / `local`) to access ALL verified Live TV channels, merged Movies, TV Shows, Live EPG, and auto-failover streams from one unified server.
-- **Smarter Playback Quality** — Verifies and prefers HLS (`.m3u8`) siblings on Xtream Live TV, enforces optional HD floor (`MIN_LIVE_HEIGHT=720`), auto-filters audio-only feeds, promo dividers, and VOD-in-LiveTV files, skips slow/dead VOD portals (`VOD_MIN_SPEED_KBPS=350`), groups backup mirrors per channel/movie, links IMDb IDs for OpenSubtitles/Cinemeta, and includes an opt-in HMAC-signed HTTPS stream relay (`/play/:token`) with HLS segment proxying and automatic mirror failover.
-- **Outage Protection & Crash Recovery** — Two-phase scan commits, a circuit breaker that preserves your last-known-good catalog during provider outages, and configurable grace windows.
+![Doc M3U IPTV Control Center Overview](docs/dashboard.png)
 
----
-
-## Dashboard Tour
-
-### Live TV Channel Explorer & On-Demand Live EPG
-Grouped channels as surfaced in Stremio with resolution/protocol pills, instant **Now / Next EPG** lookup, and per-mirror live **Probe** & **Hide** controls.
-
-![Live TV Explorer & Live EPG](docs/live-tv.png)
-
-### Scan Doc → Generate Working Links Doc
-Pick any file in `doc/`, upload a local file, or paste raw links to run a full 4-stage scan and output a brand-new clean `.m3u` or `.txt` into `doc/working/` with one-click download.
-
-![Scan Doc & Generate Working Links Doc](docs/tools-working-doc.png)
-
-### Analytics & Failure Breakdown
-Track stream survival across the 4-stage verification funnel, click any failure reason to jump straight into the Probe Lab, and inspect resolution, protocol, codec, Live TV, and VOD genre distributions.
-
-![Analytics & Verification Funnel](docs/analytics.png)
-
-### Providers, VOD Portals & Host Telemetry
-Inspect measured VOD portal throughput (MB/s), active vs. max connection capacity, account expiry, active Live TV channels per provider, and host reliability bars.
-
-![Providers & Host Telemetry](docs/providers-telemetry.png)
+</div>
 
 ---
 
-## End-to-End Installation Guide
+## Highlights in v2.0.0
 
-### Step 1 — Install Prerequisites
+- **Pure-OLED Control Center (Web + Native Tauri 2 Desktop App)** — Built with React 19, TypeScript, Tailwind CSS v4, Apache ECharts, and `hls.js`. Available both at `http://127.0.0.1:7000/` and as a `5 MB` native Linux desktop app with system tray integration and auto-service startup.
+- **Interactive System Pipeline Topology & Analytics Studio** — Real-time pulsing topology diagram, 4-stage Verification **Sankey Flow**, Scan History & Throughput charts, Resolution & Dual-Ring Protocol/Codec Donuts, VOD Portal Throughput Benchmarks, and Host Reliability telemetry.
+- **Built-in HLS Preview + 1-Click Native MPV / VLC Launch** — Preview live channels in-browser via `hls.js`, or launch any Live TV channel, Movie, or TV Show episode directly into hardware-accelerated **MPV** or **VLC**.
+- **VOD Portals Studio** — Add/probe/remove Xtream VOD portals right from the UI, benchmark download speeds, and run full or incremental imports with live streaming console logs and hot SQLite FTS5 cache reload.
+- **Systemd Service Manager, Live `journalctl` & Runtime Settings Studio** — Start/stop/restart `addon`, `proxy`, `tunnel`, and timer units, run on-demand health checks, inspect live logs, and hot-edit quality/relay/scanner settings (`data/settings.json`) without touching `.env`.
+- **Multi-Client Hub** — Serves **Stremio** (Local + HTTPS Tunnel), **Kodi 20/21** (native `plugin.video.doc.iptv.zip` v1.1.1 with full-screen OLED UI), and **IPTVnator / TiviMate** (built-in local Xtream Codes API v2 server).
+- **Native Linux Packages** — Pre-built `.deb`, `.rpm`, Arch/CachyOS `.pkg.tar.zst`, portable `.tar.zst`, and Kodi `.zip` attached to every GitHub Release.
 
-You need **Node.js 22.5+** (uses built-in `node:sqlite`) and **`ffmpeg` + `ffprobe`** on your `PATH`.
+---
+
+## Visual Tour
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Analytics &amp; ECharts Diagrams</strong><br/>
+      <em>4-stage Sankey flow, scan throughput, resolution &amp; codec breakdowns, portal speed &amp; host reliability.</em><br/><br/>
+      <img src="docs/analytics.png" alt="Analytics and Sankey Diagrams"/>
+    </td>
+    <td width="50%">
+      <strong>Live TV Catalog &amp; Local EPG</strong><br/>
+      <em>Zero-overflow OLED cards, favorites pinning, group hiding, Now/Next EPG, HLS preview, MPV/VLC launch &amp; live probe.</em><br/><br/>
+      <img src="docs/live-tv.png" alt="Live TV Catalog"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Systemd Services, Tunnel &amp; Live Logs</strong><br/>
+      <em>Manage all user services &amp; timers, run health checks, copy HTTPS tunnel manifest, and stream live journalctl output.</em><br/><br/>
+      <img src="docs/services-logs.png" alt="Services and Journalctl Logs"/>
+    </td>
+    <td width="50%">
+      <strong>Runtime Settings Studio</strong><br/>
+      <em>Live-edit quality gates, signed failover relay, VOD language filters, and scanner concurrency with persistent overrides.</em><br/><br/>
+      <img src="docs/settings-studio.png" alt="Runtime Settings Studio"/>
+    </td>
+  </tr>
+</table>
 
 <details>
-<summary><strong>Linux (Ubuntu / Debian)</strong></summary>
-
-```bash
-sudo apt update
-sudo apt install -y ffmpeg curl git
-# Install Node.js 22+ (e.g. via NodeSource or nvm)
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt install -y nodejs
-```
+<summary><strong>More Screenshots: Clients Hub (Stremio / Kodi / IPTVnator)</strong></summary>
+<br/>
+<img src="docs/clients-hub.png" alt="Clients Hub"/>
 </details>
 
-<details>
-<summary><strong>Linux (Arch / Manjaro)</strong></summary>
+---
 
-```bash
-sudo pacman -S --needed nodejs npm ffmpeg git
-```
-</details>
+## System Architecture
 
-<details>
-<summary><strong>Linux (Fedora)</strong></summary>
+```mermaid
+flowchart LR
+  subgraph Inputs["Local Sources"]
+    DOC["doc/ Folder\n(.m3u .m3u8 .txt .csv .docx)"]
+    PORTALS["data/portals.txt\n(Xtream VOD Portals)"]
+  end
 
-```bash
-sudo dnf install -y nodejs ffmpeg git
-```
-</details>
+  subgraph Engine["Node.js Engine (:7000)"]
+    SCAN["4-Stage Verifier\nHTTP · Sniff · FFmpeg"]
+    SQL["SQLite + FTS5\n(Live TV + 90k VOD)"]
+    RELAY["Signed Failover Relay\nHLS Proxy + EPG"]
+    API["Control Center API + SSE\n+ Xtream Codes API v2"]
+  end
 
-<details>
-<summary><strong>macOS (Homebrew)</strong></summary>
+  subgraph Clients["Control Center & Players"]
+    UI["OLED Control Center\nWeb :7000 & Tauri 2 App"]
+    STREMIO["Stremio\nLocal + HTTPS Tunnel"]
+    KODI["Kodi 20/21\nplugin.video.doc.iptv"]
+    XTREAM["IPTVnator / TiviMate\nMPV / VLC"]
+  end
 
-```bash
-brew install node ffmpeg git
-```
-</details>
-
-<details>
-<summary><strong>Windows (winget)</strong></summary>
-
-```powershell
-winget install OpenJS.NodeJS.LTS Gyan.FFmpeg Git.Git
-```
-</details>
-
-Verify both tools are installed:
-
-```bash
-node -v        # >= v22.5.0
-ffmpeg -version && ffprobe -version
+  DOC --> SCAN --> SQL
+  PORTALS --> SQL
+  SQL --> RELAY
+  SQL --> API
+  RELAY --> STREMIO
+  RELAY --> KODI
+  RELAY --> XTREAM
+  API <--> UI
 ```
 
 ---
 
-### Step 2 — Clone & Install Dependencies
+## Download & Install
+
+### Option 1 — Native Linux Desktop App (GitHub Releases)
+
+Download the package for your distribution from [**Releases (v2.0.0)**](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/latest):
+
+| Distribution | Package | Install Command |
+| :--- | :--- | :--- |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.0.0_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.0.0_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.0.0-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.0.0-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.0.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.0.0-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.0.0-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.0.0-linux-x86_64.tar.zst` |
+| **Kodi 20 / 21 Add-on** | `plugin.video.doc.iptv.zip` | Kodi → *Add-ons → Install from zip file* |
+
+> [!NOTE]
+> The native desktop app automatically starts `stremio-doc-addon.service` if stopped, docks to your system tray, and connects directly to `http://127.0.0.1:7000/`. Make sure the backend server is installed below.
+
+### Option 2 — Install Backend Server & Build from Source
+
+**Prerequisites:** Node.js `>= 22.5.0`, `ffmpeg` & `ffprobe` in `PATH`. (Optional for desktop build: Rust `cargo` + `webkit2gtk-4.1`.)
 
 ```bash
 git clone https://github.com/GeneticxCln/stremio-doc-iptv-addon.git
 cd stremio-doc-iptv-addon
+
+# Install backend + Control Center UI dependencies & build the OLED UI
 npm install
-```
+npm --prefix ui install
+npm run build:ui
 
----
-
-### Step 3 — Add Your Links to `doc/`
-
-Create the `doc/` folder (created automatically on first run) and drop in one or more files in **any** supported format:
-
-| Format | Supported Syntax |
-| :--- | :--- |
-| `.m3u` / `.m3u8` | Standard `#EXTM3U` / `#EXTINF` playlists, `#EXTVLCOPT`, `#EXTHTTP`, Kodi pipe headers |
-| `.txt` / `.md` | Bare URLs, `Channel Name \| https://...`, `Group \| Channel Name \| https://...`, Markdown `[Name](url)`, or embedded `#EXTM3U` |
-| `.csv` | Columns with header (`name,url,group,logo,tvg_id,user_agent,referer`) or headerless rows |
-| `.docx` | Word documents containing plain links or embedded hyperlinks |
-
-> **Remote Playlists & Xtream Portals:** Remote `.m3u` URLs and Xtream `get.php` / `player_api.php` URLs inside `doc/` are expanded automatically during scans. Both UTF-8 and UTF-16LE exports are supported.
-
-Example `doc/my-links.txt`:
-
-```text
-Sports | Sky Sports Main Event | https://provider.example/live/sky-main.m3u8
-News | BBC News HD | https://provider.example/live/bbc-news.m3u8
-https://provider.example/get.php?username=USER&password=PASS&type=m3u_plus
-```
-
----
-
-### Step 4 — Start the Addon & Open the Dashboard
-
-```bash
+# Drop your raw playlists (.m3u / .m3u8 / .txt / .docx) into doc/
+# Start the server (Web Control Center live at http://127.0.0.1:7000/)
 npm start
 ```
 
-- **OLED Dashboard:** http://127.0.0.1:7000/
-- **Stremio Manifest:** `http://127.0.0.1:7000/manifest.json`
+#### Install Background Systemd User Services (Recommended on Linux)
 
-On first start, the server boots immediately and begins verifying your `doc/` links in the background. You can watch live progress in the dashboard top bar or terminal.
-
----
-
-### Step 5 — Install in Stremio (Local Desktop)
-
-1. Open the dashboard at http://127.0.0.1:7000/ and click **Install in Stremio** (bottom-left of the sidebar), **or**:
-2. In **Stremio Desktop** → **Addons** → **+ Add Addon** → paste:
-   ```
-   http://127.0.0.1:7000/manifest.json
-   ```
-3. Browse your verified **Live TV** catalog (plus **Movies** & **TV Shows** if you enable VOD in Step 6).
-
----
-
-### Use With IPTVnator, TiviMate, Kodi & Any Xtream Codes Player
-
-This addon includes a **built-in loopback-guarded Xtream Codes API v2 server** so apps like **IPTVnator** can load your entire verified Live TV + Movies + TV Shows + EPG library in one unified account (with automatic mirror failover):
-
-1. Open **IPTVnator** → click **+ Add Playlist** → **Add via Xtream Codes** (or **Xtream IPTV**).
-2. Fill in:
-   - **Server URL:** `http://127.0.0.1:7000`
-   - **Username:** `local`
-   - **Password:** `local` *(or your `ADMIN_TOKEN` if configured)*
-3. Click **Add** — IPTVnator immediately loads:
-   - **Live TV** — all verified HD channels with favorites pinned first, hidden groups excluded, and Live Now/Next EPG
-   - **Movies & Series** — all merged VOD movies and TV shows from your fast portals (seasons & episodes loaded on demand)
-   - **Auto-Failover Streams** — `/live/*`, `/movie/*`, and `/series/*` automatically fail over across backup mirrors when `ENABLE_STREAM_RELAY=true`
-
-> **Tip for IPTVnator:** In IPTVnator **Settings → Video Player**, choose **MPV** or **VLC** for smooth H.265/HEVC, AC3/EAC3, and MPEG-TS playback.
->
-> **Prefer plain M3U (Live TV only)?** Use **Add via URL** with `http://127.0.0.1:7000/api/export/m3u?onePerChannel=1` or `http://127.0.0.1:7000/get.php?username=local&password=local`.
-
-### Native Kodi 20 / 21 Video Add-on (`plugin.video.doc.iptv.zip`)
-
-For **Kodi 20 (Nexus)** and **Kodi 21 (Omega)**, a custom **full-screen OLED Sidebar App UI** + classic directory add-on is included right in `kodi/plugin.video.doc.iptv.zip` (and downloadable from the dashboard's **Tools & Export** tab at `http://127.0.0.1:7000/api/kodi-addon.zip`). Because it queries the server's paginated SQLite FTS5 API directly, browsing and searching 80k+ movies and 13k+ TV shows is instant with zero RAM lag:
-
-1. In Kodi → **Settings** → **System** → **Add-ons** → enable **Unknown sources**.
-2. Go to **Add-ons** → **Install from zip file** → select `kodi/plugin.video.doc.iptv.zip`.
-3. Open **Video Add-ons → Doc M3U IPTV** — launches directly into the pure `#000000` OLED interface with left sidebar navigation (**Live TV**, **Movies**, **TV Shows**, **Search**, **Genres**, **NSFW**), a 4×3 poster grid, and a live right-hand Inspector pane with **Play**, **Live EPG / Mirror Picker**, and **★ Pin Favorite** controls.
-4. All `plugin://plugin.video.doc.iptv/?action=...` paths also work as native Kodi Home Screen widgets (Arctic Fuse 2, Nimbus, etc.), or toggle **Launch Custom Full-Screen OLED Interface** in Add-on Settings to use classic Kodi lists.
-5. Rebuild the zip anytime after editing `kodi/plugin.video.doc.iptv/` with `npm run build:kodi`.
-
----
-
-### Step 6 (Optional) — Add Movies, TV Shows & NSFW Catalogs (Xtream VOD)
-
-If you have credentialed Xtream portals with Movies or TV Shows:
-
-1. Create `data/portals.txt` with one Xtream portal URL per line:
-   ```text
-   https://portal-one.example/get.php?username=USER&password=PASS&type=m3u_plus
-   https://portal-two.example/player_api.php?username=USER&password=PASS
-   ```
-2. Run the VOD importer (probes every portal for live health, download speed, account expiry, and connection limits; skips slow/dead portals below `VOD_MIN_SPEED_KBPS=350` and merges multi-portal mirrors):
-   ```bash
-   npm run import:vod
-   ```
-3. Later, merge newly added titles **without restarting the server** (the running server hot-reloads `data/vod-cache.json` automatically):
-   ```bash
-   npm run refresh:vod
-   ```
-
-> **Tip:** Filter VOD catalogs by language tag using `VOD_INCLUDE_LANGUAGES=en,uk,us` or `VOD_EXCLUDE_LANGUAGES=ar,tr,fr`.
-
----
-
-### Step 7 (Optional) — Watch on Any Device (TV, Phone, Stremio Web via HTTPS Tunnel)
-
-Stremio on Smart TVs, phones, and Stremio Web cannot connect to `127.0.0.1`. You can expose **only** the Stremio protocol endpoints through a secret unguessable path using a free SSH tunnel ([srv.us](https://srv.us/)) while keeping your dashboard and `/api/*` endpoints strictly local:
-
-1. Generate a private tunnel SSH key and random secret path once (stored privately in `data/`):
-   ```bash
-   mkdir -p data
-   ssh-keygen -t ed25519 -N "" -f data/tunnel-key
-   openssl rand -hex 16 > data/tunnel-secret
-   chmod 600 data/tunnel-secret
-   ```
-2. Start the addon with the signed stream relay enabled (fixes HTTP-only streams & custom headers on Stremio Web/TV):
-   ```bash
-   ENABLE_STREAM_RELAY=true MIN_LIVE_HEIGHT=720 npm start
-   ```
-3. In two separate terminals (or via `systemd` in Step 8), run the secret proxy and SSH tunnel:
-   ```bash
-   node scripts/secret-proxy.js
-   npm run tunnel
-   ```
-4. Copy your public Stremio install URL from `data/tunnel-manifest-url.txt` (or click **Copy Tunnel** in the dashboard sidebar) and paste it into Stremio on your TV, phone, or browser.
-
----
-
-### Step 8 (Optional) — Run Automatically in the Background on Linux (`systemd`)
-
-Install user-level `systemd` services and timers (no `sudo` required) for:
-- `stremio-doc-addon.service` — Main addon (`MIN_LIVE_HEIGHT=720`, `ENABLE_STREAM_RELAY=true`, `XTREAM_PREFER_HLS=true`, `ENABLE_EPG=true`)
-- `stremio-doc-proxy.service` — Secret-path reverse proxy (keeps dashboard private)
-- `stremio-doc-tunnel.service` — Persistent HTTPS tunnel (`srv.us`)
-- `stremio-doc-health.timer` — Automated health check every 2 minutes
-- `stremio-doc-vod-refresh.timer` — Incremental VOD refresh every 6 hours
+Installs `stremio-doc-addon.service`, `stremio-doc-proxy.service`, `stremio-doc-tunnel.service`, plus automated health-check and VOD refresh timers — all controllable directly from the Control Center's **Services & Logs** tab:
 
 ```bash
 npm run services:install
 ```
 
-Useful management commands:
+#### Build Native Tauri 2 Desktop Binary & Packages Locally
 
 ```bash
-systemctl --user status stremio-doc-addon stremio-doc-proxy stremio-doc-tunnel
-systemctl --user restart stremio-doc-addon
-systemctl --user list-timers | grep stremio-doc-
-journalctl --user -u stremio-doc-addon -f
-npm run health
+# Build native release binary (ui/src-tauri/target/release/doc-iptv-control-center)
+npm run build:desktop
+
+# Build .deb, .rpm, Arch .pkg.tar.zst, and portable .tar.zst into release-artifacts/
+npm run release:packages
 ```
 
 ---
 
-## Scan a Doc → Generate a Clean Working-Links Doc
+## Connecting Clients
 
-Whenever you have a big document full of mixed working and broken links, this addon can scan it and output a **brand-new clean document containing only verified working streams** — never overwriting your original file.
-
-### 1. Automatic (Drop a File into `doc/`)
-By default (`AUTO_GENERATE_WORKING_DOCS=true`), whenever you drop any file (e.g. `doc/huge-list.txt`, `doc/dump.docx`, `doc/iptv.m3u`) into `doc/`:
-1. The file watcher automatically scans and verifies all links (including remote M3U/Xtream expansions).
-2. A clean file `doc/working/<original-name>-working.m3u` is automatically generated containing **only verified Stage 4 playable streams** from that document.
-3. Because `doc/working/` is a subfolder, it never triggers a re-scan loop and leaves your original file untouched.
-
-### 2. From the OLED Dashboard (**Tools & Export** Tab)
-Open **Tools & Export** → **Scan Doc & Generate Working Links Doc**:
-- **Pick File in `doc/`**, **Upload File** (`.m3u`, `.m3u8`, `.txt`, `.md`, `.csv`, `.docx` up to 12 MB), or **Paste Links** directly.
-- Choose output format: **Clean M3U Playlist (`.m3u`)** (with `#EXTINF`, logos, groups, and custom headers) or **Clean Pipe Text (`.txt`)** (`Group | Channel Name | URL`).
-- Optionally check **Keep only best working stream per channel** to deduplicate mirrors by highest resolution and lowest latency.
-- Watch live scan progress and download the resulting file with one click from **Generated Working Docs (`doc/working/`)**.
-
-### 3. From the CLI (`npm run scan:doc`)
-Scan any document anywhere on disk in an isolated run (does not interrupt a running server):
-
-```bash
-# Scan doc/huge-links.txt -> writes doc/working/huge-links-working.m3u
-npm run scan:doc -- doc/huge-links.txt
-
-# Scan a Word doc, keep only the best stream per channel, write custom path
-npm run scan:doc -- ~/Downloads/iptv-dump.docx --out doc/working/clean-tv.m3u --one-per-channel
-
-# Output clean pipe-delimited plain text (.txt) instead of M3U
-npm run scan:doc -- doc/raw-list.m3u --format txt
-```
-
-### Flattening `doc/tv.txt`
-If you also want a single merged `doc/tv.txt` across all active streams (with automatic backups to `data/backups/`):
-
-```bash
-npm run regen:doc -- --dry-run          # Preview counts without writing
-npm run regen:doc                       # Keep all playable backup mirrors
-npm run regen:doc -- --one-per-channel  # Keep only the best stream per channel
-```
-
-Set `AUTO_REGENERATE_DOC=false` if you want to keep raw remote portal URLs in `doc/tv.txt` instead of flattening them.
+| Client | Connection Details |
+| :--- | :--- |
+| **Web Control Center** | `http://127.0.0.1:7000/` (press `Ctrl+K` for Command Palette) |
+| **Stremio (Local)** | `http://127.0.0.1:7000/manifest.json` (or 1-click *Install Stremio* in sidebar) |
+| **Stremio (Remote HTTPS)** | Copy your `srv.us` HTTPS manifest URL from **Clients Hub** or **Services & Logs** |
+| **Kodi 20 / 21** | Download `http://127.0.0.1:7000/api/kodi-addon.zip` → *Install from zip file* |
+| **IPTVnator / TiviMate** | Xtream Codes API → Server: `http://127.0.0.1:7000`, User: `local`, Pass: `local` (or `ADMIN_TOKEN`) |
+| **VLC / MPV (M3U+)** | `http://127.0.0.1:7000/get.php?username=local&password=local&type=m3u_plus&output=ts` |
 
 ---
 
-## How 4-Stage Link Verification Works
+## Core Capabilities
 
-1. **Stage 1 — Reachable:** Connects via an SSRF-safe, DNS-pinned HTTP client (blocks loopback, private LAN, CGNAT, link-local, and cloud metadata IPs; re-validates every redirect) and rejects HTML/JSON error pages.
-2. **Stage 2 — Valid Playlist:** Distinguishes IPTV channel lists (expanded for their channels, never served as a direct stream) from HLS master/media playlists (selecting the highest-resolution variant).
-3. **Stage 3 — Valid Media:** Verifies genuine media bytes (multi-packet 188-byte MPEG-TS sync or container magic bytes).
-4. **Stage 4 — Playable:** Downloads a small bounded sample and runs local `ffprobe` + `ffmpeg` decode checks with `-protocol_whitelist file,pipe` (subprocesses never touch the network), capturing resolution, video codec, audio codec, and latency.
+### 1. 4-Stage Stream Verification Engine
+Every link ingested from `doc/` (including round-robin expansion of remote M3U playlists and Xtream JSON live catalogs) passes through four progressive stages:
+1. **Ingest & Deduplicate** — Extracts URLs, `tvg-id`, `tvg-logo`, `group-title`, and custom `#EXTVLCOPT` / `#EXTHTTP` / Kodi pipe headers from `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` (UTF-8 & UTF-16).
+2. **Stage 1–2 HTTP Reachability** — Bounded-body, SSRF-protected, per-host rate-limited HTTP probes.
+3. **Stage 3 Media Sniff** — Detects HLS manifests, multi-packet `0x47` 188-byte MPEG-TS sync, and MP4/MKV containers while rejecting HTML error pages.
+4. **Stage 4 Real FFmpeg Playback Verification** — Confirms actual decodable video/audio frames, resolution (`4K`/`1080p`/`720p`), codec (`h264`/`hevc`), and latency, with circuit-breaker protection and grace-period preservation.
+
+### 2. SQLite + FTS5 VOD Engine (80k+ Movies & 13k+ TV Shows)
+Add credentialed Xtream portals in the **VOD Portals** tab (stored locally in `data/portals.txt`, mode `0600`) and run **Incremental Refresh** or **Full Import**. Portals are speed-benchmarked, deduplicated, separated cleanly into mainstream and adult catalogs, and indexed into `data/vod-index.sqlite` with **FTS5 full-text search** for `< 1s` boot and instant search across 90,000+ titles.
+
+### 3. Scan-Doc Cleaner (`doc/working/`)
+Drop any messy playlist or paste raw URLs into the **Doc Cleaner & Files** view (or run `npm run scan:doc`) to output a verified, playable-only `.m3u` or `.txt` file under `doc/working/` ready to download or share.
+
+### 4. Signed Failover Stream Relay & Live EPG
+- Streams are served through an HMAC-signed local relay (`data/relay-secret`, mode `0600`) that enforces concurrent connection caps, proxies HLS segments cleanly, and automatically fails over to backup mirrors on upstream errors.
+- Live Now/Next EPG is fetched on demand from Xtream providers and rendered in your local timezone.
 
 ---
 
-## Configuration (Environment Variables)
+## CLI Scripts Reference
 
-All settings are optional and work out of the box with safe defaults.
+| Command | Description |
+| :--- | :--- |
+| `npm start` | Start the Stremio / Xtream / Control Center server on `:7000` |
+| `npm run build:ui` | Type-check and build the OLED React/Vite UI into `ui/dist/` |
+| `npm run dev:ui` | Run Vite dev server with hot reload proxying to `:7000` |
+| `npm run build:desktop` | Build the UI + native Tauri 2 Linux binary |
+| `npm run release:packages` | Build `.deb`, `.rpm`, `.pkg.tar.zst`, `.tar.zst`, Kodi `.zip`, and `SHA256SUMS.txt` |
+| `npm run import:vod` | Benchmark portals and run a full VOD catalog import |
+| `npm run refresh:vod` | Incremental VOD refresh (reuses cached metadata, picks up new titles) |
+| `npm run scan:doc` | CLI doc cleaner — verify any raw file into `doc/working/` |
+| `npm run regen:doc` | Flatten verified active channels back into `doc/tv.txt` (with backup) |
+| `npm run build:kodi` | Repackage `kodi/plugin.video.doc.iptv.zip` |
+| `npm run health` | Run system health checks (`data/health.json`) |
+| `npm run services:install` | Install systemd user services and timers |
+| `npm test` | Run all 83 unit & integration tests (Node built-in test runner) |
 
-### Server, Security & Streaming
+---
+
+## Configuration & Runtime Settings
+
+All key runtime knobs can be changed live in the **Settings Studio** tab (persisted to `data/settings.json`) or via `.env`:
+
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `HOST` / `PORT` | `127.0.0.1` / `7000` | Bind address and port. Always set `ADMIN_TOKEN` if binding beyond loopback. |
-| `ADMIN_TOKEN` | *(empty)* | Token required (`X-Admin-Token`) for control endpoints (`POST /api/*`) and non-loopback dashboard access. |
-| `ENABLE_STREAM_RELAY` | `false` | Enables HMAC-signed SSRF-safe `/play/:token` relay (persistent `data/relay-secret`, HLS segment proxying & automatic mirror failover). |
-| `RELAY_MAX_CONCURRENT` | `8` | Max simultaneous relayed streams (protects `max_connections` on upstream Xtream accounts). |
-| `RELAY_PROXY_HLS_SEGMENTS` | `true` | Rewrites relayed HLS `.m3u8` segments through signed `/play/` tokens for HTTPS/header compatibility. |
-| `TRUSTED_PRIVATE_CIDRS` | *(empty)* | Comma-separated LAN CIDRs allowed for local tuners (e.g. `192.168.1.0/24`). |
-| `GROUPING_MODE` | `tvg-id` | Mirror grouping strategy: `tvg-id` (safe default), `none` (1:1), or `fuzzy-name`. |
-| `ENABLE_EPG` | `true` | Enables live Xtream Now/Next EPG on Live TV streams and dashboard cards. |
-| `ENABLE_CINEMETA_LOOKUP` | `true` | Resolves IMDb `tt...` IDs for VOD titles so Stremio OpenSubtitles & Cinemeta metadata work. |
+| `HOST` / `PORT` | `127.0.0.1` / `7000` | Bind address and HTTP port |
+| `ADMIN_TOKEN` | *(empty)* | Optional bearer / `x-admin-token` secret for mutating Control Center APIs |
+| `MIN_LIVE_HEIGHT` | `720` | Minimum vertical video resolution (px) for active Live TV streams |
+| `REQUIRE_VIDEO_STREAM` | `true` | Exclude audio-only streams from Live TV |
+| `FILTER_PROMO_DIVIDERS` | `true` | Hide `=== HEADER ===` divider rows & promo banners |
+| `FILTER_VOD_IN_LIVE_TV` | `true` | Exclude `.mp4`/`.mkv` VOD entries from Live TV |
+| `ENABLE_STREAM_RELAY` | `true` | Route playback through the HMAC-signed mirror-failover relay |
+| `RELAY_MAX_CONCURRENT` | `8` | Maximum simultaneous active relay streams |
+| `RELAY_PROXY_HLS_SEGMENTS` | `true` | Proxy HLS segments through the signed relay |
+| `XTREAM_PREFER_HLS` | `true` | Prefer verified `.m3u8` HLS siblings on Xtream Live channels |
+| `ENABLE_EPG` | `true` | Enable live Now/Next EPG lookups |
+| `VOD_MIN_SPEED_KBPS` | `350` | Minimum benchmark throughput (KB/s) for VOD portals |
+| `HTTP_CONCURRENCY` | `10` | Parallel Stage 1–3 HTTP verification workers |
+| `PLAYBACK_CONCURRENCY` | `3` | Parallel Stage 4 FFmpeg verification workers |
+| `SMART_STARTUP_SCAN` | `true` | Skip full startup scan when `doc/` is unchanged and catalog is fresh |
 
-### Verification & Quality Guardrails
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `MIN_LIVE_HEIGHT` | `0` | Minimum Live TV video height in pixels (e.g. `720` to hide SD streams; set to `720` in the `systemd` unit). |
-| `REQUIRE_VIDEO_STREAM` | `true` | Excludes audio-only / radio feeds from Live TV catalogs. |
-| `FILTER_PROMO_DIVIDERS` | `true` | Excludes fake provider promo/divider loop entries (`###`, `===`, `---`, `/brand/intro/`) from Live TV. |
-| `FILTER_VOD_IN_LIVE_TV` | `true` | Excludes `.mp4`/`.mkv`/`.avi` VOD files mixed into Live TV playlists. |
-| `XTREAM_PREFER_HLS` | `true` | Surfaces `.m3u8` HLS sibling before raw `.ts` on Xtream Live TV for smoother playback. |
-| `HTTP_CONCURRENCY` / `HTTP_PER_HOST` | `10` / `2` | Parallel Stage 1–3 HTTP workers globally / per host. |
-| `PLAYBACK_CONCURRENCY` / `PLAYBACK_PER_HOST` | `3` / `1` | Parallel Stage 4 `ffprobe`/`ffmpeg` workers globally / per host. |
-| `MAX_CONSECUTIVE_FAILS` / `GRACE_WINDOW_MINUTES` | `2` / `120` | Failures and grace period before deactivating a previously working channel. |
+---
 
-### Remote Playlists, VOD & Working Docs
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `EXPAND_REMOTE_M3U` | `true` | Automatically expand remote IPTV M3U URLs found in `doc/`. |
-| `XTREAM_JSON_API` | `true` | Use Xtream `player_api.php` JSON for Live TV expansion (falls back to M3U). |
-| `REMOTE_M3U_MAX_CHANNELS` | `5000` | Max unique channels extracted from remote playlists per scan. |
-| `VOD_MIN_SPEED_KBPS` | `350` | Skip Xtream VOD portals slower than this measured throughput during `import:vod`. |
-| `VOD_INCLUDE_LANGUAGES` / `VOD_EXCLUDE_LANGUAGES` | *(empty)* | Comma-separated language prefix filters for VOD catalogs (e.g. `en,uk`). |
-| `AUTO_GENERATE_WORKING_DOCS` | `true` | Auto-generate `doc/working/<name>-working.m3u` per doc after each committed scan. |
-| `AUTO_REGENERATE_DOC` | `true` | Auto-flatten `doc/tv.txt` with verified playable streams after each committed scan. |
-| `SMART_STARTUP_SCAN` | `true` | Skips redundant full startup scans on restart when a recent committed scan is fresh and `doc/` is unchanged. |
-| `SCAN_RESULTS_KEEP_SCANS` | `20` | Automatically prunes `scan_results` older than the latest N scans to keep SQLite compact. |
-| `SCAN_INTERVAL_MINUTES` | `60` | Background re-verification interval (`0` disables scheduled scans). |
+## Security & Privacy
+
+- **Zero Credential Leaks** — `data/` and `doc/*` (except `doc/README.md`) are strictly git-ignored. Portal URLs and stream credentials are masked in the UI and APIs by default.
+- **SSRF Protection & DNS Pinning** — Outbound probes reject loopback, RFC1918 private networks, link-local, CGNAT, cloud metadata IPs, and IPv6 bypass encodings (`6to4`, `NAT64`, `Teredo`), with redirect revalidation.
+- **Strict Route Isolation** — Wildcard CORS is scoped strictly to public Stremio protocol endpoints (`/manifest.json`, `/catalog`, `/meta`, `/stream`). Control Center `/api/*` routes enforce loopback access, same-origin checks, `Sec-Fetch-Site` validation, and optional `ADMIN_TOKEN`.
+- **Allowlisted Host Controls** — Systemd actions only accept the 5 project units and `start|stop|restart`; external playback only accepts `mpv` or `vlc` resolved strictly by internal stream ID.
 
 ---
 
 ## Testing
 
-Run the full automated unit & regression test suite:
-
 ```bash
 npm test
 ```
 
-Run the self-contained end-to-end acceptance suite (spawns local FFmpeg test streams without touching your real `doc/` or `data/`):
-
-```bash
-npm run acceptance:ci   # Automated pass/fail check
-npm run acceptance      # Stays running so you can test directly in Stremio Desktop
-```
+Runs **17 test suites (83 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, and all Control Center API routes.
 
 ---
 
-## Privacy & Security Notes
+## License
 
-- `doc/` and `data/` are both git-ignored — never commit playlist files, `data/portals.txt`, `data/vod-cache.json`, `data/tunnel-key`, or `data/tunnel-secret`.
-- Dashboard and `/api/*` endpoints never emit wildcard CORS headers; only Stremio protocol routes (`/manifest.json`, `/catalog/*`, `/meta/*`, `/stream/*`) send `Access-Control-Allow-Origin: *`.
-- All outbound HTTP fetches enforce DNS-pinned SSRF protection, and `ffprobe`/`ffmpeg` run strictly offline on bounded local sample files (`-protocol_whitelist file,pipe`).
+MIT

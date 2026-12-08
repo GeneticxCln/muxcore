@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Doc IPTV Control Center",
+  "version": "2.0.0",
+  "identifier": "local.doc.iptv.controlcenter",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Doc M3U IPTV — Control Center v2.0.0",
+        "url": "http://127.0.0.1:7000/",
+        "width": 1440,
+        "height": 920,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true,
+        "backgroundColor": "#000000"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm"],
+    "category": "Video",
+    "shortDescription": "OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)",
+    "longDescription": "Native Linux OLED Control Center for stremio-doc-iptv-addon with live pipeline topology, ECharts analytics, 4-stage stream probe lab, VOD portal manager, systemd service control, and 1-click MPV/VLC playback.",
+    "linux": {
+      "deb": {
+        "section": "video"
+      },
+      "rpm": {
+        "release": "1"
+      }
+    },
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
+}

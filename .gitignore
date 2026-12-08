@@ -1,4 +1,10 @@
 node_modules/
+ui/node_modules/
+ui/dist/
+ui/src-tauri/target/
+ui/src-tauri/gen/
+*.tsbuildinfo
+release-artifacts/
 data/
 *.sqlite
 *.sqlite-wal

@@ -1,0 +1,723 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import express from 'express';
+import { parsePortalUrls, fetchXtreamAccountInfo } from '../vod/xtreamVod.js';
+import { SUPPORTED_DOC_EXTS } from '../docCleaner.js';
+import { maskStreamUrl } from './dashboardRoutes.js';
+
+const execFileAsync = promisify(execFile);
+
+const ALLOWED_SYSTEMD_UNITS = new Set([
+  'stremio-doc-addon.service',
+  'stremio-doc-proxy.service',
+  'stremio-doc-tunnel.service',
+  'stremio-doc-health.timer',
+  'stremio-doc-vod-refresh.timer'
+]);
+
+const ALLOWED_SYSTEMD_ACTIONS = new Set(['start', 'stop', 'restart']);
+
+const EDITABLE_SETTINGS_SCHEMA = {
+  minLiveHeight: { type: 'int', min: 0, max: 2160, envKey: 'MIN_LIVE_HEIGHT', label: 'Min Live TV Height (px)' },
+  requireVideoStream: { type: 'bool', envKey: 'REQUIRE_VIDEO_STREAM', label: 'Exclude Audio-Only Live Streams' },
+  filterPromoDividers: { type: 'bool', envKey: 'FILTER_PROMO_DIVIDERS', label: 'Filter Promo / Divider Channels' },
+  filterVodInLiveTv: { type: 'bool', envKey: 'FILTER_VOD_IN_LIVE_TV', label: 'Filter VOD Files in Live TV' },
+  xtreamPreferHls: { type: 'bool', envKey: 'XTREAM_PREFER_HLS', label: 'Prefer HLS (.m3u8) on Xtream Live' },
+  enableEpg: { type: 'bool', envKey: 'ENABLE_EPG', label: 'Enable Live Xtream EPG' },
+  enableStreamRelay: { type: 'bool', envKey: 'ENABLE_STREAM_RELAY', label: 'Enable Signed Stream Relay' },
+  relayMaxConcurrent: { type: 'int', min: 1, max: 64, envKey: 'RELAY_MAX_CONCURRENT', label: 'Relay Max Concurrent Streams' },
+  relayProxyHlsSegments: { type: 'bool', envKey: 'RELAY_PROXY_HLS_SEGMENTS', label: 'Proxy HLS Segments via Relay' },
+  vodMinSpeedKbps: { type: 'int', min: 0, max: 50000, envKey: 'VOD_MIN_SPEED_KBPS', label: 'VOD Min Portal Speed (KB/s)' },
+  vodIncludeLanguages: { type: 'list', envKey: 'VOD_INCLUDE_LANGUAGES', label: 'VOD Include Languages (csv)' },
+  vodExcludeLanguages: { type: 'list', envKey: 'VOD_EXCLUDE_LANGUAGES', label: 'VOD Exclude Languages (csv)' },
+  groupingMode: { type: 'enum', values: ['tvg-id', 'none', 'fuzzy-name'], envKey: 'GROUPING_MODE', label: 'Channel Grouping Mode' },
+  httpConcurrency: { type: 'int', min: 1, max: 50, envKey: 'HTTP_CONCURRENCY', label: 'HTTP Verify Concurrency' },
+  playbackConcurrency: { type: 'int', min: 1, max: 10, envKey: 'PLAYBACK_CONCURRENCY', label: 'Stage 4 FFmpeg Concurrency' },
+  scanIntervalMinutes: { type: 'int', min: 0, max: 1440, envKey: 'SCAN_INTERVAL_MINUTES', label: 'Auto Scan Interval (min)' },
+  smartStartupScan: { type: 'bool', envKey: 'SMART_STARTUP_SCAN', label: 'Smart Startup Scan Skip' },
+  autoRegenerateDoc: { type: 'bool', envKey: 'AUTO_REGENERATE_DOC', label: 'Auto Flatten doc/tv.txt' },
+  autoGenerateWorkingDocs: { type: 'bool', envKey: 'AUTO_GENERATE_WORKING_DOCS', label: 'Auto Generate doc/working/*' }
+};
+
+function readSettingsFile(dataDir) {
+  const filePath = path.join(dataDir, 'settings.json');
+  try {
+    if (!fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSettingsFile(dataDir, data) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const filePath = path.join(dataDir, 'settings.json');
+  const tmpPath = `${filePath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+}
+
+function parsePortalUrl(rawLine) {
+  return parsePortalUrls(rawLine)[0] || null;
+}
+
+function readPortalsFile(portalsPath) {
+  if (!fs.existsSync(portalsPath)) return [];
+  const lines = fs.readFileSync(portalsPath, 'utf8').split(/\r?\n/);
+  const out = [];
+  const seen = new Set();
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const parsed = parsePortalUrl(trimmed);
+    if (!parsed) continue;
+    if (seen.has(parsed.id)) continue;
+    seen.add(parsed.id);
+    out.push({
+      id: parsed.id,
+      host: parsed.host,
+      maskedUrl: maskStreamUrl(trimmed),
+      rawLine: trimmed
+    });
+  }
+  return out;
+}
+
+async function querySystemdUnit(unit) {
+  try {
+    const { stdout } = await execFileAsync(
+      'systemctl',
+      [
+        '--user',
+        'show',
+        unit,
+        '--property=Id,LoadState,ActiveState,SubState,MainPID,MemoryCurrent,ActiveEnterTimestamp,NextElapseUSecRealtime'
+      ],
+      { timeout: 3000 }
+    );
+    const props = {};
+    for (const line of stdout.split(/\r?\n/)) {
+      const idx = line.indexOf('=');
+      if (idx > 0) props[line.slice(0, idx)] = line.slice(idx + 1);
+    }
+    const memRaw = Number(props.MemoryCurrent);
+    return {
+      unit,
+      available: true,
+      loadState: props.LoadState || 'unknown',
+      activeState: props.ActiveState || 'unknown',
+      subState: props.SubState || 'unknown',
+      pid: Number(props.MainPID) || 0,
+      memoryBytes: Number.isFinite(memRaw) && memRaw > 0 && memRaw < 1e15 ? memRaw : null,
+      activeSince: props.ActiveEnterTimestamp || null,
+      nextElapse: props.NextElapseUSecRealtime || null
+    };
+  } catch (err) {
+    return {
+      unit,
+      available: false,
+      activeState: 'unavailable',
+      subState: 'unavailable',
+      error: err.message
+    };
+  }
+}
+
+export function createControlCenterRouter({
+  repo,
+  scanner,
+  config,
+  vod = null,
+  apiReadGuard,
+  controlGuard,
+  logActivity,
+  getDocCleanJob,
+  readHealth,
+  readTunnel
+}) {
+  const router = express.Router();
+
+  // Track managed VOD import/refresh child process
+  const vodImportJob = {
+    running: false,
+    mode: null,
+    startedAt: null,
+    finishedAt: null,
+    exitCode: null,
+    logs: []
+  };
+
+  // ---- 1. LIVE SSE STREAM (/api/events) ----
+  router.get('/api/events', apiReadGuard, (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendSnapshot = () => {
+      try {
+        const counts = repo.getSummaryCounts();
+        const progress = scanner ? scanner.getLiveProgress() : { running: false, phase: 'idle' };
+        const vodCounts = vod?.counts?.() || { movies: 0, series: 0, adultMovies: 0, adultSeries: 0, portals: 0 };
+        const payload = {
+          ts: Date.now(),
+          progress,
+          counts,
+          vod: vodCounts,
+          docCleanJob: getDocCleanJob ? getDocCleanJob() : null,
+          vodImportJob: {
+            running: vodImportJob.running,
+            mode: vodImportJob.mode,
+            startedAt: vodImportJob.startedAt,
+            finishedAt: vodImportJob.finishedAt,
+            exitCode: vodImportJob.exitCode,
+            tail: vodImportJob.logs.slice(-12)
+          },
+          health: readHealth ? readHealth() : null
+        };
+        res.write(`event: tick\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        // Ignore transient write errors on disconnect
+      }
+    };
+
+    sendSnapshot();
+    let timer = null;
+    const schedule = () => {
+      const busy = Boolean(scanner?.getLiveProgress?.()?.running || vodImportJob.running || getDocCleanJob?.()?.running);
+      timer = setTimeout(() => {
+        sendSnapshot();
+        schedule();
+      }, busy ? 1500 : 5000);
+      timer.unref?.();
+    };
+    schedule();
+
+    const heartbeat = setInterval(() => {
+      try { res.write(': keepalive\n\n'); } catch { /* ignore */ }
+    }, 15000);
+    heartbeat.unref?.();
+
+    req.on('close', () => {
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+    });
+  });
+
+  // ---- 2. RICH CHART & TOPOLOGY TELEMETRY (/api/telemetry/charts) ----
+  router.get('/api/telemetry/charts', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const counts = repo.getSummaryCounts();
+    const analytics = repo.getAnalytics();
+    const recentScans = repo.getRecentScans(30);
+    const hostStats = repo.getHostStats(25);
+    const vodCounts = vod?.counts?.() || { movies: 0, series: 0, adultMovies: 0, adultSeries: 0, portals: 0 };
+    const health = readHealth ? readHealth() : null;
+    const tunnel = readTunnel ? readTunnel() : null;
+
+    const scanHistory = [...recentScans].reverse().map((s) => {
+      const tested = Number(s.tested_urls) || 0;
+      const playable = Number(s.playable_count) || 0;
+      return {
+        id: s.id,
+        trigger: s.trigger,
+        status: s.status,
+        startedAt: s.started_at,
+        tested,
+        playable,
+        dead: Number(s.dead_count) || 0,
+        media: Number(s.media_count) || 0,
+        linksPerSec: s.links_per_sec ?? 0,
+        elDelayP99Ms: s.el_delay_p99_ms ?? 0,
+        successRate: tested > 0 ? Math.round((playable / tested) * 100) : 0
+      };
+    });
+
+    const total = Number(counts.total_sources) || 0;
+    const dead = Number(counts.dead_sources) || 0;
+    const playlists = Number(counts.iptv_playlists) || 0;
+    const reachablePlus = Math.max(0, total - dead);
+    const validMediaPlus = (Number(counts.valid_media_sources) || 0) + (Number(counts.playable_sources) || 0);
+    const playable = Number(counts.playable_sources) || 0;
+    const active = Number(counts.active_sources) || 0;
+
+    const portalScatter = vod
+      ? [...vod.portals.values()].map((p) => ({
+          id: p.id,
+          host: p.host,
+          kbPerSec: p.kbPerSec ?? 0,
+          activeCons: p.activeCons ?? 0,
+          maxConnections: p.maxConnections ?? 1,
+          status: p.status || 'Unknown',
+          expDate: p.expDate || null
+        })).sort((a, b) => b.kbPerSec - a.kbPerSec)
+      : [];
+
+    const hostReliability = hostStats.map((h) => ({
+      hostname: h.hostname,
+      totalRequests: h.total_requests,
+      successCount: h.success_count,
+      successRate: h.total_requests > 0 ? Math.round((h.success_count / h.total_requests) * 100) : 0,
+      timeouts: h.timeouts,
+      rateLimited: h.rate_limited_429,
+      connResets: h.conn_resets,
+      avgLatencyMs: h.avg_latency_ms ?? 0
+    }));
+
+    const checkByName = (needle) =>
+      (health?.checks || []).find((c) => String(c.name || '').toLowerCase().includes(needle)) || null;
+
+    res.json({
+      scanHistory,
+      funnel: {
+        total,
+        reachablePlus,
+        playlists,
+        validMediaPlus,
+        playable,
+        active,
+        dead,
+        filteredOut: Math.max(0, playable - active)
+      },
+      qualities: analytics.qualities || [],
+      videoCodecs: analytics.videoCodecs || [],
+      protocols: analytics.protocols || [],
+      topErrors: analytics.topErrors || [],
+      topLiveGenres: analytics.topLiveGenres || [],
+      vodTopMovieGenres: vod ? vod.topGenres('movie', { adult: false, limit: 12 }) : [],
+      vodTopSeriesGenres: vod ? vod.topGenres('series', { adult: false, limit: 12 }) : [],
+      portalScatter,
+      hostReliability,
+      topology: {
+        liveChannels: counts.active_channels || 0,
+        liveStreams: counts.active_sources || 0,
+        totalSources: counts.total_sources || 0,
+        movies: vodCounts.movies,
+        series: vodCounts.series,
+        vodPortals: vodCounts.portals,
+        scannerRunning: Boolean(scanner?.getLiveProgress?.()?.running),
+        relayEnabled: Boolean(config.enableStreamRelay),
+        epgEnabled: Boolean(config.enableEpg),
+        proxyOk: checkByName('proxy')?.ok ?? null,
+        tunnelOk: checkByName('tunnel')?.ok ?? Boolean(tunnel?.manifestUrl),
+        tunnelHost: tunnel?.host || null,
+        kodiZipReady: fs.existsSync(path.join(config.rootDir, 'kodi', 'plugin.video.doc.iptv.zip'))
+      }
+    });
+  });
+
+  // ---- 3. RUNTIME SETTINGS STUDIO (GET / PUT /api/settings) ----
+  router.get('/api/settings', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const values = {};
+    for (const key of Object.keys(EDITABLE_SETTINGS_SCHEMA)) {
+      values[key] = config[key];
+    }
+    res.json({
+      values,
+      savedOverrides: readSettingsFile(config.dataDir),
+      schema: EDITABLE_SETTINGS_SCHEMA
+    });
+  });
+
+  router.put('/api/settings', controlGuard, (req, res) => {
+    const incoming = req.body && typeof req.body === 'object' ? req.body : {};
+    const saved = readSettingsFile(config.dataDir);
+    const updatedKeys = [];
+
+    for (const [key, spec] of Object.entries(EDITABLE_SETTINGS_SCHEMA)) {
+      if (!(key in incoming)) continue;
+      const raw = incoming[key];
+      let coerced;
+      if (spec.type === 'bool') {
+        coerced = Boolean(raw);
+      } else if (spec.type === 'int') {
+        const n = Number.parseInt(raw, 10);
+        if (!Number.isFinite(n)) continue;
+        coerced = Math.max(spec.min, Math.min(spec.max, n));
+      } else if (spec.type === 'enum') {
+        const v = String(raw || '').trim().toLowerCase();
+        if (!spec.values.includes(v)) continue;
+        coerced = v;
+      } else if (spec.type === 'list') {
+        coerced = Array.isArray(raw)
+          ? raw.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+          : String(raw || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      } else {
+        continue;
+      }
+
+      config[key] = coerced;
+      saved[key] = coerced;
+      updatedKeys.push(key);
+    }
+
+    if (updatedKeys.length > 0) {
+      writeSettingsFile(config.dataDir, saved);
+      // Sync live VOD language filters if changed
+      if (vod && (updatedKeys.includes('vodIncludeLanguages') || updatedKeys.includes('vodExcludeLanguages'))) {
+        vod.includeLanguages = config.vodIncludeLanguages;
+        vod.excludeLanguages = config.vodExcludeLanguages;
+        vod.reload();
+      }
+      logActivity(`Updated runtime settings: ${updatedKeys.join(', ')}`, 'ok');
+    }
+
+    const values = {};
+    for (const key of Object.keys(EDITABLE_SETTINGS_SCHEMA)) {
+      values[key] = config[key];
+    }
+    res.json({ ok: true, updatedKeys, values });
+  });
+
+  // ---- 4. VOD PORTAL MANAGER & IN-APP IMPORT/REFRESH ----
+  router.get('/api/portals', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const configured = readPortalsFile(config.vodPortalsPath);
+    const telemetryById = vod ? vod.portals : new Map();
+    const portals = configured.map((p) => {
+      const t = telemetryById.get(p.id) || null;
+      return {
+        id: p.id,
+        host: p.host,
+        maskedUrl: p.maskedUrl,
+        inCache: Boolean(t),
+        kbPerSec: t?.kbPerSec ?? null,
+        activeCons: t?.activeCons ?? null,
+        maxConnections: t?.maxConnections ?? null,
+        status: t?.status ?? null,
+        expDate: t?.expDate ?? null
+      };
+    }).sort((a, b) => {
+      if (a.inCache !== b.inCache) return a.inCache ? -1 : 1;
+      return (b.kbPerSec || 0) - (a.kbPerSec || 0);
+    });
+    res.json({
+      portals,
+      job: {
+        running: vodImportJob.running,
+        mode: vodImportJob.mode,
+        startedAt: vodImportJob.startedAt,
+        finishedAt: vodImportJob.finishedAt,
+        exitCode: vodImportJob.exitCode,
+        logs: vodImportJob.logs.slice(-80)
+      }
+    });
+  });
+
+  router.post('/api/portals', controlGuard, async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const probeFirst = req.body?.probe !== false;
+    const parsed = parsePortalUrl(rawUrl);
+    if (!parsed) {
+      res.status(400).json({ error: 'Invalid Xtream portal URL (must include username and password query parameters)' });
+      return;
+    }
+
+    let account = null;
+    if (probeFirst) {
+      account = await fetchXtreamAccountInfo(parsed.url, config).catch(() => null);
+    }
+
+    const existing = readPortalsFile(config.vodPortalsPath);
+    if (existing.some((p) => p.id === parsed.id)) {
+      res.status(409).json({ error: `Portal ${parsed.host} with these credentials already exists`, account });
+      return;
+    }
+
+    fs.mkdirSync(path.dirname(config.vodPortalsPath), { recursive: true });
+    const prevText = fs.existsSync(config.vodPortalsPath) ? fs.readFileSync(config.vodPortalsPath, 'utf8') : '';
+    const sep = prevText && !prevText.endsWith('\n') ? '\n' : '';
+    fs.writeFileSync(config.vodPortalsPath, `${prevText}${sep}${rawUrl}\n`, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(config.vodPortalsPath, 0o600); } catch { /* ignore */ }
+
+    logActivity(`Added Xtream VOD portal: ${parsed.host}`, 'ok');
+    res.status(201).json({
+      ok: true,
+      portal: { id: parsed.id, host: parsed.host, maskedUrl: maskStreamUrl(rawUrl) },
+      account
+    });
+  });
+
+  router.delete('/api/portals/:id', controlGuard, (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    if (!fs.existsSync(config.vodPortalsPath)) {
+      res.status(404).json({ error: 'No portals.txt file found' });
+      return;
+    }
+    const lines = fs.readFileSync(config.vodPortalsPath, 'utf8').split(/\r?\n/);
+    let removedHost = null;
+    const kept = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed && !trimmed.startsWith('#')) {
+        const parsed = parsePortalUrl(trimmed);
+        if (parsed && parsed.id === targetId) {
+          removedHost = parsed.host;
+          continue;
+        }
+      }
+      kept.push(line);
+    }
+    if (!removedHost) {
+      res.status(404).json({ error: 'Portal not found' });
+      return;
+    }
+    fs.writeFileSync(config.vodPortalsPath, kept.join('\n').replace(/\n*$/, '\n'), { encoding: 'utf8', mode: 0o600 });
+    logActivity(`Removed Xtream VOD portal: ${removedHost}`, 'warn');
+    res.json({ ok: true, removedHost });
+  });
+
+  router.post('/api/vod/import', controlGuard, (req, res) => {
+    if (vodImportJob.running) {
+      res.status(409).json({ error: 'A VOD import/refresh job is already running', job: vodImportJob });
+      return;
+    }
+    const refresh = Boolean(req.body?.refresh);
+    const scriptPath = path.join(config.rootDir, 'scripts', 'import-vod.js');
+    const args = refresh ? [scriptPath, '--refresh'] : [scriptPath];
+
+    vodImportJob.running = true;
+    vodImportJob.mode = refresh ? 'refresh' : 'full';
+    vodImportJob.startedAt = new Date().toISOString();
+    vodImportJob.finishedAt = null;
+    vodImportJob.exitCode = null;
+    vodImportJob.logs = [`[${new Date().toISOString().slice(11, 19)}] Starting VOD ${vodImportJob.mode} import...`];
+
+    logActivity(`Started VOD ${vodImportJob.mode} import from Control Center`, 'info');
+
+    const childEnv = {
+      ...process.env,
+      VOD_MIN_SPEED_KBPS: String(config.vodMinSpeedKbps ?? 350),
+      VOD_INCLUDE_LANGUAGES: (config.vodIncludeLanguages || []).join(','),
+      VOD_EXCLUDE_LANGUAGES: (config.vodExcludeLanguages || []).join(',')
+    };
+
+    const child = spawn(process.execPath, args, {
+      cwd: config.rootDir,
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    const appendLines = (chunk) => {
+      for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+        const clean = line.trim();
+        if (!clean) continue;
+        vodImportJob.logs.push(clean);
+        if (vodImportJob.logs.length > 150) vodImportJob.logs.shift();
+      }
+    };
+    child.stdout.on('data', appendLines);
+    child.stderr.on('data', appendLines);
+    child.on('close', (code) => {
+      vodImportJob.running = false;
+      vodImportJob.finishedAt = new Date().toISOString();
+      vodImportJob.exitCode = code ?? 0;
+      if (code === 0) {
+        vod?.reload?.();
+        logActivity(`VOD ${vodImportJob.mode} import completed cleanly`, 'ok');
+      } else {
+        logActivity(`VOD ${vodImportJob.mode} import exited with code ${code}`, 'bad');
+      }
+    });
+    child.on('error', (err) => {
+      vodImportJob.running = false;
+      vodImportJob.finishedAt = new Date().toISOString();
+      vodImportJob.exitCode = -1;
+      vodImportJob.logs.push(`Spawn error: ${err.message}`);
+      logActivity(`VOD import failed: ${err.message}`, 'bad');
+    });
+
+    res.status(202).json({ status: 'started', mode: vodImportJob.mode });
+  });
+
+  // ---- 5. DOC FILE MANAGER (Upload / Delete in doc/) ----
+  router.post('/api/doc/upload', controlGuard, (req, res) => {
+    const rawName = String(req.body?.filename || '').trim();
+    const safe = path.basename(rawName);
+    const ext = path.extname(safe).toLowerCase();
+    if (!safe || safe !== rawName || safe.startsWith('.') || !SUPPORTED_DOC_EXTS.has(ext)) {
+      res.status(400).json({ error: `Invalid filename or unsupported extension. Allowed: ${[...SUPPORTED_DOC_EXTS].join(', ')}` });
+      return;
+    }
+
+    let buf;
+    if (typeof req.body?.contentBase64 === 'string' && req.body.contentBase64.length > 0) {
+      buf = Buffer.from(req.body.contentBase64, 'base64');
+    } else if (typeof req.body?.contentText === 'string') {
+      buf = Buffer.from(req.body.contentText, 'utf8');
+    } else {
+      res.status(400).json({ error: 'Provide contentBase64 or contentText' });
+      return;
+    }
+
+    if (buf.length > 12 * 1024 * 1024) {
+      res.status(413).json({ error: 'File exceeds 12 MB limit' });
+      return;
+    }
+
+    fs.mkdirSync(config.docDir, { recursive: true });
+    const target = path.resolve(config.docDir, safe);
+    if (!target.startsWith(path.resolve(config.docDir) + path.sep)) {
+      res.status(400).json({ error: 'Invalid path' });
+      return;
+    }
+    fs.writeFileSync(target, buf);
+    logActivity(`Uploaded ${safe} (${buf.length} bytes) to doc/`, 'ok');
+    res.status(201).json({ ok: true, name: safe, size: buf.length });
+  });
+
+  router.delete('/api/doc/files/:filename', controlGuard, (req, res) => {
+    const raw = String(req.params.filename || '');
+    const safe = path.basename(raw);
+    if (!safe || safe !== raw || safe.startsWith('.') || safe.toLowerCase() === 'readme.md') {
+      res.status(400).json({ error: 'Invalid filename' });
+      return;
+    }
+    const target = path.resolve(config.docDir, safe);
+    if (!target.startsWith(path.resolve(config.docDir) + path.sep) || !fs.existsSync(target)) {
+      res.status(404).json({ error: 'File not found in doc/' });
+      return;
+    }
+    fs.unlinkSync(target);
+    logActivity(`Deleted doc/${safe}`, 'warn');
+    res.json({ ok: true, deleted: safe });
+  });
+
+  // ---- 6. SYSTEMD SERVICES, LOGS & ON-DEMAND HEALTH CHECK ----
+  router.get('/api/services', apiReadGuard, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const units = [...ALLOWED_SYSTEMD_UNITS];
+    const results = await Promise.all(units.map((u) => querySystemdUnit(u)));
+    res.json({
+      services: results,
+      health: readHealth ? readHealth() : null,
+      tunnel: readTunnel ? readTunnel() : null
+    });
+  });
+
+  router.post('/api/services/:unit/:action', controlGuard, async (req, res) => {
+    const unit = String(req.params.unit || '').trim();
+    const action = String(req.params.action || '').trim().toLowerCase();
+    if (!ALLOWED_SYSTEMD_UNITS.has(unit) || !ALLOWED_SYSTEMD_ACTIONS.has(action)) {
+      res.status(400).json({ error: 'Disallowed service unit or action' });
+      return;
+    }
+
+    logActivity(`Requested systemd ${action} on ${unit}`, action === 'stop' ? 'warn' : 'info');
+
+    // If restarting ourselves, respond 202 before issuing the restart so the HTTP call finishes cleanly
+    if (unit === 'stremio-doc-addon.service' && (action === 'restart' || action === 'stop')) {
+      res.status(202).json({ ok: true, scheduled: true, unit, action });
+      setTimeout(() => {
+        spawn('systemctl', ['--user', action, unit], { detached: true, stdio: 'ignore' }).unref();
+      }, 250);
+      return;
+    }
+
+    try {
+      await execFileAsync('systemctl', ['--user', action, unit], { timeout: 10000 });
+      const state = await querySystemdUnit(unit);
+      res.json({ ok: true, service: state });
+    } catch (err) {
+      res.status(500).json({ error: err.stderr || err.message });
+    }
+  });
+
+  router.get('/api/services/:unit/logs', apiReadGuard, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const unit = String(req.params.unit || '').trim();
+    if (!ALLOWED_SYSTEMD_UNITS.has(unit)) {
+      res.status(400).json({ error: 'Disallowed service unit' });
+      return;
+    }
+    const lines = Math.max(10, Math.min(300, Number.parseInt(req.query.lines, 10) || 80));
+    try {
+      const { stdout } = await execFileAsync(
+        'journalctl',
+        ['--user', '-u', unit, '-n', String(lines), '--no-pager', '-o', 'short-iso'],
+        { timeout: 5000 }
+      );
+      res.json({ unit, lines: stdout.split(/\r?\n/).filter(Boolean) });
+    } catch (err) {
+      res.status(500).json({ error: err.message, lines: [] });
+    }
+  });
+
+  router.post('/api/health/run', controlGuard, async (req, res) => {
+    try {
+      const scriptPath = path.join(config.rootDir, 'scripts', 'health-check.js');
+      await execFileAsync(process.execPath, [scriptPath], { cwd: config.rootDir, timeout: 15000 });
+      const fresh = readHealth ? readHealth() : null;
+      logActivity(`Ran on-demand health check (${fresh?.overall || 'ok'})`, fresh?.overall === 'ok' ? 'ok' : 'warn');
+      res.json({ ok: true, health: fresh });
+    } catch (err) {
+      const fresh = readHealth ? readHealth() : null;
+      res.status(200).json({ ok: false, error: err.message, health: fresh });
+    }
+  });
+
+  // ---- 7. NATIVE LOCAL PLAYER LAUNCHER (MPV / VLC) ----
+  router.post('/api/play-external', controlGuard, (req, res) => {
+    const player = String(req.body?.player || 'mpv').toLowerCase();
+    if (player !== 'mpv' && player !== 'vlc') {
+      res.status(400).json({ error: 'Only mpv and vlc are supported' });
+      return;
+    }
+    const kind = String(req.body?.kind || '').toLowerCase();
+    const rawId = String(req.body?.id || '').trim();
+    if (!rawId) {
+      res.status(400).json({ error: 'id is required' });
+      return;
+    }
+
+    const pass = encodeURIComponent(config.adminToken || 'local');
+    const localBase = `http://127.0.0.1:${config.port}`;
+    let streamUrl = null;
+    let title = 'Doc M3U IPTV';
+
+    if (kind === 'live') {
+      const sid = Number.parseInt(rawId, 10);
+      const src = Number.isInteger(sid) ? repo.getSourceById(sid) : null;
+      if (!src) { res.status(404).json({ error: 'Live source not found' }); return; }
+      streamUrl = `${localBase}/live/local/${pass}/${src.id}.m3u8`;
+      title = src.raw_name || 'Live TV';
+    } else if (kind === 'movie' && vod) {
+      const movie = vod.getMovie(rawId);
+      if (!movie) { res.status(404).json({ error: 'Movie not found' }); return; }
+      streamUrl = `${localBase}/movie/local/${pass}/${encodeURIComponent(movie.id)}.mp4`;
+      title = movie.name || 'Movie';
+    } else if (kind === 'episode' && vod) {
+      const ext = rawId.includes('_') ? rawId.split('_').pop() : 'mp4';
+      const safeExt = /^[a-z0-9]{2,5}$/i.test(ext) ? ext : 'mp4';
+      streamUrl = `${localBase}/series/local/${pass}/${encodeURIComponent(rawId)}.${safeExt}`;
+      title = String(req.body?.title || 'Episode').slice(0, 100);
+    } else {
+      res.status(400).json({ error: 'Invalid kind (live, movie, episode)' });
+      return;
+    }
+
+    const args = player === 'mpv'
+      ? [`--force-media-title=${title}`, '--hwdec=auto-safe', streamUrl]
+      : ['--meta-title', title, streamUrl];
+
+    try {
+      const child = spawn(player, args, {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env
+      });
+      child.unref();
+      logActivity(`Launched ${player.toUpperCase()} for "${title}"`, 'ok');
+      res.json({ ok: true, player, title });
+    } catch (err) {
+      res.status(500).json({ error: `Could not launch ${player}: ${err.message}` });
+    }
+  });
+
+  return router;
+}

@@ -1,0 +1,341 @@
+export type TabId =
+  | 'overview'
+  | 'analytics'
+  | 'livetv'
+  | 'vod'
+  | 'sources'
+  | 'portals'
+  | 'docs'
+  | 'scans'
+  | 'services'
+  | 'clients'
+  | 'settings';
+
+export interface SummaryCounts {
+  total_sources: number;
+  active_sources: number;
+  active_channels: number;
+  playable_sources: number;
+  valid_media_sources: number;
+  iptv_playlists: number;
+  dead_sources: number;
+  hidden_channels?: number;
+}
+
+export interface ScanProgress {
+  running: boolean;
+  phase: string;
+  scanId?: number;
+  tested?: number;
+  total?: number;
+  playable?: number;
+  dead?: number;
+  validMedia?: number;
+  linksPerSec?: number;
+  startedAt?: string;
+}
+
+export interface SmartInsight {
+  severity: 'ok' | 'info' | 'warn' | 'critical';
+  title: string;
+  detail: string;
+  action?: {
+    type: string;
+    label: string;
+    tab?: string;
+    stage?: string;
+    activeOnly?: boolean;
+  };
+}
+
+export interface ScanRecord {
+  id: number;
+  trigger: string;
+  status: string;
+  started_at: string;
+  finished_at?: string;
+  tested_urls?: number;
+  playable_count?: number;
+  media_count?: number;
+  dead_count?: number;
+  links_per_sec?: number;
+  el_delay_p99_ms?: number;
+  notes?: string;
+  expansion_diagnostics?: string;
+}
+
+export interface ProviderBreakdownItem {
+  provider: string;
+  active_channels: number;
+  active_sources: number;
+  total_sources: number;
+}
+
+export interface HostStatItem {
+  hostname: string;
+  total_requests: number;
+  success_count: number;
+  timeouts: number;
+  rate_limited_429: number;
+  conn_resets: number;
+  avg_latency_ms?: number;
+}
+
+export interface ActivityEntry {
+  id?: number;
+  ts: string;
+  level: 'ok' | 'info' | 'warn' | 'bad';
+  message: string;
+}
+
+export interface HealthCheck {
+  name: string;
+  ok: boolean;
+  detail?: string;
+  latencyMs?: number;
+}
+
+export interface HealthReport {
+  overall: 'ok' | 'degraded' | 'down' | string;
+  checkedAt?: string;
+  checks?: HealthCheck[];
+}
+
+export interface TunnelInfo {
+  host: string;
+  manifestUrl: string;
+  maskedUrl: string;
+}
+
+export interface StatusResponse {
+  counts: SummaryCounts;
+  progress: ScanProgress;
+  recentScans: ScanRecord[];
+  providerBreakdown: ProviderBreakdownItem[];
+  hostStats: HostStatItem[];
+  vod: {
+    movies: number;
+    series: number;
+    adultMovies: number;
+    adultSeries: number;
+    portals: number;
+    generatedAt: string | null;
+    lastLoadedAt: string | null;
+    portalTelemetry: Array<{
+      host: string;
+      kbPerSec: number | null;
+      maxConnections: number | null;
+      activeCons: number | null;
+      expDate: string | null;
+      status: string | null;
+    }>;
+  };
+  surfacing: {
+    catalogCount: number;
+    liveChannels: number;
+    liveStreams: number;
+    movies: number;
+    series: number;
+    nsfwMovies: number;
+    nsfwSeries: number;
+    totalItems: number;
+  };
+  health: HealthReport | null;
+  tunnel: TunnelInfo | null;
+  insights: SmartInsight[];
+  activity: ActivityEntry[];
+  config: Record<string, unknown>;
+}
+
+export interface TelemetryChartsResponse {
+  scanHistory: Array<{
+    id: number;
+    trigger: string;
+    status: string;
+    startedAt: string;
+    tested: number;
+    playable: number;
+    dead: number;
+    media: number;
+    linksPerSec: number;
+    elDelayP99Ms: number;
+    successRate: number;
+  }>;
+  funnel: {
+    total: number;
+    reachablePlus: number;
+    playlists: number;
+    validMediaPlus: number;
+    playable: number;
+    active: number;
+    dead: number;
+    filteredOut: number;
+  };
+  qualities: Array<{ label?: string; quality?: string; count: number }>;
+  videoCodecs: Array<{ label?: string; codec?: string; count: number }>;
+  protocols: Array<{ label?: string; protocol?: string; count: number }>;
+  topErrors: Array<{ error: string; count: number }>;
+  topLiveGenres: Array<{ genre: string; channels?: number; streams?: number; count?: number }>;
+  vodTopMovieGenres: Array<{ genre: string; count: number }>;
+  vodTopSeriesGenres: Array<{ genre: string; count: number }>;
+  portalScatter: Array<{
+    id: string;
+    host: string;
+    kbPerSec: number;
+    activeCons: number;
+    maxConnections: number;
+    status: string;
+    expDate: string | null;
+  }>;
+  hostReliability: Array<{
+    hostname: string;
+    totalRequests: number;
+    successCount: number;
+    successRate: number;
+    timeouts: number;
+    rateLimited: number;
+    connResets: number;
+    avgLatencyMs: number;
+  }>;
+  topology: {
+    liveChannels: number;
+    liveStreams: number;
+    totalSources: number;
+    movies: number;
+    series: number;
+    vodPortals: number;
+    scannerRunning: boolean;
+    relayEnabled: boolean;
+    epgEnabled: boolean;
+    proxyOk: boolean | null;
+    tunnelOk: boolean;
+    tunnelHost: string | null;
+    kodiZipReady: boolean;
+  };
+}
+
+export interface SseTickPayload {
+  ts: number;
+  progress: ScanProgress;
+  counts: SummaryCounts;
+  vod: {
+    movies: number;
+    series: number;
+    adultMovies: number;
+    adultSeries: number;
+    portals: number;
+  };
+  docCleanJob: DocCleanJob | null;
+  vodImportJob: {
+    running: boolean;
+    mode: string | null;
+    startedAt: string | null;
+    finishedAt: string | null;
+    exitCode: number | null;
+    tail: string[];
+  };
+  health: HealthReport | null;
+}
+
+export interface DocCleanJob {
+  running: boolean;
+  inputFile: string | null;
+  format: string;
+  startedAt: string | null;
+  progress: { phase?: string; tested?: number; total?: number; playable?: number } | null;
+  lastResult: {
+    outputFile?: string;
+    inputFile?: string;
+    totalExtracted?: number;
+    playableCount?: number;
+    channelsCount?: number;
+  } | null;
+  lastError: string | null;
+}
+
+export interface ChannelItem {
+  id: string;
+  name: string;
+  genre: string;
+  logo?: string | null;
+  is_favorite?: number;
+  is_hidden?: number;
+  stream_count?: number;
+  best_source_id?: number;
+  best_resolution?: string | null;
+  best_codec?: string | null;
+  best_protocol?: string | null;
+  best_latency_ms?: number | null;
+  best_score?: number | null;
+}
+
+export interface GroupStat {
+  group_name: string;
+  channel_count: number;
+  hidden_count: number;
+  is_hidden: boolean;
+}
+
+export interface VodItem {
+  id: string;
+  kind: 'movie' | 'series';
+  name: string;
+  group: string;
+  poster: string | null;
+  year: string | number | null;
+  rating: string | number | null;
+  isAdult: boolean;
+}
+
+export interface SourceItem {
+  id: number;
+  raw_name: string;
+  group_title?: string;
+  url: string;
+  masked_url: string;
+  stage: string;
+  source_type?: string;
+  origin_type?: string;
+  is_active: number;
+  resolution?: string | null;
+  video_codec?: string | null;
+  audio_codec?: string | null;
+  latency_ms?: number | null;
+  last_error?: string | null;
+  last_checked_at?: string | null;
+  grace_until?: string | null;
+}
+
+export interface PortalEntry {
+  id: string;
+  host: string;
+  maskedUrl: string;
+  inCache: boolean;
+  kbPerSec: number | null;
+  activeCons: number | null;
+  maxConnections: number | null;
+  status: string | null;
+  expDate: string | null;
+}
+
+export interface SystemdServiceInfo {
+  unit: string;
+  available: boolean;
+  loadState?: string;
+  activeState: string;
+  subState: string;
+  pid?: number;
+  memoryBytes?: number | null;
+  activeSince?: string | null;
+  nextElapse?: string | null;
+  error?: string;
+}
+
+export interface SettingsSchemaField {
+  type: 'int' | 'bool' | 'enum' | 'list';
+  min?: number;
+  max?: number;
+  values?: string[];
+  envKey: string;
+  label: string;
+}

@@ -15,7 +15,7 @@ export function createApp({ repo, config, scanner = null, dashboardRouter = null
   const defaultJson = express.json({ limit: '64kb' });
   const uploadJson = express.json({ limit: '16mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/doc/scan-to-working') {
+    if (req.path === '/api/doc/scan-to-working' || req.path === '/api/doc/upload') {
       return uploadJson(req, res, next);
     }
     return defaultJson(req, res, next);

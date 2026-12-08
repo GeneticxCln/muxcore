@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -55,7 +56,7 @@ export function loadConfig(env = process.env) {
     ? minServeStageRaw
     : 'playable';
 
-  return {
+  const cfg = {
     rootDir: ROOT_DIR,
     docDir,
     workingDocsDir: path.resolve(docDir, env.WORKING_DOCS_SUBDIR || 'working'),
@@ -75,7 +76,7 @@ export function loadConfig(env = process.env) {
     // Grouping & Stremio
     addonId: env.ADDON_ID || 'local.doc.iptv.addon',
     addonName: env.ADDON_NAME || 'Doc M3U IPTV',
-    addonVersion: '1.0.0',
+    addonVersion: '2.0.0',
     idPrefix: env.ID_PREFIX || 'docsrc_',
     groupingMode,
     catalogPageSize: parseIntClamped(env.CATALOG_PAGE_SIZE, 100, 10, 200),
@@ -150,4 +151,30 @@ export function loadConfig(env = process.env) {
     smartStartupScan: parseBool(env.SMART_STARTUP_SCAN, true),
     skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false)
   };
+
+  // Merge user-saved Control Center overrides from data/settings.json (when not running in-memory tests)
+  if (dbPath !== ':memory:') {
+    const settingsFile = path.join(dataDir, 'settings.json');
+    try {
+      if (fs.existsSync(settingsFile)) {
+        const saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+        if (saved && typeof saved === 'object') {
+          const overrideKeys = [
+            'minLiveHeight', 'requireVideoStream', 'filterPromoDividers', 'filterVodInLiveTv',
+            'xtreamPreferHls', 'enableEpg', 'enableStreamRelay', 'relayMaxConcurrent',
+            'relayProxyHlsSegments', 'vodMinSpeedKbps', 'vodIncludeLanguages', 'vodExcludeLanguages',
+            'groupingMode', 'httpConcurrency', 'playbackConcurrency', 'scanIntervalMinutes',
+            'smartStartupScan', 'autoRegenerateDoc', 'autoGenerateWorkingDocs'
+          ];
+          for (const k of overrideKeys) {
+            if (saved[k] !== undefined) cfg[k] = saved[k];
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed settings.json
+    }
+  }
+
+  return cfg;
 }
