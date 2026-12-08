@@ -11,6 +11,9 @@ import { XmltvService } from '../src/checker/xmltvService.js';
 import { createDashboardRouter } from '../src/server/dashboardRoutes.js';
 import { createApp } from '../src/server/index.js';
 import { SourceScanner } from '../src/checker/scanner.js';
+import { computeHealthScores, detectLabelMismatch } from '../src/checker/diagnostics.js';
+import { probeHttpStages } from '../src/checker/httpStages.js';
+import { HostLimiter } from '../src/checker/hostLimiter.js';
 
 describe('Full Project Refinements & New Operator API Tests', () => {
   it('Smart Scan (manual + includeRecentlyDead: false) skips recently dead URLs while Deep Scan re-tests them', async () => {
@@ -224,6 +227,160 @@ describe('Full Project Refinements & New Operator API Tests', () => {
       server.close();
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports Live TV quick filters (minHeight/multiMirror/hasEpg), inline EPG Now/Next, bulk channel actions, and /api/epg/search', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-v24-'));
+    const db = openDatabase(path.join(tmpDir, 'test.sqlite'));
+    const config = {
+      ...loadConfig(),
+      dataDir: tmpDir,
+      docDir: path.join(tmpDir, 'doc'),
+      workingDocDir: path.join(tmpDir, 'working'),
+      adminToken: '',
+      enableEpg: true
+    };
+    const repo = new AddonRepository(db, config);
+    const dashboardRouter = createDashboardRouter({ repo, scanner: null, config });
+    const app = createApp({ repo, config, dashboardRouter });
+    const server = http.createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+
+    try {
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const nowMs = Date.now();
+
+      const saved = repo.upsertChannelsAndSourcesBatch([
+        {
+          channelId: 'ch-hd', canonicalKey: 'sports4k', displayName: 'Sports 4K', groupName: 'Sports', logoUrl: null,
+          url: 'http://example.com/s1.m3u8', originType: 'local_doc', parentSourceId: null, sourceFile: 'tv.txt',
+          rawName: 'Sports 4K M1', rawGroup: 'Sports', rawTvgId: 'sports.4k', rawTvgName: null, rawLogo: null, headers: null
+        },
+        {
+          channelId: 'ch-hd', canonicalKey: 'sports4k', displayName: 'Sports 4K', groupName: 'Sports', logoUrl: null,
+          url: 'http://example.com/s2.m3u8', originType: 'local_doc', parentSourceId: null, sourceFile: 'tv.txt',
+          rawName: 'Sports 4K M2', rawGroup: 'Sports', rawTvgId: 'sports.4k', rawTvgName: null, rawLogo: null, headers: null
+        },
+        {
+          channelId: 'ch-sd', canonicalKey: 'localnewssd', displayName: 'Local News SD', groupName: 'News', logoUrl: null,
+          url: 'http://example.com/sd.m3u8', originType: 'local_doc', parentSourceId: null, sourceFile: 'tv.txt',
+          rawName: 'Local News SD', rawGroup: 'News', rawTvgId: null, rawTvgName: null, rawLogo: null, headers: null
+        }
+      ]);
+      db.prepare(`UPDATE channels SET epg_tvg_id = 'sports.4k' WHERE id = 'ch-hd'`).run();
+      db.prepare(`UPDATE sources SET is_active = 1, stage = 'playable', resolution = '1920x1080', video_codec = 'h264', source_type = 'hls' WHERE id = ?`).run(saved[0].sourceId);
+      db.prepare(`UPDATE sources SET is_active = 1, stage = 'playable', resolution = '1280x720', video_codec = 'h264', source_type = 'hls' WHERE id = ?`).run(saved[1].sourceId);
+      db.prepare(`UPDATE sources SET is_active = 1, stage = 'playable', resolution = '854x480', video_codec = 'h264', source_type = 'hls' WHERE id = ?`).run(saved[2].sourceId);
+
+      const xmlSrc = repo.addXmltvSource({ name: 'Test Guide', url: 'https://example.com/epg.xml' });
+      repo.replaceXmltvPrograms(xmlSrc.id, [
+        {
+          channelKey: 'sports',
+          channelName: 'Sports 4K',
+          title: 'Champions League Final',
+          description: 'Live football match',
+          category: 'Sports',
+          startMs: nowMs - 600000,
+          endMs: nowMs + 3000000
+        }
+      ]);
+
+      // Inline EPG + quick filters
+      const hdRes = await (await fetch(`${base}/api/channels?minHeight=1080&multiMirror=1&hasEpg=1`)).json();
+      assert.equal(hdRes.total, 1);
+      assert.equal(hdRes.items[0].id, 'ch-hd');
+      assert.equal(hdRes.items[0].epgNow.title, 'Champions League Final');
+
+      // Cross-channel EPG search
+      const searchRes = await (await fetch(`${base}/api/epg/search?q=Champions`)).json();
+      assert.equal(searchRes.items.length, 1);
+      assert.equal(searchRes.items[0].channelId, 'ch-hd');
+      assert.equal(searchRes.items[0].isLive, true);
+
+      // Bulk channel favorite + set_group
+      const bulkFav = await fetch(`${base}/api/channels/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'favorite', channelIds: ['ch-hd', 'ch-sd'] })
+      });
+      assert.equal(bulkFav.status, 200);
+      assert.equal((await bulkFav.json()).updated, 2);
+
+      const bulkMove = await fetch(`${base}/api/channels/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_group', channelIds: ['ch-sd'], group: 'Featured' })
+      });
+      assert.equal(bulkMove.status, 200);
+      assert.equal((await bulkMove.json()).updated, 1);
+
+      const movedRow = db.prepare(`SELECT group_name FROM channels WHERE id = 'ch-sd'`).get();
+      assert.equal(movedRow.group_name, 'Featured');
+
+      // Label mismatch detection on Sports 4K (actual 1080p)
+      assert.equal(hdRes.items[0].labelMismatch, 'Claims 4K · Actual 1080p');
+      assert.equal(detectLabelMismatch('Movie FHD', '854x480'), 'Claims FHD · Actual 480p');
+      assert.equal(detectLabelMismatch('Movie FHD', '1920x1080'), null);
+
+      // Exports: filtered M3U, CSV, JSON
+      const m3uSel = await (await fetch(`${base}/api/export/m3u?ids=ch-hd`)).text();
+      assert.match(m3uSel, /Sports 4K/);
+      assert.doesNotMatch(m3uSel, /Local News SD/);
+
+      const csvRes = await fetch(`${base}/api/export/csv?ids=ch-hd`);
+      assert.equal(csvRes.status, 200);
+      const csvText = await csvRes.text();
+      assert.match(csvText, /channel_id,channel_name/);
+      assert.match(csvText, /Claims 4K/);
+
+      const jsonRes = await (await fetch(`${base}/api/export/json?ids=ch-hd&onePerChannel=1`)).json();
+      assert.equal(jsonRes.total, 1);
+      assert.equal(jsonRes.channels[0].labelMismatch, 'Claims 4K · Actual 1080p');
+
+      // 0-10 Provider & Group Health Scorecard
+      const chartsRes = await (await fetch(`${base}/api/telemetry/charts`)).json();
+      assert.ok(Array.isArray(chartsRes.providerScores));
+      assert.ok(chartsRes.providerScores.length >= 1);
+      assert.ok(chartsRes.providerScores[0].score > 0 && chartsRes.providerScores[0].score <= 10);
+      const manualScore = computeHealthScores([
+        { url: 'http://a.test/1', is_active: 1, stage: 'playable', resolution: '1920x1080', video_codec: 'hevc', latency_ms: 120, group_name: 'Sports', display_name: 'ESPN HD' },
+        { url: 'http://a.test/2', is_active: 1, stage: 'playable', resolution: '1920x1080', video_codec: 'hevc', latency_ms: 140, group_name: 'Sports', display_name: 'Sky HD' }
+      ]);
+      assert.equal(manualScore.providerScores[0].grade, 'A+');
+    } finally {
+      server.close();
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies HTTP 451 geoblock and HLS SAMPLE-AES DRM streams distinctly', async () => {
+    const mock = http.createServer((req, res) => {
+      if (req.url === '/geo') {
+        res.writeHead(451, { 'Content-Type': 'text/plain' });
+        res.end('Unavailable for legal reasons');
+        return;
+      }
+      if (req.url === '/drm.m3u8') {
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+        res.end('#EXTM3U\n#EXT-X-VERSION:5\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay"\n#EXTINF:6,\nseg1.ts\n');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => mock.listen(0, '127.0.0.1', r));
+    const port = mock.address().port;
+    const cfg = { ...loadConfig(), allowPrivateHosts: true, httpTimeoutMs: 3000 };
+    const limiter = new HostLimiter(cfg);
+    try {
+      const geo = await probeHttpStages({ id: 1, url: `http://127.0.0.1:${port}/geo` }, cfg, limiter, { allowPrivateHosts: true });
+      assert.match(geo.error, /Geoblocked/i);
+      const drm = await probeHttpStages({ id: 2, url: `http://127.0.0.1:${port}/drm.m3u8` }, cfg, limiter, { allowPrivateHosts: true });
+      assert.match(drm.error, /DRM protected/i);
+    } finally {
+      mock.close();
     }
   });
 });

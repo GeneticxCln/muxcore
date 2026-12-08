@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyRound, X } from 'lucide-react';
+import { FileText, History, KeyRound, Sliders, X } from 'lucide-react';
 import type { StatusResponse, TabId, TelemetryChartsResponse } from './types';
 import {
   apiFetch,
@@ -11,10 +11,12 @@ import {
   setStoredToken,
   useLiveEvents
 } from './lib/api';
+import { useUiPreferences } from './lib/preferences';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { HlsPreviewModal, type PreviewTarget } from './components/HlsPreviewModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { ConfirmDialogHost, confirmAction } from './components/ConfirmModal';
 import { ToastStack, type ToastItem } from './components/ToastStack';
 import { OverviewView } from './views/OverviewView';
@@ -59,7 +61,9 @@ export function App() {
     () => localStorage.getItem('doc_iptv_sidebar_collapsed') === '1'
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
+  useUiPreferences();
   const [sourceFilter, setSourceFilter] = useState<{ stage?: string; activeOnly?: boolean; errorFilter?: string } | undefined>();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
@@ -71,6 +75,7 @@ export function App() {
   const closePreview = useCallback(() => setPreviewTarget(null), []);
   const prevRunningRef = useRef<boolean>(false);
   const toastHoverRef = useRef<boolean>(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -96,6 +101,7 @@ export function App() {
     if (window.location.hash !== `#${tab}`) {
       window.history.replaceState(null, '', `#${tab}`);
     }
+    scrollContainerRef.current?.scrollTo({ top: 0 });
   }, []);
 
   useEffect(() => {
@@ -109,6 +115,18 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) {
+        return;
+      }
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setPaletteOpen(true);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -199,6 +217,24 @@ export function App() {
     try {
       await apiFetch('/api/scan/abort', { method: 'POST' });
       toast('Abort requested for active scan', 'warn');
+    } catch (err) {
+      toast((err as Error).message, 'bad');
+    }
+  }, [toast]);
+
+  const pauseScan = useCallback(async () => {
+    try {
+      await apiFetch('/api/scan/pause', { method: 'POST' });
+      toast('Paused verification scan', 'info');
+    } catch (err) {
+      toast((err as Error).message, 'bad');
+    }
+  }, [toast]);
+
+  const resumeScan = useCallback(async () => {
+    try {
+      await apiFetch('/api/scan/resume', { method: 'POST' });
+      toast('Resumed verification scan', 'ok');
     } catch (err) {
       toast((err as Error).message, 'bad');
     }
@@ -345,7 +381,7 @@ export function App() {
   }, []);
 
   return (
-    <div className="min-h-screen flex bg-black text-zinc-100 overflow-x-hidden">
+    <div className="h-screen overflow-hidden flex bg-black text-zinc-100">
       <Sidebar
         activeTab={activeTab}
         onSelect={navigate}
@@ -359,7 +395,7 @@ export function App() {
         onToast={toast}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
         <Topbar
           activeTab={activeTab}
           progress={tick?.progress || status?.progress || null}
@@ -367,18 +403,50 @@ export function App() {
           onNavigate={navigate}
           onOpenMobile={() => setMobileOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenTokenModal={() => setTokenModalOpen(true)}
           onTriggerScan={triggerScan}
+          onPauseScan={pauseScan}
+          onResumeScan={resumeScan}
           onAbortScan={abortScan}
         />
 
-        <main key={activeTab} className="flex-1 p-4 lg:p-6 max-w-[1680px] w-full mx-auto animate-view-enter">
+        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden">
+          <main key={activeTab} className="p-4 lg:p-6 max-w-[1680px] w-full mx-auto animate-view-enter">
+          {(activeTab === 'sources' || activeTab === 'docs' || activeTab === 'scans') && (
+            <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#06070b] p-1.5">
+              {(
+                [
+                  { id: 'sources' as TabId, label: 'Sources & Probe Lab', icon: Sliders },
+                  { id: 'docs' as TabId, label: 'Doc Cleaner & Files', icon: FileText },
+                  { id: 'scans' as TabId, label: 'Scans & Expansion', icon: History }
+                ]
+              ).map((sub) => {
+                const SubIcon = sub.icon;
+                const active = activeTab === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    onClick={() => navigate(sub.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      active ? 'accent-bg text-black' : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                    }`}
+                  >
+                    <SubIcon className="w-3.5 h-3.5" />
+                    {sub.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <OverviewView
               status={status}
               charts={charts}
               relay={tick?.relay || null}
               onNavigate={navigate}
+              onPreview={setPreviewTarget}
               onInsightAction={handleInsightAction}
               onErrorClick={handleErrorClick}
               onToast={toast}
@@ -408,7 +476,8 @@ export function App() {
           {activeTab === 'settings' && (
             <SettingsView sseTick={tick} onToast={toast} onRefreshGlobal={fetchGlobal} />
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       {/* Modals */}
@@ -419,7 +488,13 @@ export function App() {
         onAction={handlePaletteAction}
         onPreview={setPreviewTarget}
       />
-      <HlsPreviewModal target={previewTarget} onClose={closePreview} onToast={toast} />
+      <HlsPreviewModal
+        target={previewTarget}
+        onSelectTarget={setPreviewTarget}
+        onClose={closePreview}
+        onToast={toast}
+      />
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <ConfirmDialogHost />
 
       {tokenModalOpen && (

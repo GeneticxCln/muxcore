@@ -81,8 +81,11 @@ export class SourceScanner {
 
     this.inFlightPromise = null;
     this._aborted = false;
+    this._paused = false;
+    this._pauseWaiters = [];
     this.liveProgress = {
       running: false,
+      paused: false,
       scanId: null,
       phase: 'idle',
       totalQueued: 0,
@@ -101,18 +104,55 @@ export class SourceScanner {
     const tested = p.httpCompleted || 0;
     const total = p.totalQueued || 0;
     const playable = p.playableFound || 0;
+    const linksPerSec = p.running && !this._paused && elapsedSec > 0 ? Number((tested / elapsedSec).toFixed(1)) : 0;
+    const remaining = Math.max(0, total - tested);
+    const etaSec =
+      p.running && !this._paused && tested >= 3 && remaining > 0 && linksPerSec > 0
+        ? Math.max(1, Math.round(remaining / linksPerSec))
+        : null;
     return {
       ...p,
+      paused: Boolean(this._paused && p.running),
       tested,
       total,
       playable,
       dead: Math.max(0, tested - playable),
-      linksPerSec: p.running && elapsedSec > 0 ? Number((tested / elapsedSec).toFixed(1)) : 0
+      linksPerSec,
+      etaSec
     };
+  }
+
+  _wakePauseWaiters() {
+    const waiters = this._pauseWaiters.splice(0, this._pauseWaiters.length);
+    for (const resolve of waiters) resolve();
+  }
+
+  async _waitWhilePaused() {
+    while (this._paused && !this._aborted) {
+      await new Promise((resolve) => this._pauseWaiters.push(resolve));
+    }
+  }
+
+  pause() {
+    if (!this.liveProgress.running) return false;
+    this._paused = true;
+    this.liveProgress.paused = true;
+    return true;
+  }
+
+  resume() {
+    if (!this._paused) return false;
+    this._paused = false;
+    this.liveProgress.paused = false;
+    this._wakePauseWaiters();
+    return true;
   }
 
   abort() {
     this._aborted = true;
+    this._paused = false;
+    this.liveProgress.paused = false;
+    this._wakePauseWaiters();
   }
 
   async runScan({ trigger = 'manual', includeRecentlyDead = undefined, onlyNew = false } = {}) {
@@ -121,8 +161,11 @@ export class SourceScanner {
     }
 
     this._aborted = false;
+    this._paused = false;
     this.inFlightPromise = this._executeScan({ trigger, includeRecentlyDead, onlyNew })
       .finally(() => {
+        this._paused = false;
+        this._wakePauseWaiters();
         this.inFlightPromise = null;
       });
 
@@ -303,6 +346,8 @@ export class SourceScanner {
       let httpCursor = 0;
       const runHttpWorker = async () => {
         while (!this._aborted) {
+          await this._waitWhilePaused();
+          if (this._aborted) break;
           const idx = httpCursor;
           if (idx >= httpQueue.length) break;
           httpCursor += 1;
@@ -576,6 +621,8 @@ export class SourceScanner {
       let pbCursor = 0;
       const runPlaybackWorker = async () => {
         while (!this._aborted) {
+          await this._waitWhilePaused();
+          if (this._aborted) break;
           const idx = pbCursor;
           if (idx >= playbackQueue.length) break;
           pbCursor += 1;

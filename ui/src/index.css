@@ -1,8 +1,38 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  :root,
+  :root[data-accent="sky"] {
     color-scheme: dark;
+    --accent: #38bdf8;
+    --accent-strong: #0ea5e9;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --accent-border: rgba(56, 189, 248, 0.35);
+    --accent-glow: rgba(56, 189, 248, 0.18);
+  }
+
+  :root[data-accent="emerald"] {
+    --accent: #34d399;
+    --accent-strong: #10b981;
+    --accent-soft: rgba(52, 211, 153, 0.14);
+    --accent-border: rgba(52, 211, 153, 0.35);
+    --accent-glow: rgba(52, 211, 153, 0.18);
+  }
+
+  :root[data-accent="violet"] {
+    --accent: #a78bfa;
+    --accent-strong: #8b5cf6;
+    --accent-soft: rgba(167, 139, 250, 0.14);
+    --accent-border: rgba(167, 139, 250, 0.35);
+    --accent-glow: rgba(167, 139, 250, 0.18);
+  }
+
+  :root[data-accent="amber"] {
+    --accent: #fbbf24;
+    --accent-strong: #f59e0b;
+    --accent-soft: rgba(251, 191, 36, 0.14);
+    --accent-border: rgba(251, 191, 36, 0.35);
+    --accent-glow: rgba(251, 191, 36, 0.18);
   }
 
   html,
@@ -24,9 +54,23 @@
   }
 
   ::selection {
-    background-color: rgba(56, 189, 248, 0.28);
+    background-color: var(--accent-soft);
     color: #ffffff;
   }
+}
+
+/* Accent helpers */
+.accent-text {
+  color: var(--accent);
+}
+.accent-bg {
+  background-color: var(--accent-strong);
+}
+.accent-soft-bg {
+  background-color: var(--accent-soft);
+}
+.accent-border {
+  border-color: var(--accent-border);
 }
 
 /* OLED elevated card surface with crisp top hairline specular highlight */
@@ -40,10 +84,29 @@
 }
 
 .oled-card-interactive:hover {
-  border-color: rgba(56, 189, 248, 0.35);
+  border-color: var(--accent-border);
   box-shadow:
-    inset 0 1px 0 rgba(56, 189, 248, 0.14),
-    0 12px 28px -12px rgba(56, 189, 248, 0.18);
+    inset 0 1px 0 var(--accent-soft),
+    0 12px 28px -12px var(--accent-glow);
+}
+
+/* Compact density mode */
+html[data-density="compact"] main {
+  padding: 0.75rem 1rem;
+}
+@media (min-width: 1024px) {
+  html[data-density="compact"] main {
+    padding: 0.9rem 1.25rem;
+  }
+}
+html[data-density="compact"] .oled-card {
+  border-radius: 0.65rem;
+}
+html[data-density="compact"] .space-y-5 > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 0.85rem;
+}
+html[data-density="compact"] .space-y-4 > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 0.65rem;
 }
 
 .tabular-nums {
@@ -78,5 +141,5 @@
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #38bdf8;
+  background: var(--accent);
 }

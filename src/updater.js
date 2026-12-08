@@ -146,10 +146,11 @@ export class AutoUpdater {
       const apiUrl = `https://api.github.com/repos/${this.repo}/releases/latest`;
       const baseHeaders = {
         Accept: 'application/vnd.github+json',
-        'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}`
+        'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}`,
+        'Cache-Control': 'no-cache'
       };
 
-      let res = await this.fetchImpl(apiUrl, { headers: baseHeaders });
+      let res = await this.fetchImpl(apiUrl, { headers: baseHeaders, cache: 'no-store' });
       let usedAuth = false;
 
       // Private repos return 404/401 unauthenticated — transparently retry with GITHUB_TOKEN or local `gh auth token`
@@ -256,7 +257,7 @@ export class AutoUpdater {
     return buf;
   }
 
-  async applyUpdate({ skipRestart = false } = {}) {
+  async applyUpdate({ skipRestart = false, force = false } = {}) {
     if (this.state.updating) {
       throw new Error('An update is already in progress');
     }
@@ -272,7 +273,7 @@ export class AutoUpdater {
       if (!this.state.latestVersion || this.state.assets.length === 0) {
         await this.checkForUpdates({ allowAutoInstall: false });
       }
-      if (!this.state.updateAvailable) {
+      if (!force && !this.state.updateAvailable) {
         this.state.progress = null;
         return { ok: true, alreadyUpToDate: true, version: this.state.currentVersion };
       }
@@ -350,9 +351,10 @@ export class AutoUpdater {
         await execFileAsync('tar', ['--zstd', '-xf', desktopArchive, '-C', desktopExtract], { timeout: 60000 });
 
         const extractedSubdirs = fs.readdirSync(desktopExtract);
-        const extractedBin = extractedSubdirs
-          .map((d) => path.join(desktopExtract, d, 'doc-iptv-control-center'))
-          .find((p) => fs.existsSync(p));
+        const extractedBin = [
+          path.join(desktopExtract, 'doc-iptv-control-center'),
+          ...extractedSubdirs.map((d) => path.join(desktopExtract, d, 'doc-iptv-control-center'))
+        ].find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
 
         if (extractedBin) {
           for (const targetBin of desktopTargets) {
@@ -362,6 +364,12 @@ export class AutoUpdater {
             fs.renameSync(tmpDest, targetBin);
           }
           this._log(`Updated native desktop binary (${desktopTargets.length} location(s))`, 'ok');
+          if (fs.existsSync('/usr/bin/doc-iptv-control-center')) {
+            this._log(
+              'Note: /usr/bin/doc-iptv-control-center is system-installed (root-owned); update it via pacman -U if you launch from /usr/bin.',
+              'info'
+            );
+          }
         }
       }
 

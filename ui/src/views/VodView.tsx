@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Film, Play, Search, Tv, X } from 'lucide-react';
+import { Clock, Film, Play, Search, Tv, X } from 'lucide-react';
 import type { StatusResponse, VodItem } from '../types';
 import { apiFetch, fmtNum } from '../lib/api';
+import { clearRecentWatches, useRecentWatches } from '../lib/preferences';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
 import { PaginationBar } from '../components/PaginationBar';
 
@@ -45,6 +46,8 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [seriesModal, setSeriesModal] = useState<{ item: VodItem; loading: boolean; meta: SeriesMeta | null } | null>(null);
   const seriesReqIdRef = useRef(0);
+  const recentAll = useRecentWatches();
+  const recentVod = useMemo(() => recentAll.filter((r) => r.kind === 'movie' || r.kind === 'episode').slice(0, 8), [recentAll]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -165,6 +168,44 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
 
   return (
     <div className="space-y-4">
+      {/* Recently Watched VOD Rail */}
+      {recentVod.length > 0 && (
+        <section className="oled-card rounded-xl px-3.5 py-2.5">
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              <Clock className="w-3.5 h-3.5 text-sky-400" />
+              Continue Watching (VOD)
+            </div>
+            <button onClick={() => clearRecentWatches()} className="text-[10px] text-zinc-500 hover:text-zinc-300 cursor-pointer">
+              Clear
+            </button>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {recentVod.map((r) => (
+              <button
+                key={`${r.kind}-${r.id}`}
+                onClick={() =>
+                  onPreview({
+                    kind: r.kind,
+                    id: r.id,
+                    title: r.title,
+                    subtitle: r.subtitle,
+                    logo: r.logo
+                  })
+                }
+                className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-black/70 px-2.5 py-1.5 text-left hover:border-sky-400/45 hover:bg-sky-500/10 transition shrink-0 max-w-[230px] cursor-pointer group"
+              >
+                <Play className="w-3 h-3 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-sky-200">{r.title}</div>
+                  {r.subtitle && <div className="text-[10px] text-zinc-500 truncate">{r.subtitle}</div>}
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Sub-tabs + Search + Sort */}
       <div className="oled-card flex flex-wrap items-center gap-2.5 rounded-xl p-3">
         <div className="flex items-center gap-1 rounded-lg bg-black p-1 border border-white/[0.08]">
@@ -234,7 +275,13 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
       {loading ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-3">
           {Array.from({ length: 12 }).map((_, i) => (
-            <div key={i} className="oled-card aspect-[2/3] rounded-xl animate-pulse" />
+            <div key={i} className="oled-card rounded-xl overflow-hidden animate-pulse">
+              <div className="aspect-[2/3] bg-zinc-900/90" />
+              <div className="p-2.5 space-y-1.5">
+                <div className="h-3 w-3/4 rounded bg-zinc-800" />
+                <div className="h-2.5 w-1/2 rounded bg-zinc-900" />
+              </div>
+            </div>
           ))}
         </div>
       ) : displayItems.length === 0 ? (

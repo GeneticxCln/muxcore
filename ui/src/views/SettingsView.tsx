@@ -6,15 +6,18 @@ import {
   ChevronUp,
   Download,
   ExternalLink,
+  Palette,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
   ShieldCheck,
-  Terminal
+  Terminal,
+  Trash2
 } from 'lucide-react';
-import type { SettingsSchemaField, SseTickPayload, UpdaterStatus } from '../types';
+import type { SettingsSchemaField, SseTickPayload, UiAccent, UpdaterStatus } from '../types';
 import { apiFetch, fmtRelativeTime } from '../lib/api';
+import { clearRecentWatches, useUiPreferences } from '../lib/preferences';
 import { confirmAction } from '../components/ConfirmModal';
 
 interface SettingsViewProps {
@@ -89,6 +92,7 @@ function ScopeBadge({ scope }: { scope?: SettingsSchemaField['scope'] }) {
 }
 
 export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsViewProps) {
+  const [prefs, updatePrefs] = useUiPreferences();
   const [schema, setSchema] = useState<Record<string, SettingsSchemaField>>({});
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [savedOverrides, setSavedOverrides] = useState<Record<string, unknown>>({});
@@ -249,19 +253,21 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     }
   };
 
-  const applyUpdateNow = async () => {
+  const applyUpdateNow = async (force = false) => {
     const ok = await confirmAction({
-      title: `Install Update v${updater?.latestVersion || ''}?`,
+      title: force
+        ? `Reinstall Release v${updater?.latestVersion || updater?.currentVersion || ''}?`
+        : `Install Update v${updater?.latestVersion || ''}?`,
       message:
-        'Downloads the release archive, verifies SHA-256 checksums, applies the update safely without touching data/ or doc/, and restarts the service.',
-      confirmLabel: `Install v${updater?.latestVersion || 'Latest'}`,
+        'Downloads the release archive from GitHub Releases, verifies SHA-256 checksums, applies the update safely without touching data/ or doc/, and restarts the service.',
+      confirmLabel: force ? `Reinstall v${updater?.latestVersion || 'Latest'}` : `Install v${updater?.latestVersion || 'Latest'}`,
       tone: 'warn'
     });
     if (!ok) return;
     setApplyingUpdate(true);
     try {
-      await apiFetch('/api/updater/apply', { method: 'POST', json: {} });
-      onToast('Started SHA-256 verified update — service will restart automatically when complete', 'ok');
+      await apiFetch('/api/updater/apply', { method: 'POST', json: { force } });
+      onToast('Downloading & verifying SHA-256 release package…', 'info');
       loadUpdater();
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -286,8 +292,100 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   const isUpdating = Boolean(updater?.updating || sseTick?.updater?.updating || applyingUpdate);
   const isChecking = Boolean(updater?.checking || checkingUpdate);
 
+  // Live-poll updater progress & logs while an update is actively downloading/applying
+  useEffect(() => {
+    if (!isUpdating) return;
+    const id = window.setInterval(() => {
+      loadUpdater();
+    }, 1200);
+    return () => window.clearInterval(id);
+  }, [isUpdating, loadUpdater]);
+
   return (
     <div className="space-y-5">
+      {/* Appearance & Interface Preferences */}
+      <section className="oled-card rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Palette className="w-5 h-5 accent-text" />
+            <div>
+              <h2 className="text-sm font-bold text-zinc-100">Appearance &amp; Interface</h2>
+              <p className="text-xs text-zinc-400">
+                Customize OLED density, accent highlight color, pinned navigation tabs &amp; watch history
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {prefs.pinnedTabs.length > 0 && (
+              <button
+                onClick={() => {
+                  updatePrefs({ pinnedTabs: [] });
+                  onToast('Reset pinned sidebar tabs', 'ok');
+                }}
+                className="rounded-lg border border-white/[0.1] bg-black px-2.5 py-1.5 text-xs text-zinc-300 hover:text-zinc-100 cursor-pointer"
+              >
+                Reset Pinned Tabs ({prefs.pinnedTabs.length})
+              </button>
+            )}
+            <button
+              onClick={() => {
+                clearRecentWatches();
+                onToast('Cleared Recently Watched history', 'ok');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-black px-2.5 py-1.5 text-xs text-zinc-300 hover:text-rose-300 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Clear Watch History
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+          <div className="rounded-xl border border-white/[0.06] bg-black/50 p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-zinc-200">Layout Density</div>
+            <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-black p-1">
+              {(['comfortable', 'compact'] as const).map((d) => (
+                <button
+                  key={d}
+                  onClick={() => updatePrefs({ density: d })}
+                  className={`rounded-md px-3 py-1 text-xs font-semibold capitalize transition cursor-pointer ${
+                    prefs.density === d ? 'accent-bg text-black' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.06] bg-black/50 p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-zinc-200">Accent Preset</div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'sky', label: 'Sky', dot: '#38bdf8' },
+                  { id: 'emerald', label: 'Emerald', dot: '#34d399' },
+                  { id: 'violet', label: 'Violet', dot: '#a78bfa' },
+                  { id: 'amber', label: 'Amber', dot: '#fbbf24' }
+                ] as Array<{ id: UiAccent; label: string; dot: string }>
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  onClick={() => updatePrefs({ accent: preset.id })}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                    prefs.accent === preset.id
+                      ? 'accent-border accent-soft-bg text-zinc-100'
+                      : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: preset.dot }} />
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Software Updates & Auto-Updater Hero Panel */}
       <section className="oled-card rounded-xl p-5 space-y-4 border-sky-500/20">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -309,7 +407,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.3.0'}
+                  Current: v{updater?.currentVersion || '2.4.0'}
                 </span>
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
@@ -342,16 +440,26 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               {isChecking ? 'Checking…' : 'Check for Updates'}
             </button>
 
-            {updater?.updateAvailable && (
+            {updater?.updateAvailable ? (
               <button
-                onClick={applyUpdateNow}
+                onClick={() => applyUpdateNow(false)}
                 disabled={isUpdating}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-emerald-500 px-4 py-2 text-xs font-bold text-black hover:opacity-95 disabled:opacity-50 transition cursor-pointer shadow-lg shadow-sky-500/20"
               >
                 <Download className="w-3.5 h-3.5" />
                 {isUpdating ? 'Installing…' : `Install v${updater.latestVersion} Now`}
               </button>
-            )}
+            ) : updater?.latestVersion ? (
+              <button
+                onClick={() => applyUpdateNow(true)}
+                disabled={isUpdating || isChecking}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-black px-3 py-2 text-xs font-medium text-zinc-400 hover:border-sky-500/40 hover:text-sky-300 disabled:opacity-50 transition cursor-pointer"
+                title="Re-download and reinstall the latest GitHub Release"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Reinstall v{updater.latestVersion}
+              </button>
+            ) : null}
 
             {updater?.releaseUrl && (
               <a

@@ -1,6 +1,6 @@
 {
   "name": "stremio-doc-iptv-addon",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Self-hosted Stremio, Kodi & Xtream IPTV addon with OLED Control Center (Web + Tauri 2 Desktop), 4-stage stream verifier, SQLite FTS5 VOD, and signed failover relay",
   "type": "module",
   "main": "src/index.js",

@@ -1,19 +1,24 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Clock,
   Film,
   Globe,
   Info,
   Layers,
+  Play,
   Radio,
   ShieldCheck,
+  Star,
   Tv
 } from 'lucide-react';
-import type { RelayTelemetry, StatusResponse, TabId, TelemetryChartsResponse } from '../types';
-import { fmtNum, fmtRelativeTime } from '../lib/api';
+import type { ChannelItem, RelayTelemetry, StatusResponse, TabId, TelemetryChartsResponse } from '../types';
+import { apiFetch, avatarGradient, cleanDisplayName, fmtNum, fmtRelativeTime, makeInitials } from '../lib/api';
+import { useRecentWatches } from '../lib/preferences';
+import type { PreviewTarget } from '../components/HlsPreviewModal';
 import { TopologyDiagram } from '../components/TopologyDiagram';
 import { ActiveStreamsPanel } from '../components/ActiveStreamsPanel';
 import { EChart } from '../components/EChart';
@@ -23,6 +28,7 @@ interface OverviewViewProps {
   charts: TelemetryChartsResponse | null;
   relay: RelayTelemetry | null;
   onNavigate: (tab: TabId) => void;
+  onPreview: (target: PreviewTarget) => void;
   onInsightAction: (action: NonNullable<StatusResponse['insights'][number]['action']>) => void;
   onErrorClick: (errorText: string) => void;
   onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
@@ -33,6 +39,7 @@ export function OverviewView({
   charts,
   relay,
   onNavigate,
+  onPreview,
   onInsightAction,
   onErrorClick,
   onToast
@@ -40,6 +47,20 @@ export function OverviewView({
   const counts = status?.counts;
   const vod = status?.vod;
   const funnel = charts?.funnel;
+  const [favorites, setFavorites] = useState<ChannelItem[]>([]);
+  const recentWatches = useRecentWatches();
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ items: ChannelItem[] }>('/api/channels?favoritesOnly=1&page=1&pageSize=8')
+      .then((res) => {
+        if (!cancelled) setFavorites(res.items || []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const kpis = [
     {
@@ -167,6 +188,119 @@ export function OverviewView({
               );
             })}
       </div>
+
+      {/* Pinned Favorites & Quick Launch Bento Row */}
+      {(favorites.length > 0 || recentWatches.length > 0) && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          {favorites.length > 0 && (
+            <section className={`${recentWatches.length > 0 ? 'xl:col-span-7' : 'xl:col-span-12'} oled-card rounded-xl p-4`}>
+              <div className="flex items-center justify-between mb-2.5">
+                <div className="flex items-center gap-2">
+                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  <h2 className="text-sm font-semibold text-zinc-100">Pinned Favorites</h2>
+                </div>
+                <button
+                  onClick={() => onNavigate('livetv')}
+                  className="text-[11px] accent-text hover:underline cursor-pointer"
+                >
+                  Open Live TV
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {favorites.slice(0, 8).map((ch) => {
+                  const name = cleanDisplayName(ch.name);
+                  const sid = ch.bestSourceId ?? ch.streams?.[0]?.id;
+                  const favQueue: PreviewTarget[] = favorites
+                    .filter((x) => x.bestSourceId ?? x.streams?.[0]?.id)
+                    .map((x) => ({
+                      kind: 'live',
+                      id: String(x.bestSourceId ?? x.streams?.[0]?.id),
+                      channelId: x.id,
+                      title: cleanDisplayName(x.name),
+                      subtitle: `${x.group || 'Live TV'}${x.bestResolution ? ` · ${x.bestResolution}` : ''}`,
+                      logo: x.logo || null,
+                      mirrors: x.streams,
+                      epgNow: x.epgNow || null,
+                      epgNext: x.epgNext || null
+                    }));
+                  return (
+                    <button
+                      key={ch.id}
+                      onClick={() =>
+                        sid &&
+                        onPreview({
+                          kind: 'live',
+                          id: String(sid),
+                          channelId: ch.id,
+                          title: name,
+                          subtitle: `${ch.group || 'Live TV'}${ch.bestResolution ? ` · ${ch.bestResolution}` : ''}`,
+                          logo: ch.logo || null,
+                          mirrors: ch.streams,
+                          epgNow: ch.epgNow || null,
+                          epgNext: ch.epgNext || null,
+                          queue: favQueue
+                        })
+                      }
+                      className="group flex items-center gap-2 rounded-lg border border-white/[0.07] bg-black/70 p-2 text-left hover:border-sky-400/45 hover:bg-sky-500/10 transition cursor-pointer min-w-0"
+                    >
+                      <div
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border bg-gradient-to-br text-[9px] font-bold ${avatarGradient(
+                          name
+                        )}`}
+                      >
+                        {makeInitials(name)}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-semibold text-zinc-100 truncate group-hover:text-sky-200">{name}</div>
+                        <div className="text-[9px] text-zinc-500 truncate">{ch.epgNow?.title || ch.bestResolution || 'Live'}</div>
+                      </div>
+                      <Play className="w-3 h-3 text-zinc-600 group-hover:text-sky-400 shrink-0" />
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {recentWatches.length > 0 && (
+            <section className={`${favorites.length > 0 ? 'xl:col-span-5' : 'xl:col-span-12'} oled-card rounded-xl p-4`}>
+              <div className="flex items-center justify-between mb-2.5">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 accent-text" />
+                  <h2 className="text-sm font-semibold text-zinc-100">Recently Watched</h2>
+                </div>
+                <span className="text-[10px] font-mono text-zinc-500">{recentWatches.length} saved</span>
+              </div>
+              <div className="space-y-1.5 max-h-[130px] overflow-y-auto pr-1">
+                {recentWatches.slice(0, 5).map((r) => (
+                  <button
+                    key={`${r.kind}-${r.id}`}
+                    onClick={() =>
+                      onPreview({
+                        kind: r.kind,
+                        id: r.id,
+                        channelId: r.channelId,
+                        title: r.title,
+                        subtitle: r.subtitle,
+                        logo: r.logo
+                      })
+                    }
+                    className="group flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-black/60 px-2.5 py-1.5 text-left hover:border-sky-400/40 hover:bg-sky-500/8 transition cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-sky-200">{r.title}</div>
+                      {r.subtitle && <div className="text-[10px] text-zinc-500 truncate">{r.subtitle}</div>}
+                    </div>
+                    <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-mono text-sky-300 shrink-0">
+                      <Play className="w-2.5 h-2.5" /> Play
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
 
       {/* Live Active Streams & Multiplex Relay */}
       <ActiveStreamsPanel relay={relay} onToast={onToast} />

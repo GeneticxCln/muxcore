@@ -86,7 +86,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
     [onNavigate, onAction]
   );
 
-  // Live debounced search across Live TV channels & Movies when query >= 2 chars
+  // Live debounced search across Live TV channels, Movies, TV Shows & Live EPG when query >= 2 chars
   useEffect(() => {
     if (!open) return;
     const q = query.trim();
@@ -97,9 +97,23 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const [chRes, vodRes] = await Promise.all([
+        const [chRes, movieRes, seriesRes, epgRes] = await Promise.all([
           apiFetch<{ items: ChannelItem[] }>(`/api/channels?search=${encodeURIComponent(q)}&page=1&pageSize=5`).catch(() => ({ items: [] })),
-          apiFetch<{ items: VodItem[] }>(`/api/vod/browse?catalog=movies&search=${encodeURIComponent(q)}&page=1&pageSize=5`).catch(() => ({ items: [] }))
+          apiFetch<{ items: VodItem[] }>(`/api/vod/browse?catalog=movies&search=${encodeURIComponent(q)}&page=1&pageSize=4`).catch(() => ({ items: [] })),
+          apiFetch<{ items: VodItem[] }>(`/api/vod/browse?catalog=series&search=${encodeURIComponent(q)}&page=1&pageSize=4`).catch(() => ({ items: [] })),
+          apiFetch<{
+            items: Array<{
+              channelId: string;
+              channelName: string;
+              bestSourceId: number;
+              resolution: string | null;
+              logo: string | null;
+              title: string;
+              startMs: number;
+              endMs: number;
+              isLive: boolean;
+            }>;
+          }>(`/api/epg/search?q=${encodeURIComponent(q)}&hours=8&limit=4`).catch(() => ({ items: [] }))
         ]);
         if (cancelled) return;
         const dynamic: CommandItem[] = [];
@@ -109,7 +123,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
           dynamic.push({
             id: `live-${ch.id}`,
             label: display,
-            sublabel: `${ch.group || 'Live TV'}${ch.bestResolution ? ` · ${ch.bestResolution}` : ''}`,
+            sublabel: `${ch.group || 'Live TV'}${ch.bestResolution ? ` · ${ch.bestResolution}` : ''}${ch.epgNow ? ` · Now: ${ch.epgNow.title}` : ''}`,
             group: 'Live TV',
             keywords: display.toLowerCase(),
             icon: Play,
@@ -117,13 +131,38 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
               onPreview({
                 kind: 'live',
                 id: String(ch.bestSourceId),
+                channelId: ch.id,
                 title: display,
                 subtitle: `${ch.group || 'Live TV'}${ch.bestResolution ? ` · ${ch.bestResolution}` : ''}`,
-                mirrors: ch.streams
+                logo: ch.logo || null,
+                mirrors: ch.streams,
+                epgNow: ch.epgNow || null,
+                epgNext: ch.epgNext || null
               })
           });
         }
-        for (const m of vodRes.items || []) {
+        for (const e of epgRes.items || []) {
+          const chName = cleanDisplayName(e.channelName);
+          dynamic.push({
+            id: `epg-${e.channelId}-${e.startMs}`,
+            label: e.title,
+            sublabel: `${e.isLive ? 'ON NOW · ' : ''}${chName}${e.resolution ? ` · ${e.resolution}` : ''}`,
+            group: e.isLive ? 'On TV Now' : 'TV Guide',
+            keywords: `${e.title} ${chName}`.toLowerCase(),
+            icon: CalendarClock,
+            run: () =>
+              onPreview({
+                kind: 'live',
+                id: String(e.bestSourceId),
+                channelId: e.channelId,
+                title: chName,
+                subtitle: `${e.title}${e.resolution ? ` · ${e.resolution}` : ''}`,
+                logo: e.logo,
+                epgNow: e.isLive ? { title: e.title, startMs: e.startMs, endMs: e.endMs } : null
+              })
+          });
+        }
+        for (const m of movieRes.items || []) {
           dynamic.push({
             id: `vod-${m.id}`,
             label: m.name,
@@ -136,20 +175,32 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
                 kind: 'movie',
                 id: m.id,
                 title: m.name,
-                subtitle: m.group
+                subtitle: m.group,
+                logo: m.poster
               })
+          });
+        }
+        for (const s of seriesRes.items || []) {
+          dynamic.push({
+            id: `series-${s.id}`,
+            label: s.name,
+            sublabel: `${s.group}${s.year ? ` · ${s.year}` : ''} · Open in TV Shows`,
+            group: 'TV Shows',
+            keywords: s.name.toLowerCase(),
+            icon: Tv,
+            run: () => onNavigate('vod')
           });
         }
         setLiveResults(dynamic);
       } catch {
         if (!cancelled) setLiveResults([]);
       }
-    }, 200);
+    }, 180);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, query, onPreview]);
+  }, [open, query, onPreview, onNavigate]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -213,7 +264,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
               setQuery(e.target.value);
               setSelected(0);
             }}
-            placeholder="Jump to view, trigger action, or search channels & movies…"
+            placeholder="Search channels, live TV shows, movies, EPG, or commands…"
             className="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
           />
           <kbd className="rounded border border-white/[0.1] bg-black px-1.5 py-0.5 text-[10px] font-mono text-zinc-500">

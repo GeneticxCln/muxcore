@@ -218,8 +218,8 @@ export class XmltvService {
     const keys = [
       normalizeEpgKey(channel?.epg_tvg_id || channel?.epgTvgId),
       normalizeEpgKey(channel?.display_name || channel?.name),
-      ...sources.map((s) => normalizeEpgKey(s.raw_tvg_id)),
-      ...sources.map((s) => normalizeEpgKey(s.raw_name))
+      ...sources.map((s) => normalizeEpgKey(s.raw_tvg_id || s.rawTvgId)),
+      ...sources.map((s) => normalizeEpgKey(s.raw_name || s.rawName))
     ].filter(Boolean);
     if (keys.length === 0) return null;
 
@@ -238,7 +238,9 @@ export class XmltvService {
             description: p.description || '',
             category: p.category || '',
             start: new Date(p.start_ms).toISOString(),
-            end: new Date(p.end_ms).toISOString()
+            end: new Date(p.end_ms).toISOString(),
+            startMs: p.start_ms,
+            endMs: p.end_ms
           }
         : null;
 

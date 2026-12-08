@@ -447,6 +447,73 @@ export function AnalyticsView({ charts, onErrorClick }: AnalyticsViewProps) {
         </section>
       </div>
 
+      {/* Row 5: 0–10 Provider & Group Health Scorecard */}
+      {((charts?.providerScores || []).length > 0 || (charts?.groupScores || []).length > 0) && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          {[
+            { title: 'Provider Health Scorecard (0–10)', sub: '25% Latency · 40% Alive Ratio · 35% HD/HEVC Quality', rows: charts.providerScores || [] },
+            { title: 'Channel Group Health Scorecard (0–10)', sub: 'Composite quality & reliability per live category', rows: charts.groupScores || [] }
+          ].map((panel) => (
+            <section key={panel.title} className="xl:col-span-6 oled-card rounded-xl p-4">
+              <div className="mb-3">
+                <h2 className="text-sm font-semibold text-zinc-100">{panel.title}</h2>
+                <p className="text-xs text-zinc-500">{panel.sub}</p>
+              </div>
+              {panel.rows.length === 0 ? (
+                <div className="py-8 text-center text-xs text-zinc-500">Not enough source data yet</div>
+              ) : (
+                <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                  {panel.rows.slice(0, 12).map((row) => {
+                    const gradeColor =
+                      row.score >= 8
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : row.score >= 6
+                          ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                          : row.score >= 4.5
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                            : 'border-rose-500/40 bg-rose-500/15 text-rose-300';
+                    return (
+                      <div
+                        key={row.key}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-black/60 px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <span className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-bold ${gradeColor}`}>
+                            {row.grade}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-zinc-200 truncate">{row.key}</div>
+                            <div className="text-[10px] font-mono text-zinc-500 truncate">
+                              {row.alive}/{row.total} alive ({row.alivePct}%) · {row.hdPct}% HD+
+                              {row.medianLatencyMs ? ` · ${row.medianLatencyMs}ms` : ''}
+                              {row.mismatches > 0 ? ` · ${row.mismatches} mismatch` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="shrink-0 flex items-center gap-2">
+                          <div className="hidden sm:block h-1.5 w-16 rounded-full bg-zinc-900 overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${Math.min(100, row.score * 10)}%`,
+                                backgroundColor: row.score >= 8 ? '#34d399' : row.score >= 6 ? '#38bdf8' : row.score >= 4.5 ? '#fbbf24' : '#f43f5e'
+                              }}
+                            />
+                          </div>
+                          <span className="font-mono font-bold tabular-nums text-zinc-100 w-8 text-right">
+                            {row.score.toFixed(1)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+
       {(charts?.topErrors || []).length > 0 && (
         <section className="oled-card rounded-xl p-4">
           <h2 className="text-sm font-semibold text-zinc-100 mb-2">Failure Signature Distribution (Click to Filter Probe Lab)</h2>

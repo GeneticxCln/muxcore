@@ -8,6 +8,8 @@ import { parsePortalUrls, fetchXtreamAccountInfo } from '../vod/xtreamVod.js';
 import { SUPPORTED_DOC_EXTS } from '../docCleaner.js';
 import { maskStreamUrl } from './dashboardRoutes.js';
 import { normalizeEpgKey } from '../checker/xmltvService.js';
+import { computeHealthScores, sendDesktopNotification } from '../checker/diagnostics.js';
+import { captureSourceThumbnail } from '../checker/thumbnailService.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -323,6 +325,18 @@ export function createControlCenterRouter({
     const checkByName = (needle) =>
       (health?.checks || []).find((c) => String(c.name || '').toLowerCase().includes(needle)) || null;
 
+    const scoreRows = repo.db
+      .prepare(`
+        SELECT s.url, s.stage, s.is_active, s.resolution, s.video_codec, s.latency_ms, s.raw_name,
+               c.display_name, c.group_name
+        FROM sources s
+        LEFT JOIN channels c ON c.id = s.channel_id
+        WHERE s.source_type <> 'iptv_playlist' OR s.source_type IS NULL
+        LIMIT 8000
+      `)
+      .all();
+    const { providerScores, groupScores } = computeHealthScores(scoreRows);
+
     res.json({
       scanHistory,
       funnel: {
@@ -344,6 +358,8 @@ export function createControlCenterRouter({
       vodTopSeriesGenres: vod ? vod.topGenres('series', { adult: false, limit: 12 }) : [],
       portalScatter,
       hostReliability,
+      providerScores,
+      groupScores,
       topology: {
         liveChannels: counts.active_channels || 0,
         liveStreams: counts.active_sources || 0,
@@ -471,6 +487,27 @@ export function createControlCenterRouter({
     }
     logActivity(`Updated channel "${updated.display_name}" (${updated.group_name})`, 'ok');
     res.json({ ok: true, channel: updated });
+  });
+
+  router.post('/api/channels/bulk', controlGuard, (req, res) => {
+    const channelIds = Array.isArray(req.body?.channelIds) ? req.body.channelIds : [];
+    const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
+    const group = typeof req.body?.group === 'string' ? req.body.group.trim() : null;
+    if (channelIds.length === 0) {
+      res.status(400).json({ error: 'channelIds array is required' });
+      return;
+    }
+    if (!['favorite', 'unfavorite', 'set_group'].includes(action)) {
+      res.status(400).json({ error: 'action must be favorite, unfavorite, or set_group' });
+      return;
+    }
+    if (action === 'set_group' && !group) {
+      res.status(400).json({ error: 'group is required for set_group action' });
+      return;
+    }
+    const result = repo.bulkUpdateChannels({ channelIds, action, group });
+    logActivity(`Bulk channel action "${action}" applied to ${result.updated} channel(s)`, 'ok');
+    res.json({ ok: true, ...result });
   });
 
   // ---- 4. VOD PORTAL MANAGER & IN-APP IMPORT/REFRESH ----
@@ -664,6 +701,7 @@ export function createControlCenterRouter({
       if (code === 0) {
         vod?.reload?.();
         logActivity(`VOD ${vodImportJob.mode} import completed cleanly`, 'ok');
+        sendDesktopNotification('VOD Catalog Updated', `VOD ${vodImportJob.mode} import completed cleanly.`);
       } else {
         logActivity(`VOD ${vodImportJob.mode} import exited with code ${code}`, 'bad');
       }
@@ -907,7 +945,8 @@ export function createControlCenterRouter({
       return;
     }
     const skipRestart = Boolean(req.body?.skipRestart);
-    updater.applyUpdate({ skipRestart }).catch((err) => {
+    const force = Boolean(req.body?.force);
+    updater.applyUpdate({ skipRestart, force }).catch((err) => {
       console.error('[updater] Apply update failed:', err.message);
     });
     res.status(202).json({ ok: true, status: 'started', updater: updater.getStatus() });
@@ -1113,6 +1152,75 @@ export function createControlCenterRouter({
     });
   });
 
+  router.get('/api/epg/search', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const hours = Math.max(1, Math.min(48, Number.parseInt(req.query.hours, 10) || 12));
+    const limit = Math.max(1, Math.min(60, Number.parseInt(req.query.limit, 10) || 30));
+    if (q.length < 2) {
+      res.json({ items: [], nowMs: Date.now() });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const progRows = repo.searchEpgPrograms(q, {
+      fromMs: nowMs,
+      toMs: nowMs + hours * 3600 * 1000,
+      limit: limit * 3
+    });
+
+    if (progRows.length === 0) {
+      res.json({ items: [], nowMs });
+      return;
+    }
+
+    // Build lookup map of active channels by normalized EPG key
+    const keyToChannel = new Map();
+    for (let page = 1; page <= 15; page += 1) {
+      const batch = repo.queryChannelsPaginated({ page, pageSize: 100, includeHidden: false });
+      for (const ch of batch.items || []) {
+        const keys = [
+          normalizeEpgKey(ch.epgTvgId),
+          normalizeEpgKey(ch.name),
+          ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
+          ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
+        ].filter(Boolean);
+        for (const k of keys) {
+          if (!keyToChannel.has(k)) keyToChannel.set(k, ch);
+        }
+      }
+      if ((batch.items || []).length < 100) break;
+    }
+
+    const items = [];
+    const seen = new Set();
+    for (const r of progRows) {
+      const ch = keyToChannel.get(r.channel_key);
+      if (!ch || !ch.bestSourceId) continue;
+      const dedupeKey = `${ch.id}:${r.start_ms}:${r.title}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      items.push({
+        channelId: ch.id,
+        channelName: ch.name,
+        genre: ch.group || 'General',
+        logo: ch.logo || null,
+        bestSourceId: ch.bestSourceId,
+        resolution: ch.bestResolution || null,
+        streams: ch.streams || [],
+        title: r.title,
+        description: r.description || '',
+        category: r.category || '',
+        startMs: r.start_ms,
+        endMs: r.end_ms,
+        isLive: r.start_ms <= nowMs && r.end_ms > nowMs
+      });
+      if (items.length >= limit) break;
+    }
+
+    res.json({ items, nowMs });
+  });
+
   // ---- BACKUPS & ONE-CLICK RESTORE (data/backups/*.bak) ----
   const backupsDir = path.join(config.dataDir, 'backups');
 
@@ -1241,6 +1349,29 @@ export function createControlCenterRouter({
   router.delete('/api/preview/hls/:sourceId', controlGuard, (req, res) => {
     webRemux?.stop?.(req.params.sourceId);
     res.json({ ok: true });
+  });
+
+  // ---- ON-DEMAND STREAM THUMBNAIL SNAPSHOT (GET /api/sources/:id/thumbnail) ----
+  router.get('/api/sources/:id/thumbnail', apiReadGuard, async (req, res) => {
+    const sourceId = Number.parseInt(req.params.id, 10);
+    if (!Number.isFinite(sourceId) || sourceId <= 0) {
+      res.status(400).json({ error: 'Invalid source id' });
+      return;
+    }
+    const source = repo.getSourceById(sourceId);
+    if (!source) {
+      res.status(404).json({ error: 'Source not found' });
+      return;
+    }
+    try {
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const { filePath } = await captureSourceThumbnail(source, config, { force });
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      res.sendFile(filePath);
+    } catch (err) {
+      res.status(502).json({ error: err.message });
+    }
   });
 
   return router;

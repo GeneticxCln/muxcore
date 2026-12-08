@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   Copy,
+  Crosshair,
   PauseCircle,
   Play,
   PlayCircle,
   Plus,
+  Radio,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   Tv,
   X
@@ -73,6 +76,21 @@ interface GuidePayload {
   channels: GuideChannel[];
 }
 
+interface EpgSearchHit {
+  channelId: string;
+  channelName: string;
+  genre: string;
+  logo: string | null;
+  bestSourceId: number;
+  resolution: string | null;
+  title: string;
+  description: string;
+  category: string;
+  startMs: number;
+  endMs: number;
+  isLive: boolean;
+}
+
 function fmtHm(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
@@ -94,6 +112,43 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [adding, setAdding] = useState(false);
+
+  const [progQuery, setProgQuery] = useState('');
+  const [progHits, setProgHits] = useState<EpgSearchHit[]>([]);
+  const [progSearching, setProgSearching] = useState(false);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
+  const nowMarkerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const q = progQuery.trim();
+    if (q.length < 2) {
+      setProgHits([]);
+      setProgSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setProgSearching(true);
+    const t = setTimeout(async () => {
+      try {
+        const res = await apiFetch<{ items: EpgSearchHit[] }>(
+          `/api/epg/search?q=${encodeURIComponent(q)}&hours=12&limit=24`
+        );
+        if (!cancelled) setProgHits(res.items || []);
+      } catch {
+        if (!cancelled) setProgHits([]);
+      } finally {
+        if (!cancelled) setProgSearching(false);
+      }
+    }, 240);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [progQuery]);
+
+  const scrollToNow = useCallback(() => {
+    nowMarkerRef.current?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, []);
 
   const meta = getBootstrapMeta();
   const storedToken = getStoredToken();
@@ -230,8 +285,99 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
 
   const totalPages = Math.max(1, Math.ceil((guide?.totalChannels || 0) / 60));
 
+  const guideQueue = useMemo<PreviewTarget[]>(() => {
+    return (guide?.channels || [])
+      .filter((c) => c.bestSourceId)
+      .map((c) => ({
+        kind: 'live' as const,
+        id: String(c.bestSourceId),
+        channelId: c.id,
+        title: cleanDisplayName(c.name),
+        subtitle: `${c.genre} · ${c.resolution || 'Live'}`,
+        logo: c.logo
+      }));
+  }, [guide]);
+
   return (
     <div className="space-y-5">
+      {/* Cross-Channel EPG Program Search ("What's On") */}
+      <section className="oled-card rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
+            <Sparkles className="w-4 h-4 text-emerald-400" />
+            <span className="text-xs font-semibold text-zinc-100">What&apos;s On TV Search</span>
+          </div>
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={progQuery}
+              onChange={(e) => setProgQuery(e.target.value)}
+              placeholder="Search live & upcoming shows across all channels (e.g. Champions League, News, Movie)…"
+              className="w-full rounded-lg border border-white/[0.08] bg-black pl-8 pr-8 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-emerald-400/60"
+            />
+            {progQuery && (
+              <button
+                onClick={() => setProgQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                aria-label="Clear program search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          {progSearching && <span className="text-[11px] font-mono text-zinc-500">Searching…</span>}
+        </div>
+
+        {progQuery.trim().length >= 2 && !progSearching && progHits.length === 0 && (
+          <div className="text-xs text-zinc-500 py-2">
+            No matching shows found in the next 12h for &ldquo;{progQuery.trim()}&rdquo;.
+          </div>
+        )}
+
+        {progHits.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-1">
+            {progHits.map((h, i) => (
+              <div
+                key={`${h.channelId}-${h.startMs}-${i}`}
+                className={`flex items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-xs ${
+                  h.isLive ? 'border-emerald-500/35 bg-emerald-500/[0.07]' : 'border-white/[0.07] bg-black/70'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    {h.isLive && (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-mono font-bold text-emerald-300 shrink-0">
+                        <Radio className="w-2.5 h-2.5" /> LIVE
+                      </span>
+                    )}
+                    <span className="font-semibold text-zinc-100 truncate">{h.title}</span>
+                  </div>
+                  <div className="text-[10px] font-mono text-zinc-400 truncate mt-0.5">
+                    {cleanDisplayName(h.channelName)} · {fmtHm(h.startMs)}–{fmtHm(h.endMs)}
+                  </div>
+                </div>
+                <button
+                  onClick={() =>
+                    onPreview({
+                      kind: 'live',
+                      id: String(h.bestSourceId),
+                      channelId: h.channelId,
+                      title: cleanDisplayName(h.channelName),
+                      subtitle: `${h.title} · ${h.resolution || 'Live'}`,
+                      logo: h.logo,
+                      epgNow: h.isLive ? { title: h.title, startMs: h.startMs, endMs: h.endMs } : null,
+                      queue: guideQueue
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/35 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 shrink-0 cursor-pointer"
+                >
+                  <Play className="w-3 h-3" /> Watch
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
       {/* XMLTV Source Manager */}
       <section className="oled-card rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -387,12 +533,23 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
             Matched EPG Only
           </button>
 
+          <button
+            onClick={scrollToNow}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2.5 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition cursor-pointer"
+            title="Jump to current time"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            Now ({fmtHm(nowClock)})
+          </button>
+
           <span className="ml-auto font-mono text-xs text-zinc-500">
             {(guide?.totalPrograms ?? 0).toLocaleString()} programs in {hours}h
           </span>
         </div>
 
         {/* Time Ruler */}
+        <div ref={timelineScrollRef} className="overflow-x-auto">
+        <div className="min-w-[840px]">
         <div className="flex border-b border-white/[0.06] bg-[#040507] text-[10px] font-mono text-zinc-500">
           <div className="w-52 shrink-0 px-3 py-2 border-r border-white/[0.06]">CHANNEL</div>
           <div className="relative flex-1 h-8">
@@ -406,10 +563,15 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
               </div>
             ))}
             <div
+              ref={nowMarkerRef}
               style={{ left: `${nowPct}%` }}
-              className="absolute top-0 bottom-0 w-0.5 bg-sky-400 shadow-[0_0_8px_#38bdf8]"
-              title="Current time"
-            />
+              className="absolute top-0 bottom-0 w-0.5 bg-rose-500 shadow-[0_0_10px_#f43f5e]"
+              title={`Current time (${fmtHm(nowClock)})`}
+            >
+              <span className="absolute -top-0.5 -translate-x-1/2 rounded bg-rose-500 px-1 text-[8px] font-bold text-white">
+                NOW
+              </span>
+            </div>
           </div>
         </div>
 
@@ -434,8 +596,11 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                       onPreview({
                         kind: 'live',
                         id: String(ch.bestSourceId),
+                        channelId: ch.id,
                         title: name,
-                        subtitle: `${ch.genre} · ${ch.resolution || 'Live'}`
+                        subtitle: `${ch.genre} · ${ch.resolution || 'Live'}`,
+                        logo: ch.logo,
+                        queue: guideQueue
                       })
                     }
                     className="w-52 shrink-0 flex items-center gap-2.5 px-3 py-2.5 border-r border-white/[0.06] text-left group cursor-pointer"
@@ -469,7 +634,7 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                   <div className="relative flex-1 min-h-[52px]">
                     <div
                       style={{ left: `${nowPct}%` }}
-                      className="pointer-events-none absolute top-0 bottom-0 w-px bg-sky-500/35 z-10"
+                      className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-rose-500/50 z-10"
                     />
                     {ch.programs.length === 0 ? (
                       <div className="flex h-full items-center px-3 text-[11px] text-zinc-600 italic">
@@ -482,22 +647,49 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                         const width = Math.max(2, right - left);
                         const isLiveNow = p.startMs <= nowClock && p.endMs > nowClock;
                         return (
-                          <button
+                          <div
                             key={idx}
-                            type="button"
-                            onClick={() => setSelectedProg({ ch, prog: p })}
                             style={{ left: `${left}%`, width: `${width}%` }}
-                            className={`absolute top-1.5 bottom-1.5 rounded-md border px-2 py-1 overflow-hidden text-left transition cursor-pointer ${
+                            className={`group/prog absolute top-1.5 bottom-1.5 rounded-md border px-2 py-1 overflow-hidden text-left transition ${
                               isLiveNow
                                 ? 'border-sky-400/45 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25'
                                 : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-white/[0.18]'
                             }`}
                           >
-                            <div className="text-[11px] font-semibold truncate">{p.title}</div>
-                            <div className="text-[9px] font-mono text-zinc-400 truncate">
-                              {fmtHm(p.startMs)}–{fmtHm(p.endMs)}
-                            </div>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProg({ ch, prog: p })}
+                              className="w-full h-full text-left cursor-pointer"
+                            >
+                              <div className="text-[11px] font-semibold truncate pr-5">{p.title}</div>
+                              <div className="text-[9px] font-mono text-zinc-400 truncate">
+                                {fmtHm(p.startMs)}–{fmtHm(p.endMs)}
+                              </div>
+                            </button>
+                            {isLiveNow && ch.bestSourceId && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onPreview({
+                                    kind: 'live',
+                                    id: String(ch.bestSourceId),
+                                    channelId: ch.id,
+                                    title: name,
+                                    subtitle: `${p.title} · ${ch.resolution || 'Live'}`,
+                                    logo: ch.logo,
+                                    epgNow: { title: p.title, startMs: p.startMs, endMs: p.endMs },
+                                    queue: guideQueue
+                                  });
+                                }}
+                                className="absolute right-1 top-1/2 -translate-y-1/2 rounded bg-sky-500 p-1 text-black opacity-0 group-hover/prog:opacity-100 transition cursor-pointer shadow"
+                                title={`Play ${name} now`}
+                                aria-label={`Play ${name}`}
+                              >
+                                <Play className="w-2.5 h-2.5 fill-black" />
+                              </button>
+                            )}
+                          </div>
                         );
                       })
                     )}
@@ -506,6 +698,8 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
               );
             })
           )}
+        </div>
+        </div>
         </div>
       </section>
 

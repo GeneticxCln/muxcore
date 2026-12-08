@@ -18,6 +18,12 @@ import { AutoUpdater } from '../updater.js';
 import { XmltvService } from '../checker/xmltvService.js';
 import { WebRemuxManager } from './webRemux.js';
 import { groupParsedEntries } from '../grouping/channelGrouper.js';
+import { detectLabelMismatch, parseResolutionHeight, sendDesktopNotification } from '../checker/diagnostics.js';
+
+function csvCell(val) {
+  const s = String(val ?? '');
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
 
 function escapeAttr(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -406,12 +412,50 @@ export function createDashboardRouter({
     const search = typeof req.query.search === 'string' && req.query.search ? req.query.search : null;
     const includeHidden = req.query.includeHidden === '1' || req.query.includeHidden === 'true';
     const favoritesOnly = req.query.favoritesOnly === '1' || req.query.favoritesOnly === 'true';
+    const minHeight = Number.parseInt(req.query.minHeight, 10) || 0;
+    const multiMirror = req.query.multiMirror === '1' || req.query.multiMirror === 'true';
+    const hasEpg = req.query.hasEpg === '1' || req.query.hasEpg === 'true';
     const page = Number.parseInt(req.query.page, 10) || 1;
     const pageSize = Number.parseInt(req.query.pageSize, 10) || 24;
 
-    const result = repo.queryChannelsPaginated({ genre, search, page, pageSize, includeHidden, favoritesOnly });
+    const result = repo.queryChannelsPaginated({
+      genre,
+      search,
+      page,
+      pageSize,
+      includeHidden,
+      favoritesOnly,
+      minHeight,
+      multiMirror,
+      hasEpg
+    });
+
+    const enrichedItems = (result.items || []).map((ch) => {
+      const labelMismatch = detectLabelMismatch(ch.name, ch.bestResolution);
+      let epgNow = null;
+      let epgNext = null;
+      if (config.enableEpg) {
+        try {
+          const hit = xmltvService.getNowNextForChannel(ch, ch.streams || []);
+          if (hit) {
+            epgNow = hit.now || null;
+            epgNext = hit.next || null;
+          }
+        } catch {
+          // ignore per-channel EPG enrichment failure
+        }
+      }
+      return {
+        ...ch,
+        ...(labelMismatch ? { labelMismatch } : {}),
+        ...(epgNow ? { epgNow } : {}),
+        ...(epgNext ? { epgNext } : {})
+      };
+    });
+
     res.json({
       ...result,
+      items: enrichedItems,
       genres: repo.getActiveGenres(),
       groups: repo.listGroupsWithStats()
     });
@@ -548,12 +592,32 @@ export function createDashboardRouter({
     });
   });
 
-  router.get('/api/export/m3u', apiReadGuard, (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
+  const filterExportRows = (req) => {
     const genre = typeof req.query.genre === 'string' && req.query.genre ? req.query.genre : null;
     const onePerChannel = req.query.onePerChannel === '1' || req.query.onePerChannel === 'true';
-    const rows = repo.getActiveSourcesForExport({ genre });
-    const selected = onePerChannel ? pickBestPerChannel(rows) : rows;
+    const minHeight = Number.parseInt(req.query.minHeight, 10) || 0;
+    const favoritesOnly = req.query.favoritesOnly === '1' || req.query.favoritesOnly === 'true';
+    const rawIds = typeof req.query.ids === 'string' ? req.query.ids.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    const idSet = rawIds.length > 0 ? new Set(rawIds) : null;
+    const favSet = favoritesOnly
+      ? new Set(repo.db.prepare(`SELECT channel_id FROM favorite_channels`).all().map((r) => r.channel_id))
+      : null;
+
+    let rows = repo.getActiveSourcesForExport({ genre });
+    if (idSet) rows = rows.filter((r) => idSet.has(r.channel_id));
+    if (favSet) rows = rows.filter((r) => favSet.has(r.channel_id));
+    if (minHeight > 0) {
+      rows = rows.filter((r) => {
+        const h = parseResolutionHeight(r.resolution);
+        return h !== null && h >= minHeight;
+      });
+    }
+    return { rows: onePerChannel ? pickBestPerChannel(rows) : rows, genre };
+  };
+
+  router.get('/api/export/m3u', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { rows: selected, genre } = filterExportRows(req);
     if (selected.length === 0) {
       res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="active-channels.m3u"');
@@ -565,6 +629,63 @@ export function createDashboardRouter({
     res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="channels-${slug || 'all'}.m3u"`);
     res.send(playlist.content);
+  });
+
+  router.get('/api/export/csv', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { rows: selected, genre } = filterExportRows(req);
+    const header = ['channel_id', 'channel_name', 'group', 'resolution', 'video_codec', 'audio_codec', 'latency_ms', 'label_mismatch', 'source_type', 'url'];
+    const lines = [header.join(',')];
+    for (const r of selected) {
+      const mismatch = detectLabelMismatch(r.display_name || r.raw_name, r.resolution) || '';
+      lines.push(
+        [
+          r.channel_id,
+          r.display_name || r.raw_name,
+          r.group_name || 'General',
+          r.resolution || '',
+          r.video_codec || '',
+          r.audio_codec || '',
+          r.latency_ms ?? '',
+          mismatch,
+          r.source_type || '',
+          maskStreamUrl(r.url)
+        ]
+          .map(csvCell)
+          .join(',')
+      );
+    }
+    const slug = genre ? genre.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : 'all';
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="channels-${slug || 'all'}.csv"`);
+    res.send(`${lines.join('\n')}\n`);
+  });
+
+  router.get('/api/export/json', apiReadGuard, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { rows: selected, genre } = filterExportRows(req);
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      filter: { genre: genre || 'all' },
+      total: selected.length,
+      counts: repo.getSummaryCounts(),
+      channels: selected.map((r) => ({
+        channelId: r.channel_id,
+        name: r.display_name || r.raw_name,
+        group: r.group_name || 'General',
+        resolution: r.resolution || null,
+        videoCodec: r.video_codec || null,
+        audioCodec: r.audio_codec || null,
+        latencyMs: r.latency_ms ?? null,
+        sourceType: r.source_type || null,
+        labelMismatch: detectLabelMismatch(r.display_name || r.raw_name, r.resolution),
+        maskedUrl: maskStreamUrl(r.url)
+      }))
+    };
+    const slug = genre ? genre.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : 'all';
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="channels-${slug || 'all'}.json"`);
+    res.send(JSON.stringify(payload, null, 2));
   });
 
   // ---- MUTATING CONTROL ENDPOINTS (protected by requireControlAuth) ----
@@ -584,16 +705,35 @@ export function createDashboardRouter({
     const modeLabel = onlyNew ? 'new-only' : includeRecentlyDead ? 'deep' : 'smart';
     logActivity(`Triggered ${modeLabel} scan from dashboard`, 'info');
     scanner.runScan({ trigger: 'manual', includeRecentlyDead, onlyNew }).then((summary) => {
-      logActivity(
-        `Manual scan #${summary.scanId} finished (${summary.status}): ${summary.counts?.playableCount ?? 0} playable`,
-        summary.status === 'committed' ? 'ok' : 'warn'
-      );
+      const msg = `Manual scan #${summary.scanId} finished (${summary.status}): ${summary.counts?.playableCount ?? 0} playable`;
+      logActivity(msg, summary.status === 'committed' ? 'ok' : 'warn');
+      sendDesktopNotification('IPTV Verification Scan Complete', msg);
     }).catch((err) => {
       logActivity(`Manual scan failed: ${err.message}`, 'bad');
       console.error('[scanner] Manual scan failed:', err);
     });
 
     res.status(202).json({ status: 'started' });
+  });
+
+  router.post('/api/scan/pause', controlGuard, (_req, res) => {
+    if (!scanner || !scanner.getLiveProgress().running) {
+      res.status(409).json({ error: 'No scan is currently running' });
+      return;
+    }
+    scanner.pause?.();
+    logActivity('Paused active verification scan', 'info');
+    res.json({ status: 'paused', progress: scanner.getLiveProgress() });
+  });
+
+  router.post('/api/scan/resume', controlGuard, (_req, res) => {
+    if (!scanner || !scanner.getLiveProgress().running) {
+      res.status(409).json({ error: 'No scan is currently running' });
+      return;
+    }
+    scanner.resume?.();
+    logActivity('Resumed verification scan', 'ok');
+    res.json({ status: 'running', progress: scanner.getLiveProgress() });
   });
 
   router.post('/api/scan/abort', controlGuard, (req, res) => {

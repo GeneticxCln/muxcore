@@ -11,7 +11,7 @@ use std::time::Duration;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    LogicalSize, Manager, RunEvent, Size, WindowEvent,
+    LogicalSize, Manager, RunEvent, Size, Url, WindowEvent,
 };
 
 static STOPPED_ONCE: AtomicBool = AtomicBool::new(false);
@@ -166,27 +166,13 @@ fn focus_main_window(app: &tauri::AppHandle) {
     }
 }
 
-fn render_boot_splash_js(status_msg: &str, err_msg: Option<&str>, port: u16) -> String {
-    let status_json = serde_json::to_string(status_msg).unwrap_or_else(|_| "\"Starting...\"".into());
-    let err_json = serde_json::to_string(err_msg.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
-    format!(
-        r#"(function() {{
-          var statusText = {status_json};
-          var errText = {err_json};
-          document.documentElement.style.background = '#000';
-          document.body.style.cssText = 'margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#000;color:#e4e4e7;font-family:system-ui,-apple-system,sans-serif;';
-          document.body.innerHTML =
-            '<div style="max-width:440px;width:90%;border:1px solid rgba(255,255,255,0.08);border-radius:16px;padding:28px;background:linear-gradient(180deg,#0c0d12,#06070a);text-align:center;box-shadow:0 24px 60px rgba(0,0,0,0.8)">' +
-              '<div style="width:44px;height:44px;margin:0 auto 14px;border-radius:12px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.12);display:flex;align-items:center;justify-content:center;color:#38bdf8;font-weight:700;font-size:18px;">D</div>' +
-              '<div style="font-size:15px;font-weight:700;color:#f4f4f5;margin-bottom:6px;">Doc M3U IPTV Control Center</div>' +
-              '<div style="font-size:12px;color:#a1a1aa;margin-bottom:14px;">' + statusText + '</div>' +
-              (errText
-                ? '<div style="font-size:11px;font-family:monospace;color:#fda4af;background:rgba(244,63,94,0.1);border:1px solid rgba(244,63,94,0.3);border-radius:10px;padding:10px;margin-bottom:16px;word-break:break-word;">' + errText + '</div>' +
-                  '<button onclick="window.location.replace(\'http://127.0.0.1:{port}/\')" style="background:#38bdf8;color:#000;border:none;border-radius:8px;padding:8px 18px;font-size:12px;font-weight:700;cursor:pointer;">Retry Connection</button>'
-                : '<div style="height:3px;width:100%;background:#18181b;border-radius:999px;overflow:hidden;"><div style="height:100%;width:45%;background:linear-gradient(90deg,#38bdf8,#10b981);border-radius:999px;"></div></div>') +
-            '</div>';
-        }})();"#
-    )
+fn navigate_to_backend(app: &tauri::AppHandle, port: u16) {
+    if let Some(window) = app.get_webview_window("main") {
+        let target = format!("http://127.0.0.1:{}/", port);
+        if let Ok(url) = Url::parse(&target) {
+            let _ = window.navigate(url);
+        }
+    }
 }
 
 /// Pure-Rust single-instance lock using a per-user Unix domain socket.
@@ -205,8 +191,52 @@ fn acquire_single_instance() -> Option<UnixListener> {
     UnixListener::bind(&sock).ok()
 }
 
+/// NVIDIA proprietary drivers < 555 lack Wayland explicit sync, causing WebKitGTK's
+/// DMA-BUF renderer to paint blank/black frames. Only guard old NVIDIA drivers so
+/// modern GPUs keep hardware-accelerated compositing.
+#[cfg(target_os = "linux")]
+fn nvidia_driver_predates_explicit_sync(version: Option<&str>) -> bool {
+    version
+        .and_then(|v| v.trim().split('.').next()?.parse::<u32>().ok())
+        .is_some_and(|major| major < 555)
+}
+
+#[cfg(target_os = "linux")]
+fn is_tiling_wm() -> bool {
+    const TILERS: &[&str] = &[
+        "hyprland", "sway", "swayfx", "i3", "i3wm", "river", "niri",
+        "bspwm", "dwm", "dwl", "qtile", "awesome", "xmonad", "herbstluftwm",
+    ];
+    ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"]
+        .iter()
+        .filter_map(|var| std::env::var(var).ok())
+        .any(|val| {
+            val.split(':')
+                .map(|seg| seg.trim().to_ascii_lowercase())
+                .any(|seg| TILERS.contains(&seg.as_str()))
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_webkit_workarounds() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && nvidia_driver_predates_explicit_sync(
+            fs::read_to_string("/sys/module/nvidia/version")
+                .ok()
+                .as_deref(),
+        )
+    {
+        // SAFETY: invoked at process startup in `run()` before spawning threads or GTK init.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    apply_linux_webkit_workarounds();
+
     // Enforce single instance so launching twice focuses the existing window instead of killing the backend
     let instance_listener = match acquire_single_instance() {
         Some(listener) => Some(listener),
@@ -222,7 +252,7 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .setup(move |app| {
-            // Apply persisted window geometry
+            // Apply persisted window geometry (bundled boot.html renders OLED splash immediately)
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(st) = state_for_setup.lock() {
                     let _ = window.set_size(Size::Logical(LogicalSize::new(
@@ -230,30 +260,38 @@ pub fn run() {
                         st.height as f64,
                     )));
                 }
-                let _ = window.eval(&render_boot_splash_js(
-                    &format!("Starting local IPTV gateway on 127.0.0.1:{}…", port),
-                    None,
-                    port,
-                ));
+                #[cfg(target_os = "linux")]
+                {
+                    let pref = std::env::var("DOC_IPTV_TITLEBAR")
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let hide_decorations = match pref.as_str() {
+                        "hide" | "0" | "false" => true,
+                        "show" | "1" | "true" => false,
+                        _ => is_tiling_wm(),
+                    };
+                    if hide_decorations {
+                        let _ = window.set_decorations(false);
+                    }
+                }
             }
 
-            // Start backend on background thread (non-blocking) and navigate dynamically to configured PORT
+            // Start backend on background thread (non-blocking) and navigate natively via WebviewWindow::navigate
             let boot_handle = app.handle().clone();
             std::thread::spawn(move || {
+                // Brief pause so initial WebView mount settles cleanly before navigation
+                std::thread::sleep(Duration::from_millis(150));
                 match start_backend_async(port) {
                     Ok(()) => {
-                        if let Some(window) = boot_handle.get_webview_window("main") {
-                            let nav = format!("window.location.replace('http://127.0.0.1:{}/');", port);
-                            let _ = window.eval(&nav);
-                        }
+                        navigate_to_backend(&boot_handle, port);
                     }
                     Err(err_msg) => {
                         if let Some(window) = boot_handle.get_webview_window("main") {
-                            let _ = window.eval(&render_boot_splash_js(
-                                "Could not reach the local Doc M3U IPTV backend.",
-                                Some(&err_msg),
-                                port,
-                            ));
+                            let msg_json = serde_json::to_string(&err_msg).unwrap_or_else(|_| "\"Failed to start backend\"".into());
+                            let target = format!("http://127.0.0.1:{}/", port);
+                            let url_json = serde_json::to_string(&target).unwrap_or_else(|_| "\"http://127.0.0.1:7000/\"".into());
+                            let js = format!("window.__setBootError && window.__setBootError({msg_json}, {url_json});");
+                            let _ = window.eval(&js);
                         }
                     }
                 }
@@ -316,12 +354,7 @@ pub fn run() {
                                 .args(["--user", "restart", "stremio-doc-addon.service"])
                                 .status();
                             if wait_for_port(port, 32) {
-                                if let Some(window) = app_handle.get_webview_window("main") {
-                                    let _ = window.eval(&format!(
-                                        "window.location.replace('http://127.0.0.1:{}/');",
-                                        port
-                                    ));
-                                }
+                                navigate_to_backend(&app_handle, port);
                             }
                         });
                     }

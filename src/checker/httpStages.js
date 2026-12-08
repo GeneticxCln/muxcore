@@ -155,14 +155,38 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
   const latencyMs = Date.now() - started;
 
   if (response.statusCode < 200 || response.statusCode >= 300) {
+    let geoHint = false;
+    if (response.statusCode === 451) {
+      geoHint = true;
+    } else if (response.statusCode === 403) {
+      const hdrGeo = String(
+        response.headers['x-geo-block'] ||
+          response.headers['x-geoblock'] ||
+          response.headers['x-blocked-region'] ||
+          ''
+      );
+      if (hdrGeo) {
+        geoHint = true;
+      } else {
+        try {
+          const snippet = await readBoundedBody(response.body, { maxBytes: 2048, timeoutMs: 1200 });
+          const txt = snippet.buffer.toString('utf8');
+          if (/\b(geo[- ]?block|not available in your (country|region|location)|restricted in your area)\b/i.test(txt)) {
+            geoHint = true;
+          }
+        } catch {
+          // ignore snippet read errors
+        }
+      }
+    }
     response.body.on('error', () => {});
-    response.body.destroy();
+    if (!response.body.destroyed) response.body.destroy();
     hostLimiter.recordOutcome(primaryHost, { ok: false, statusCode: response.statusCode });
     return {
       stage: 'dead',
       sourceType: 'unknown',
       latencyMs,
-      error: `HTTP ${response.statusCode}`
+      error: geoHint ? `Geoblocked (HTTP ${response.statusCode})` : `HTTP ${response.statusCode}`
     };
   }
 
@@ -306,6 +330,7 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
 
   // HLS Master Playlist -> resolve a variant media playlist (SSRF-validated)
   let mediaPlaylistUrl = finalUrl;
+  let mediaPlaylistText = playlistText;
   let mediaClass = classified;
 
   if (classified.format === 'hls_master') {
@@ -384,7 +409,8 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
       };
     }
     mediaPlaylistUrl = varRes.finalUrl;
-    mediaClass = classifyM3uDocument(varBody.buffer.toString('utf8'));
+    mediaPlaylistText = varBody.buffer.toString('utf8');
+    mediaClass = classifyM3uDocument(mediaPlaylistText);
     if (mediaClass.format !== 'hls_media') {
       return {
         stage: 'reachable',
@@ -435,12 +461,18 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
   }
 
   if (mediaClass.hasEncryption) {
+    const isDrm =
+      /METHOD=SAMPLE-AES|com\.apple\.streamingkeydelivery|urn:uuid:edef8ba9|widevine|playready|fairplay/i.test(
+        mediaPlaylistText
+      );
     return {
       stage: 'valid_playlist',
       sourceType: 'hls',
       latencyMs,
       finalUrl: mediaPlaylistUrl,
-      error: 'Encrypted HLS (#EXT-X-KEY) cannot be verified without external key access'
+      error: isDrm
+        ? 'DRM protected (Widevine/FairPlay/SAMPLE-AES)'
+        : 'Encrypted HLS (#EXT-X-KEY) cannot be verified without external key access'
     };
   }
 

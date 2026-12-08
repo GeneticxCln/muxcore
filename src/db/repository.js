@@ -1271,7 +1271,17 @@ export class AddonRepository {
   /**
    * Paginated Live TV channel browser for the dashboard, including all active mirrors per channel.
    */
-  queryChannelsPaginated({ genre = null, search = null, page = 1, pageSize = 24, includeHidden = false, favoritesOnly = false } = {}) {
+  queryChannelsPaginated({
+    genre = null,
+    search = null,
+    page = 1,
+    pageSize = 24,
+    includeHidden = false,
+    favoritesOnly = false,
+    minHeight = 0,
+    multiMirror = false,
+    hasEpg = false
+  } = {}) {
     const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
     const safeSize = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 24));
     const offset = (safePage - 1) * safeSize;
@@ -1286,6 +1296,43 @@ export class AddonRepository {
 
     if (favoritesOnly) {
       where.push(`EXISTS (SELECT 1 FROM favorite_channels fc_f WHERE fc_f.channel_id = c.id)`);
+    }
+
+    const safeMinHeight = Number.parseInt(minHeight, 10) || 0;
+    if (safeMinHeight > 0) {
+      where.push(`EXISTS (
+        SELECT 1 FROM sources sm_h
+        WHERE sm_h.channel_id = c.id AND sm_h.is_active = 1${this._activeVideoClause('sm_h')}
+          AND sm_h.resolution IS NOT NULL
+          AND INSTR(LOWER(sm_h.resolution), 'x') > 0
+          AND CAST(SUBSTR(LOWER(sm_h.resolution), INSTR(LOWER(sm_h.resolution), 'x') + 1) AS INTEGER) >= ?
+      )`);
+      params.push(safeMinHeight);
+    }
+
+    if (multiMirror) {
+      where.push(`(
+        SELECT COUNT(*) FROM sources sm_m
+        WHERE sm_m.channel_id = c.id AND sm_m.is_active = 1${this._activeVideoClause('sm_m')}
+      ) >= 2`);
+    }
+
+    if (hasEpg) {
+      const nowMs = Date.now();
+      where.push(`(
+        (c.epg_tvg_id IS NOT NULL AND TRIM(c.epg_tvg_id) <> '')
+        OR EXISTS (
+          SELECT 1 FROM sources sm_e
+          WHERE sm_e.channel_id = c.id AND sm_e.is_active = 1${this._activeVideoClause('sm_e')}
+            AND sm_e.raw_tvg_id IS NOT NULL AND TRIM(sm_e.raw_tvg_id) <> ''
+        )
+        OR EXISTS (
+          SELECT 1 FROM epg_programs ep
+          WHERE ep.end_ms >= ? AND ep.start_ms <= ?
+            AND (ep.channel_key = LOWER(c.display_name) OR (c.epg_tvg_id IS NOT NULL AND ep.channel_key = LOWER(c.epg_tvg_id)))
+        )
+      )`);
+      params.push(nowMs - 1800000, nowMs + 12 * 3600000);
     }
 
     if (genre) {
@@ -1752,5 +1799,57 @@ export class AddonRepository {
       ORDER BY channel_key ASC, start_ms ASC
       LIMIT ?
     `).all(fromMs, toMs, limit);
+  }
+
+  searchEpgPrograms(query, { fromMs = Date.now(), toMs = Date.now() + 24 * 3600000, limit = 60 } = {}) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    const p = `%${escapeLikePattern(q)}%`;
+    return this.db.prepare(`
+      SELECT channel_key, channel_name, title, description, category, start_ms, end_ms
+      FROM epg_programs
+      WHERE end_ms >= ? AND start_ms <= ?
+        AND (
+          LOWER(title) LIKE ? ESCAPE '\\'
+          OR LOWER(COALESCE(description, '')) LIKE ? ESCAPE '\\'
+          OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '\\'
+          OR LOWER(COALESCE(channel_name, '')) LIKE ? ESCAPE '\\'
+        )
+      ORDER BY
+        CASE WHEN start_ms <= ? AND end_ms > ? THEN 0 ELSE 1 END ASC,
+        start_ms ASC
+      LIMIT ?
+    `).all(fromMs, toMs, p, p, p, p, fromMs, fromMs, Math.max(1, Math.min(200, limit)));
+  }
+
+  bulkUpdateChannels({ channelIds = [], action = '', group = null } = {}) {
+    const ids = [...new Set((Array.isArray(channelIds) ? channelIds : []).map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 200);
+    if (ids.length === 0) return { updated: 0 };
+    const nowIso = new Date().toISOString();
+    return this.runInTransaction(() => {
+      let updated = 0;
+      if (action === 'favorite') {
+        const ins = this.db.prepare(`INSERT OR IGNORE INTO favorite_channels (channel_id, pinned_at) VALUES (?, ?)`);
+        for (const id of ids) {
+          const info = ins.run(id, nowIso);
+          updated += info.changes;
+        }
+      } else if (action === 'unfavorite') {
+        const del = this.db.prepare(`DELETE FROM favorite_channels WHERE channel_id = ?`);
+        for (const id of ids) {
+          const info = del.run(id);
+          updated += info.changes;
+        }
+      } else if (action === 'set_group') {
+        const nextGroup = String(group || '').trim().slice(0, 100);
+        if (!nextGroup) return { updated: 0 };
+        const upd = this.db.prepare(`UPDATE channels SET group_name = ?, user_edited = 1, updated_at = ? WHERE id = ?`);
+        for (const id of ids) {
+          const info = upd.run(nextGroup, nowIso, id);
+          updated += info.changes;
+        }
+      }
+      return { updated };
+    });
   }
 }

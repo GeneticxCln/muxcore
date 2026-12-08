@@ -1,24 +1,44 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
+  Camera,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   FolderCog,
+  FolderInput,
   Layers,
+  LayoutGrid,
+  List,
   Pencil,
   Play,
   RefreshCw,
   Save,
   Search,
+  Square,
   Star,
   Tv,
   X
 } from 'lucide-react';
-import type { ChannelItem, GroupStat } from '../types';
-import { apiFetch, avatarGradient, cleanDisplayName, fmtNum, makeInitials } from '../lib/api';
+import type { ChannelItem, EpgSlot, GroupStat } from '../types';
+import { apiFetch, avatarGradient, cleanDisplayName, fmtNum, getApiBase, getStoredToken, makeInitials } from '../lib/api';
+import { clearRecentWatches, useRecentWatches, useUiPreferences } from '../lib/preferences';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
 import { PaginationBar } from '../components/PaginationBar';
+
+function epgProgressPct(slot?: EpgSlot | null): number | null {
+  if (!slot) return null;
+  const start = slot.startMs ?? (slot.start ? Date.parse(slot.start) : NaN);
+  const end = slot.endMs ?? (slot.end ? Date.parse(slot.end) : NaN);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return Math.max(0, Math.min(100, Math.round(((Date.now() - start) / (end - start)) * 100)));
+}
 
 interface LiveTvViewProps {
   onPreview: (target: PreviewTarget) => void;
@@ -48,6 +68,16 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [includeHidden, setIncludeHidden] = useState(false);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [hdOnly, setHdOnly] = useState(false);
+  const [multiMirrorOnly, setMultiMirrorOnly] = useState(false);
+  const [hasEpgOnly, setHasEpgOnly] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkGroup, setBulkGroup] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [prefs, updatePrefs] = useUiPreferences();
+  const recentAll = useRecentWatches();
+  const recentLive = useMemo(() => recentAll.filter((r) => r.kind === 'live').slice(0, 8), [recentAll]);
+  const viewMode = prefs.liveViewMode;
   const [loading, setLoading] = useState(true);
   const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
@@ -63,18 +93,37 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   } | null>(null);
   const [probingId, setProbingId] = useState<number | null>(null);
   const [pageSize, setPageSize] = useState(24);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [thumbModal, setThumbModal] = useState<{ idx: number; nonce: number; loading: boolean; error: string | null } | null>(null);
   const epgReqRef = useRef(0);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (editChannel) setEditChannel(null);
-      else if (epgChannel) closeEpg();
-      else if (groupsModalOpen) setGroupsModalOpen(false);
+      if (e.key === 'Escape') {
+        if (thumbModal) setThumbModal(null);
+        else if (exportMenuOpen) setExportMenuOpen(false);
+        else if (editChannel) setEditChannel(null);
+        else if (epgChannel) closeEpg();
+        else if (groupsModalOpen) setGroupsModalOpen(false);
+        return;
+      }
+      if (thumbModal && items.length > 1) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setThumbModal((t) =>
+            t ? { idx: (t.idx - 1 + items.length) % items.length, nonce: 0, loading: true, error: null } : null
+          );
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setThumbModal((t) =>
+            t ? { idx: (t.idx + 1) % items.length, nonce: 0, loading: true, error: null } : null
+          );
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editChannel, epgChannel, groupsModalOpen]);
+  }, [editChannel, epgChannel, groupsModalOpen, exportMenuOpen, thumbModal, items.length]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -95,6 +144,9 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       if (debouncedSearch) qs.set('search', debouncedSearch);
       if (includeHidden) qs.set('includeHidden', '1');
       if (favoritesOnly) qs.set('favoritesOnly', '1');
+      if (hdOnly) qs.set('minHeight', '1080');
+      if (multiMirrorOnly) qs.set('multiMirror', '1');
+      if (hasEpgOnly) qs.set('hasEpg', '1');
       const data = await apiFetch<{
         items: ChannelItem[];
         total: number;
@@ -105,12 +157,13 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
       setTotal(data.total || 0);
       setGenres(data.genres || []);
       setGroups(data.groups || []);
+      setSelectedIds(new Set());
     } catch (err) {
       onToast((err as Error).message, 'bad');
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, genre, debouncedSearch, includeHidden, favoritesOnly, onToast]);
+  }, [page, pageSize, genre, debouncedSearch, includeHidden, favoritesOnly, hdOnly, multiMirrorOnly, hasEpgOnly, onToast]);
 
   useEffect(() => {
     load();
@@ -258,84 +311,458 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const visibleItems = items;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
+  const pageQueue = useMemo<PreviewTarget[]>(() => {
+    return visibleItems
+      .map((ch) => {
+        const sid = getSourceId(ch);
+        if (!sid) return null;
+        return {
+          kind: 'live' as const,
+          id: String(sid),
+          channelId: ch.id,
+          title: cleanDisplayName(ch.name),
+          subtitle: `${ch.group || ch.genre || 'Live TV'} · ${ch.bestResolution || 'Stream'}`,
+          logo: ch.logo || null,
+          mirrors: ch.streams,
+          epgNow: ch.epgNow || null,
+          epgNext: ch.epgNext || null
+        };
+      })
+      .filter(Boolean) as PreviewTarget[];
+  }, [visibleItems]);
+
+  const openChannelPreview = (ch: ChannelItem) => {
+    const sid = getSourceId(ch);
+    if (!sid) return;
+    onPreview({
+      kind: 'live',
+      id: String(sid),
+      channelId: ch.id,
+      title: cleanDisplayName(ch.name),
+      subtitle: `${ch.group || ch.genre || 'Live TV'} · ${ch.bestResolution || 'Stream'}`,
+      logo: ch.logo || null,
+      mirrors: ch.streams,
+      epgNow: ch.epgNow || null,
+      epgNext: ch.epgNext || null,
+      queue: pageQueue
+    });
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allOnPageSelected = visibleItems.length > 0 && visibleItems.every((c) => selectedIds.has(c.id));
+
+  const toggleSelectPage = () => {
+    if (allOnPageSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(visibleItems.map((c) => c.id)));
+    }
+  };
+
+  const runBulkAction = async (action: 'favorite' | 'unfavorite' | 'set_group', targetGroup?: string) => {
+    const channelIds = Array.from(selectedIds);
+    if (channelIds.length === 0) return;
+    if (action === 'set_group' && !targetGroup?.trim()) {
+      onToast('Enter or pick a target group name first', 'warn');
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const res = await apiFetch<{ updated: number }>('/api/channels/bulk', {
+        method: 'POST',
+        json: { action, channelIds, group: targetGroup?.trim() }
+      });
+      onToast(
+        action === 'set_group'
+          ? `Moved ${res.updated} channel(s) to "${targetGroup?.trim()}"`
+          : `${action === 'favorite' ? 'Pinned' : 'Unpinned'} ${res.updated} channel(s)`,
+        'ok'
+      );
+      setSelectedIds(new Set());
+      setBulkGroup('');
+      load();
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const downloadExport = async (format: 'm3u' | 'csv' | 'json', scope: 'all' | 'filtered') => {
+    setExportMenuOpen(false);
+    const qs = new URLSearchParams({ onePerChannel: '1' });
+    if (scope === 'filtered') {
+      if (selectedIds.size > 0) qs.set('ids', Array.from(selectedIds).join(','));
+      else {
+        if (genre) qs.set('genre', genre);
+        if (favoritesOnly) qs.set('favoritesOnly', '1');
+        if (hdOnly) qs.set('minHeight', '1080');
+      }
+    }
+    const base = getApiBase();
+    const token = getStoredToken();
+    const url = `${base}/api/export/${format}?${qs.toString()}`;
+    try {
+      const res = await fetch(url, {
+        headers: token ? { 'x-admin-token': token } : undefined
+      });
+      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `doc-iptv-${scope === 'filtered' ? 'filtered' : 'alive'}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objUrl);
+      onToast(`Downloaded ${format.toUpperCase()} export`, 'ok');
+    } catch (err) {
+      onToast((err as Error).message, 'bad');
+    }
+  };
+
+  const openThumbLightbox = (chIdx: number) => {
+    setThumbModal({ idx: chIdx, nonce: 0, loading: true, error: null });
+  };
+
   return (
     <div className="space-y-4">
+      {/* Recently Watched Live Rail */}
+      {recentLive.length > 0 && (
+        <section className="oled-card rounded-xl px-3.5 py-2.5">
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              <Clock className="w-3.5 h-3.5 text-sky-400" />
+              Recently Watched
+            </div>
+            <button
+              onClick={() => clearRecentWatches()}
+              className="text-[10px] text-zinc-500 hover:text-zinc-300 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {recentLive.map((r) => (
+              <button
+                key={`${r.kind}-${r.id}`}
+                onClick={() =>
+                  onPreview({
+                    kind: 'live',
+                    id: r.id,
+                    channelId: r.channelId,
+                    title: r.title,
+                    subtitle: r.subtitle,
+                    logo: r.logo,
+                    queue: recentLive.map((x) => ({
+                      kind: 'live',
+                      id: x.id,
+                      channelId: x.channelId,
+                      title: x.title,
+                      subtitle: x.subtitle,
+                      logo: x.logo
+                    }))
+                  })
+                }
+                className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-black/70 px-2.5 py-1.5 text-left hover:border-sky-400/45 hover:bg-sky-500/10 transition shrink-0 max-w-[210px] cursor-pointer group"
+              >
+                <Play className="w-3 h-3 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-zinc-200 truncate group-hover:text-sky-200">{r.title}</div>
+                  {r.subtitle && <div className="text-[10px] text-zinc-500 truncate">{r.subtitle}</div>}
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Toolbar */}
-      <div className="oled-card flex flex-wrap items-center gap-2.5 rounded-xl p-3">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search Live TV channels…"
-            className="w-full rounded-lg border border-zinc-800 bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:border-sky-500/60 outline-none"
-          />
+      <div className="oled-card space-y-2.5 rounded-xl p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search Live TV channels…"
+              className="w-full rounded-lg border border-zinc-800 bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:border-sky-500/60 outline-none"
+            />
+          </div>
+
+          <select
+            value={genre}
+            onChange={(e) => {
+              setGenre(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs text-zinc-200 outline-none max-w-[200px]"
+          >
+            <option value="">All Categories ({genres.length})</option>
+            {genres.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+
+          <button
+            onClick={() => setGroupsModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-sky-500/40 hover:text-sky-300 transition cursor-pointer"
+          >
+            <FolderCog className="w-3.5 h-3.5" />
+            Groups ({groups.length})
+          </button>
+
+          <div className="relative">
+            <button
+              onClick={() => setExportMenuOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export
+            </button>
+            {exportMenuOpen && (
+              <div className="oled-card absolute right-0 mt-1.5 w-52 rounded-xl p-1.5 shadow-2xl z-30 text-xs">
+                <button
+                  onClick={() => downloadExport('m3u', 'all')}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <span>All Alive Channels</span>
+                  <span className="font-mono text-[10px] text-sky-400">.m3u</span>
+                </button>
+                <button
+                  onClick={() => downloadExport('m3u', 'filtered')}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <span>{selectedIds.size > 0 ? `Selected (${selectedIds.size})` : 'Current Filter'}</span>
+                  <span className="font-mono text-[10px] text-emerald-400">.m3u</span>
+                </button>
+                <div className="my-1 border-t border-white/[0.06]" />
+                <button
+                  onClick={() => downloadExport('csv', 'filtered')}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-zinc-300 hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <span>Channel Report</span>
+                  <span className="font-mono text-[10px] text-amber-400">.csv</span>
+                </button>
+                <button
+                  onClick={() => downloadExport('json', 'filtered')}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-zinc-300 hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <span>Structured Log</span>
+                  <span className="font-mono text-[10px] text-indigo-400">.json</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-black p-0.5">
+            <button
+              onClick={() => updatePrefs({ liveViewMode: 'grid' })}
+              className={`rounded-md p-1.5 transition cursor-pointer ${
+                viewMode === 'grid' ? 'bg-sky-500 text-black' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Card Grid view"
+              aria-label="Card Grid view"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => updatePrefs({ liveViewMode: 'list' })}
+              className={`rounded-md p-1.5 transition cursor-pointer ${
+                viewMode === 'list' ? 'bg-sky-500 text-black' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Compact List view"
+              aria-label="Compact List view"
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <span className="ml-auto text-xs font-mono text-zinc-500">{fmtNum(total)} channels</span>
         </div>
 
-        <select
-          value={genre}
-          onChange={(e) => {
-            setGenre(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs text-zinc-200 outline-none max-w-[200px]"
-        >
-          <option value="">All Categories ({genres.length})</option>
-          {genres.map((g) => (
-            <option key={g} value={g}>
-              {g}
-            </option>
-          ))}
-        </select>
+        {/* Quick Filter Pills & Select Page */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <button
+            onClick={() => {
+              setFavoritesOnly((v) => !v);
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+              favoritesOnly
+                ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Star className={`w-3 h-3 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
+            Favorites
+          </button>
 
-        <button
-          onClick={() => {
-            setFavoritesOnly((v) => !v);
-            setPage(1);
-          }}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-            favoritesOnly
-              ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-              : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          <Star className={`w-3.5 h-3.5 ${favoritesOnly ? 'fill-amber-400 text-amber-400' : ''}`} />
-          Favorites
-        </button>
+          <button
+            onClick={() => {
+              setHdOnly((v) => !v);
+              setPage(1);
+            }}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-mono font-medium transition cursor-pointer ${
+              hdOnly
+                ? 'border-sky-500/45 bg-sky-500/15 text-sky-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            1080p+ / 4K
+          </button>
 
-        <button
-          onClick={() => {
-            setIncludeHidden((v) => !v);
-            setPage(1);
-          }}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-            includeHidden
-              ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-              : 'border-zinc-800 bg-black text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          {includeHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-          Show Hidden
-        </button>
+          <button
+            onClick={() => {
+              setMultiMirrorOnly((v) => !v);
+              setPage(1);
+            }}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+              multiMirrorOnly
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Multi-Mirror (2x+)
+          </button>
 
-        <button
-          onClick={() => setGroupsModalOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-sky-500/40 hover:text-sky-300 transition cursor-pointer"
-        >
-          <FolderCog className="w-3.5 h-3.5" />
-          Manage Groups ({groups.length})
-        </button>
+          <button
+            onClick={() => {
+              setHasEpgOnly((v) => !v);
+              setPage(1);
+            }}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+              hasEpgOnly
+                ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Has EPG
+          </button>
 
-        <span className="ml-auto text-xs font-mono text-zinc-500">{fmtNum(total)} channels</span>
+          <button
+            onClick={() => {
+              setIncludeHidden((v) => !v);
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+              includeHidden
+                ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {includeHidden ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+            Hidden Groups
+          </button>
+
+          {visibleItems.length > 0 && (
+            <button
+              onClick={toggleSelectPage}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-black px-2.5 py-1 text-[11px] text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
+            >
+              {allOnPageSelected ? <CheckSquare className="w-3 h-3 text-sky-400" /> : <Square className="w-3 h-3" />}
+              {allOnPageSelected ? 'Deselect Page' : 'Select Page'}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Grid */}
-      {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="oled-card h-36 rounded-xl animate-pulse" />
-          ))}
+      {/* Multi-Select Bulk Action Bar */}
+      {selectedIds.size > 0 && (
+        <div className="oled-card flex flex-wrap items-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/[0.07] px-3.5 py-2.5 text-xs">
+          <span className="font-mono font-semibold text-sky-300">{selectedIds.size} selected</span>
+          <button
+            disabled={bulkBusy}
+            onClick={() => runBulkAction('favorite')}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
+          >
+            <Star className="w-3 h-3 fill-amber-400 text-amber-400" /> Pin Favorites
+          </button>
+          <button
+            disabled={bulkBusy}
+            onClick={() => runBulkAction('unfavorite')}
+            className="rounded-lg border border-white/[0.1] bg-black px-2.5 py-1 text-zinc-300 hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
+          >
+            Unpin
+          </button>
+          <div className="flex items-center gap-1.5 ml-1">
+            <FolderInput className="w-3.5 h-3.5 text-zinc-500" />
+            <input
+              value={bulkGroup}
+              onChange={(e) => setBulkGroup(e.target.value)}
+              list="live-bulk-groups"
+              placeholder="Move to group…"
+              className="w-36 rounded-lg border border-white/[0.1] bg-black px-2.5 py-1 text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+            />
+            <datalist id="live-bulk-groups">
+              {genres.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+            <button
+              disabled={bulkBusy || !bulkGroup.trim()}
+              onClick={() => runBulkAction('set_group', bulkGroup)}
+              className="rounded-lg bg-sky-500 px-2.5 py-1 font-semibold text-black hover:bg-sky-400 disabled:opacity-40 cursor-pointer"
+            >
+              Move
+            </button>
+          </div>
+          <button
+            onClick={() => setSelectedIds(new Set())}
+            className="ml-auto text-zinc-400 hover:text-zinc-100 cursor-pointer"
+          >
+            Cancel
+          </button>
         </div>
+      )}
+
+      {/* Grid or Compact List */}
+      {loading ? (
+        viewMode === 'list' ? (
+          <div className="oled-card rounded-xl divide-y divide-white/[0.05] overflow-hidden">
+            {Array.from({ length: 10 }).map((_, i) => (
+              <div key={i} className="flex items-center gap-3 px-4 py-3 animate-pulse">
+                <div className="h-4 w-4 rounded bg-zinc-800" />
+                <div className="h-8 w-8 rounded-md bg-zinc-800" />
+                <div className="flex-1 space-y-1.5">
+                  <div className="h-3 w-40 rounded bg-zinc-800" />
+                  <div className="h-2 w-24 rounded bg-zinc-900" />
+                </div>
+                <div className="h-5 w-16 rounded bg-zinc-900" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="oled-card rounded-xl p-3.5 space-y-3 animate-pulse">
+                <div className="flex items-center gap-3">
+                  <div className="h-11 w-11 rounded-lg bg-zinc-800 shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3 w-3/4 rounded bg-zinc-800" />
+                    <div className="h-2.5 w-1/2 rounded bg-zinc-900" />
+                  </div>
+                </div>
+                <div className="h-6 rounded bg-zinc-900/80" />
+                <div className="flex gap-2 pt-2 border-t border-white/[0.05]">
+                  <div className="h-6 w-16 rounded bg-zinc-800" />
+                  <div className="h-6 w-12 rounded bg-zinc-900" />
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       ) : visibleItems.length === 0 ? (
         <div className="oled-card rounded-xl py-16 text-center">
           <Tv className="w-8 h-8 text-zinc-700 mx-auto mb-2" />
@@ -343,12 +770,127 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             {favoritesOnly ? 'No favorite channels pinned yet — click ★ on any channel to pin it' : 'No matching Live TV channels'}
           </div>
         </div>
+      ) : viewMode === 'list' ? (
+        <div className="oled-card rounded-xl overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-white/[0.06] bg-[#040507] text-[10px] font-mono uppercase text-zinc-500">
+              <tr>
+                <th className="w-9 px-3 py-2.5">
+                  <button onClick={toggleSelectPage} className="text-zinc-400 hover:text-zinc-100 cursor-pointer" aria-label="Select page">
+                    {allOnPageSelected ? <CheckSquare className="w-3.5 h-3.5 text-sky-400" /> : <Square className="w-3.5 h-3.5" />}
+                  </button>
+                </th>
+                <th className="px-2 py-2.5">Channel</th>
+                <th className="px-3 py-2.5 hidden md:table-cell">Now Playing (EPG)</th>
+                <th className="px-3 py-2.5">Stream</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.05]">
+              {visibleItems.map((ch, chIdx) => {
+                const displayName = cleanDisplayName(ch.name);
+                const showLogo = Boolean(ch.logo && !brokenLogos[ch.id]);
+                const sid = getSourceId(ch);
+                const checked = selectedIds.has(ch.id);
+                const pct = epgProgressPct(ch.epgNow);
+                return (
+                  <tr key={ch.id} className={`hover:bg-white/[0.025] transition ${checked ? 'bg-sky-500/[0.06]' : ''}`}>
+                    <td className="px-3 py-2">
+                      <button onClick={() => toggleSelect(ch.id)} className="text-zinc-500 hover:text-zinc-200 cursor-pointer" aria-label={`Select ${displayName}`}>
+                        {checked ? <CheckSquare className="w-3.5 h-3.5 text-sky-400" /> : <Square className="w-3.5 h-3.5" />}
+                      </button>
+                    </td>
+                    <td className="px-2 py-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {showLogo ? (
+                          <img
+                            src={ch.logo!}
+                            alt={displayName}
+                            loading="lazy"
+                            onError={() => setBrokenLogos((prev) => ({ ...prev, [ch.id]: true }))}
+                            className="h-8 w-8 shrink-0 rounded-md border border-zinc-800 bg-black object-contain p-0.5"
+                          />
+                        ) : (
+                          <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-gradient-to-br text-[10px] font-bold ${avatarGradient(displayName)}`}>
+                            {makeInitials(displayName)}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-zinc-100 truncate max-w-[200px]">{displayName}</span>
+                            <button onClick={() => toggleFavorite(ch)} className={`cursor-pointer ${ch.isFavorite ? 'text-amber-400' : 'text-zinc-700 hover:text-zinc-300'}`}>
+                              <Star className={`w-3 h-3 ${ch.isFavorite ? 'fill-amber-400' : ''}`} />
+                            </button>
+                          </div>
+                          <div className="text-[10px] text-zinc-500 truncate">{ch.group || ch.genre || 'General'}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 hidden md:table-cell max-w-[260px]">
+                      {ch.epgNow ? (
+                        <div>
+                          <div className="text-[11px] text-zinc-200 truncate">{ch.epgNow.title}</div>
+                          {pct !== null && (
+                            <div className="mt-1 h-1 w-32 rounded-full bg-zinc-900 overflow-hidden">
+                              <div className="h-full bg-emerald-400 rounded-full" style={{ width: `${Math.max(4, pct)}%` }} />
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[10px] text-zinc-600">—</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap font-mono text-[10px]">
+                      <div className="flex items-center gap-1">
+                        {ch.bestResolution && <span className="rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-sky-300">{ch.bestResolution}</span>}
+                        {ch.bestVideoCodec && <span className="rounded bg-zinc-900 border border-zinc-800 px-1.5 py-0.5 text-zinc-400 uppercase">{ch.bestVideoCodec}</span>}
+                        <span className="rounded bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.5 text-emerald-300">{ch.streamCount ?? 1}x</span>
+                        {ch.labelMismatch && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-amber-300" title={ch.labelMismatch}>
+                            <AlertTriangle className="w-2.5 h-2.5" /> Mismatch
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          onClick={() => openChannelPreview(ch)}
+                          className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/35 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" /> Play
+                        </button>
+                        <button onClick={() => openThumbLightbox(chIdx)} className="rounded-md border border-white/[0.08] bg-black p-1 text-zinc-400 hover:text-emerald-300 cursor-pointer" title="Capture live frame snapshot">
+                          <Camera className="w-3 h-3" />
+                        </button>
+                        <button onClick={() => launchExternal('mpv', ch)} className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] text-zinc-300 hover:text-emerald-300 cursor-pointer">
+                          MPV
+                        </button>
+                        <button onClick={() => openEpg(ch)} className="rounded-md border border-white/[0.08] bg-black p-1 text-zinc-400 hover:text-sky-300 cursor-pointer" title="EPG">
+                          <CalendarClock className="w-3 h-3" />
+                        </button>
+                        <button onClick={() => openEditor(ch)} className="rounded-md border border-white/[0.08] bg-black p-1 text-zinc-400 hover:text-indigo-300 cursor-pointer" title="Edit">
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button onClick={() => probeChannel(ch)} disabled={probingId === sid} className="rounded-md border border-white/[0.08] bg-black p-1 text-zinc-400 hover:text-amber-300 cursor-pointer" title="Probe">
+                          <RefreshCw className={`w-3 h-3 ${probingId === sid ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
-          {visibleItems.map((ch) => {
+          {visibleItems.map((ch, chIdx) => {
             const displayName = cleanDisplayName(ch.name);
             const showLogo = Boolean(ch.logo && !brokenLogos[ch.id]);
             const sid = getSourceId(ch);
+            const checked = selectedIds.has(ch.id);
+            const epgPct = epgProgressPct(ch.epgNow);
             const resBadgeClass =
               ch.bestResolution && /2160|4k|3840/i.test(ch.bestResolution)
                 ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
@@ -358,26 +900,40 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             return (
               <div
                 key={ch.id}
-                className="oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-3.5 min-w-0 overflow-hidden"
+                className={`oled-card oled-card-interactive flex flex-col justify-between rounded-xl p-3.5 min-w-0 overflow-hidden ${
+                  checked ? 'border-sky-400/50 bg-sky-500/[0.04]' : ''
+                }`}
               >
                 <div className="flex items-start gap-3 min-w-0">
-                  {showLogo ? (
-                    <img
-                      src={ch.logo!}
-                      alt={displayName}
-                      loading="lazy"
-                      onError={() => setBrokenLogos((prev) => ({ ...prev, [ch.id]: true }))}
-                      className="h-11 w-11 shrink-0 rounded-lg border border-zinc-800 bg-black object-contain p-1"
-                    />
-                  ) : (
-                    <div
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border bg-gradient-to-br text-xs font-bold ${avatarGradient(
-                        displayName
-                      )}`}
+                  <div className="relative shrink-0">
+                    {showLogo ? (
+                      <img
+                        src={ch.logo!}
+                        alt={displayName}
+                        loading="lazy"
+                        onError={() => setBrokenLogos((prev) => ({ ...prev, [ch.id]: true }))}
+                        className="h-11 w-11 rounded-lg border border-zinc-800 bg-black object-contain p-1"
+                      />
+                    ) : (
+                      <div
+                        className={`flex h-11 w-11 items-center justify-center rounded-lg border bg-gradient-to-br text-xs font-bold ${avatarGradient(
+                          displayName
+                        )}`}
+                      >
+                        {makeInitials(displayName)}
+                      </div>
+                    )}
+                    <button
+                      onClick={() => toggleSelect(ch.id)}
+                      className={`absolute -top-1.5 -left-1.5 rounded bg-black/90 p-0.5 transition cursor-pointer ${
+                        checked ? 'text-sky-400 opacity-100' : 'text-zinc-500 opacity-60 hover:opacity-100'
+                      }`}
+                      title="Select for bulk action"
+                      aria-label={`Select ${displayName}`}
                     >
-                      {makeInitials(displayName)}
-                    </div>
-                  )}
+                      {checked ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-1.5">
@@ -419,6 +975,15 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                           GRACE
                         </span>
                       )}
+                      {ch.labelMismatch && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[9px] font-mono text-amber-300"
+                          title={ch.labelMismatch}
+                        >
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                          {ch.labelMismatch}
+                        </span>
+                      )}
                       {ch.bestLatencyMs ? (
                         <span className="text-[10px] font-mono tabular-nums text-zinc-500">{ch.bestLatencyMs}ms</span>
                       ) : null}
@@ -426,19 +991,32 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                   </div>
                 </div>
 
+                {/* Inline EPG Now Playing Strip */}
+                {ch.epgNow && (
+                  <button
+                    type="button"
+                    onClick={() => openEpg(ch)}
+                    className="mt-2.5 w-full rounded-lg border border-white/[0.06] bg-black/60 px-2.5 py-1.5 text-left hover:border-sky-500/35 transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                      <span className="font-mono uppercase text-emerald-400 shrink-0">Now</span>
+                      <span className="text-zinc-200 font-medium truncate flex-1">{ch.epgNow.title}</span>
+                    </div>
+                    {epgPct !== null && (
+                      <div className="mt-1 h-1 w-full rounded-full bg-zinc-900 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400"
+                          style={{ width: `${Math.max(4, epgPct)}%` }}
+                        />
+                      </div>
+                    )}
+                  </button>
+                )}
+
                 {/* Action Row */}
                 <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center gap-1.5">
                   <button
-                    onClick={() =>
-                      sid &&
-                      onPreview({
-                        kind: 'live',
-                        id: String(sid),
-                        title: displayName,
-                        subtitle: `${ch.group || ch.genre || 'Live TV'} · ${ch.bestResolution || 'Stream'}`,
-                        mirrors: ch.streams
-                      })
-                    }
+                    onClick={() => openChannelPreview(ch)}
                     className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/35 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 transition cursor-pointer"
                   >
                     <Play className="w-3 h-3" />
@@ -456,6 +1034,13 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                   >
                     VLC
                     <ExternalLink className="w-2.5 h-2.5" />
+                  </button>
+                  <button
+                    onClick={() => openThumbLightbox(chIdx)}
+                    className="rounded-md border border-white/[0.08] bg-black px-2 py-1 text-[11px] text-zinc-400 hover:text-emerald-300 transition cursor-pointer"
+                    title="Capture live JPEG frame snapshot"
+                  >
+                    <Camera className="w-3 h-3" />
                   </button>
                   <button
                     onClick={() => openEpg(ch)}
@@ -783,6 +1368,132 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
           </div>
         </div>
       )}
+      {/* Live Stream Snapshot Lightbox */}
+      {thumbModal && visibleItems[thumbModal.idx] && (() => {
+        const ch = visibleItems[thumbModal.idx];
+        const sid = getSourceId(ch);
+        const name = cleanDisplayName(ch.name);
+        const token = getStoredToken();
+        const thumbUrl = sid
+          ? `${getApiBase()}/api/sources/${sid}/thumbnail?nonce=${thumbModal.nonce}${
+              thumbModal.nonce > 0 ? '&refresh=1' : ''
+            }${token ? `&token=${encodeURIComponent(token)}` : ''}`
+          : '';
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+            onClick={() => setThumbModal(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Snapshot ${name}`}
+          >
+            <div
+              className="oled-card w-full max-w-2xl rounded-2xl overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  {visibleItems.length > 1 && (
+                    <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-black p-0.5 shrink-0">
+                      <button
+                        onClick={() =>
+                          setThumbModal({
+                            idx: (thumbModal.idx - 1 + visibleItems.length) % visibleItems.length,
+                            nonce: 0,
+                            loading: true,
+                            error: null
+                          })
+                        }
+                        className="p-1 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                        title="Previous channel (←)"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-1.5 text-[10px] font-mono text-zinc-500">
+                        {thumbModal.idx + 1}/{visibleItems.length}
+                      </span>
+                      <button
+                        onClick={() =>
+                          setThumbModal({
+                            idx: (thumbModal.idx + 1) % visibleItems.length,
+                            nonce: 0,
+                            loading: true,
+                            error: null
+                          })
+                        }
+                        className="p-1 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                        title="Next channel (→)"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-zinc-100 truncate">{name}</h3>
+                    <div className="text-[11px] font-mono text-zinc-500 truncate">
+                      {ch.bestResolution || 'Live'}{ch.bestVideoCodec ? ` · ${ch.bestVideoCodec.toUpperCase()}` : ''}
+                      {ch.labelMismatch ? ` · ⚠ ${ch.labelMismatch}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => setThumbModal((t) => (t ? { ...t, nonce: t.nonce + 1, loading: true, error: null } : null))}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-300 hover:text-sky-300 cursor-pointer"
+                    title="Capture fresh frame"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${thumbModal.loading ? 'animate-spin' : ''}`} /> Refresh
+                  </button>
+                  <button
+                    onClick={() => {
+                      setThumbModal(null);
+                      openChannelPreview(ch);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-black hover:bg-sky-400 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Watch
+                  </button>
+                  <button onClick={() => setThumbModal(null)} className="p-1.5 text-zinc-400 hover:text-zinc-100 cursor-pointer" aria-label="Close">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative aspect-video bg-black flex items-center justify-center">
+                {thumbUrl && !thumbModal.error && (
+                  <img
+                    key={thumbUrl}
+                    src={thumbUrl}
+                    alt={name}
+                    onLoad={() => setThumbModal((t) => (t ? { ...t, loading: false, error: null } : null))}
+                    onError={() =>
+                      setThumbModal((t) =>
+                        t ? { ...t, loading: false, error: 'Could not capture frame from this stream (timeout or offline).' } : null
+                      )
+                    }
+                    className={`w-full h-full object-contain transition-opacity ${thumbModal.loading ? 'opacity-20' : 'opacity-100'}`}
+                  />
+                )}
+                {thumbModal.loading && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-xs font-mono text-zinc-400">
+                    <Camera className="w-7 h-7 mb-2 animate-pulse text-sky-400" />
+                    Capturing live frame via FFmpeg…
+                  </div>
+                )}
+                {thumbModal.error && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-xs text-amber-300">
+                    <AlertTriangle className="w-7 h-7 mb-2" />
+                    {thumbModal.error}
+                  </div>
+                )}
+              </div>
+              <div className="border-t border-white/[0.06] bg-[#040507] px-4 py-1.5 text-[10px] font-mono text-zinc-500">
+                Use ← / → arrow keys to inspect adjacent channels · Esc to close
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

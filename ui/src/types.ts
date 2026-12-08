@@ -1,3 +1,28 @@
+export type UiDensity = 'comfortable' | 'compact';
+export type UiAccent = 'sky' | 'emerald' | 'violet' | 'amber';
+
+export interface EpgSlot {
+  title: string;
+  description?: string;
+  category?: string;
+  start?: string;
+  end?: string;
+  startIso?: string;
+  endIso?: string;
+  startMs?: number;
+  endMs?: number;
+}
+
+export interface RecentWatchItem {
+  kind: 'live' | 'movie' | 'episode';
+  id: string;
+  channelId?: string;
+  title: string;
+  subtitle?: string;
+  logo?: string | null;
+  watchedAt: number;
+}
+
 export type TabId =
   | 'overview'
   | 'analytics'
@@ -25,6 +50,7 @@ export interface SummaryCounts {
 
 export interface ScanProgress {
   running: boolean;
+  paused?: boolean;
   phase: string;
   scanId?: number;
   tested?: number;
@@ -33,6 +59,7 @@ export interface ScanProgress {
   dead?: number;
   validMedia?: number;
   linksPerSec?: number;
+  etaSec?: number | null;
   startedAt?: string;
 }
 
@@ -149,6 +176,18 @@ export interface StatusResponse {
   config: Record<string, unknown>;
 }
 
+export interface HealthScoreItem {
+  key: string;
+  score: number;
+  grade: string;
+  total: number;
+  alive: number;
+  alivePct: number;
+  hdPct: number;
+  medianLatencyMs: number | null;
+  mismatches: number;
+}
+
 export interface TelemetryChartsResponse {
   scanHistory: Array<{
     id: number;
@@ -199,6 +238,8 @@ export interface TelemetryChartsResponse {
     connResets: number;
     avgLatencyMs: number;
   }>;
+  providerScores?: HealthScoreItem[];
+  groupScores?: HealthScoreItem[];
   topology: {
     liveChannels: number;
     liveStreams: number;
@@ -353,6 +394,9 @@ export interface ChannelItem {
   bestAudioCodec?: string | null;
   bestSourceType?: string | null;
   bestLatencyMs?: number | null;
+  labelMismatch?: string | null;
+  epgNow?: EpgSlot | null;
+  epgNext?: EpgSlot | null;
   streams?: ChannelStream[];
 }
 
