@@ -3,6 +3,7 @@
 # Doc M3U IPTV — Control Center & Multi-Client Media Engine
 
 [![Release](https://img.shields.io/github/v/release/GeneticxCln/stremio-doc-iptv-addon?style=flat-square&color=38bdf8)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/GeneticxCln/stremio-doc-iptv-addon/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node.js-22.5%2B-10b981?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0_Native_Linux-38bdf8?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app)
 [![Tests](https://img.shields.io/badge/Tests-83_Passing-10b981?style=flat-square)](./test)

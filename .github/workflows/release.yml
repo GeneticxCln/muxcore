@@ -1,0 +1,267 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & publish (e.g. v2.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify Tests & Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve tag & version
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies, build UI & run tests
+        run: |
+          npm ci
+          npm --prefix ui ci
+          npm run build:ui
+          npm run build:kodi
+          npm test
+
+  build-linux:
+    name: Build .deb, .rpm, .tar.zst & Kodi .zip
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri 2 & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            zstd \
+            rpm
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui/src-tauri
+
+      - name: Build UI & Kodi zip
+        run: |
+          npm ci
+          npm --prefix ui ci
+          npm run build:ui
+          npm run build:kodi
+
+      - name: Build Tauri 2 native binary + .deb & .rpm
+        working-directory: ui
+        run: npx tauri build --bundles deb,rpm
+
+      - name: Assemble Linux & Server .tar.zst artifacts
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p release-artifacts staging/desktop-pkg
+          BIN="ui/src-tauri/target/release/doc-iptv-control-center"
+          ICON="ui/src-tauri/icons/icon.png"
+
+          DEB_SRC="$(find ui/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)"
+          RPM_SRC="$(find ui/src-tauri/target/release/bundle/rpm -maxdepth 1 -name '*.rpm' | head -n 1)"
+
+          cp "${DEB_SRC}" "release-artifacts/doc-iptv-control-center_${VERSION}_amd64.deb"
+          cp "${RPM_SRC}" "release-artifacts/doc-iptv-control-center-${VERSION}-1.x86_64.rpm"
+          cp "kodi/plugin.video.doc.iptv.zip" "release-artifacts/plugin.video.doc.iptv.zip"
+
+          # Portable Linux desktop .tar.zst
+          PKG_DIR="staging/desktop-pkg/doc-iptv-control-center-${VERSION}"
+          mkdir -p "${PKG_DIR}"
+          cp "${BIN}" "${PKG_DIR}/doc-iptv-control-center"
+          cp "${ICON}" "${PKG_DIR}/icon.png"
+          cat > "${PKG_DIR}/doc-iptv-control-center.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Doc IPTV Control Center
+          Comment=OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)
+          Exec=/usr/bin/doc-iptv-control-center
+          Icon=doc-iptv-control-center
+          Terminal=false
+          Categories=AudioVideo;Video;Network;
+          StartupNotify=true
+          DESKTOP
+          cat > "${PKG_DIR}/install-user.sh" <<'INSTALLER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
+          install -m755 "$DIR/doc-iptv-control-center" "$HOME/.local/bin/doc-iptv-control-center"
+          install -m644 "$DIR/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/doc-iptv-control-center.png"
+          sed "s|^Exec=.*|Exec=$HOME/.local/bin/doc-iptv-control-center|" "$DIR/doc-iptv-control-center.desktop" > "$HOME/.local/share/applications/doc-iptv-control-center.desktop"
+          echo "Installed Doc IPTV Control Center to ~/.local/bin/doc-iptv-control-center"
+          INSTALLER
+          chmod +x "${PKG_DIR}/install-user.sh"
+
+          tar --zstd -cf "release-artifacts/doc-iptv-control-center-${VERSION}-linux-x86_64.tar.zst" \
+            -C "staging/desktop-pkg" "doc-iptv-control-center-${VERSION}"
+
+          # Portable Node.js server + pre-built OLED UI archive
+          tar --zstd -cf "release-artifacts/stremio-doc-iptv-addon-${VERSION}-server.tar.zst" \
+            package.json package-lock.json README.md src scripts doc/README.md ui/dist kodi/plugin.video.doc.iptv.zip
+
+          # Stage raw binary + icon for the Arch makepkg job
+          mkdir -p arch-inputs
+          cp "${BIN}" arch-inputs/doc-iptv-control-center
+          cp "${ICON}" arch-inputs/doc-iptv-control-center.png
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: release-artifacts/*
+
+      - name: Upload binary inputs for Arch package
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-inputs
+          path: arch-inputs/*
+
+  build-arch:
+    name: Build Arch / CachyOS .pkg.tar.zst
+    needs: [verify, build-linux]
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Download compiled binary & icon
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-inputs
+          path: /tmp/arch-build
+
+      - name: Build .pkg.tar.zst with makepkg
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          pacman -Sy --noconfirm base-devel zstd
+          useradd -m builder
+          chmod +x /tmp/arch-build/doc-iptv-control-center
+
+          cat > /tmp/arch-build/doc-iptv-control-center.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Doc IPTV Control Center
+          Comment=OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)
+          Exec=/usr/bin/doc-iptv-control-center
+          Icon=doc-iptv-control-center
+          Terminal=false
+          Categories=AudioVideo;Video;Network;
+          StartupNotify=true
+          DESKTOP
+
+          cat > /tmp/arch-build/PKGBUILD <<PKGBUILD
+          pkgname=doc-iptv-control-center
+          pkgver=${VERSION}
+          pkgrel=1
+          pkgdesc="OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)"
+          arch=('x86_64')
+          url="https://github.com/${{ github.repository }}"
+          license=('MIT')
+          depends=('webkit2gtk-4.1' 'gtk3' 'libappindicator-gtk3')
+          options=('!strip' '!debug')
+
+          package() {
+            install -Dm755 "\${startdir}/doc-iptv-control-center" "\${pkgdir}/usr/bin/doc-iptv-control-center"
+            install -Dm644 "\${startdir}/doc-iptv-control-center.desktop" "\${pkgdir}/usr/share/applications/doc-iptv-control-center.desktop"
+            install -Dm644 "\${startdir}/doc-iptv-control-center.png" "\${pkgdir}/usr/share/icons/hicolor/512x512/apps/doc-iptv-control-center.png"
+          }
+          PKGBUILD
+
+          chown -R builder:builder /tmp/arch-build
+          su - builder -c "cd /tmp/arch-build && PKGEXT='.pkg.tar.zst' makepkg -f --nodeps --skipinteg"
+
+          mkdir -p arch-out
+          PKG_FILE="$(find /tmp/arch-build -maxdepth 1 -name '*.pkg.tar.zst' | head -n 1)"
+          cp "${PKG_FILE}" "arch-out/doc-iptv-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
+
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-artifact
+          path: arch-out/*.pkg.tar.zst
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, build-linux, build-arch]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-artifacts
+          path: dist-release
+
+      - name: Download Arch package
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-artifact
+          path: dist-release
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist-release
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist-release/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "${TAG}" dist-release/* \
+              --repo "${{ github.repository }}" \
+              --title "${TAG} — Doc M3U IPTV & OLED Control Center" \
+              --generate-notes
+          fi
