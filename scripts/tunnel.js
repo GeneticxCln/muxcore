@@ -1,13 +1,19 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { loadConfig } from '../src/config.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const keyPath = path.join(ROOT, 'data', 'tunnel-key');
-const knownHostsPath = path.join(ROOT, 'data', 'srvus_known_hosts');
-const secretPath = path.join(ROOT, 'data', 'tunnel-secret');
-const urlPath = path.join(ROOT, 'data', 'tunnel-manifest-url.txt');
+function parsePort(raw, fallback) {
+  const n = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+
+const config = loadConfig(process.env);
+const keyPath = path.join(config.dataDir, 'tunnel-key');
+const knownHostsPath = path.join(config.dataDir, 'srvus_known_hosts');
+const secretPath = path.join(config.dataDir, 'tunnel-secret');
+const urlPath = path.join(config.dataDir, 'tunnel-manifest-url.txt');
+const proxyPort = parsePort(process.env.TUNNEL_PROXY_PORT, 7100);
 const retryDelayMs = 5000;
 
 if (!fs.existsSync(keyPath)) {
@@ -37,7 +43,7 @@ const sshArgs = [
   '-o', 'ServerAliveCountMax=3',
   '-o', 'ExitOnForwardFailure=yes',
   '-o', 'RequestTTY=no',
-  '-R', '1:localhost:7100',
+  '-R', `1:localhost:${proxyPort}`,
   'srv.us'
 ];
 
@@ -81,11 +87,14 @@ function scheduleRestart() {
 
 function start() {
   if (stopping) return;
+  buffer = '';
   child = spawn('ssh', sshArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', handleOutput);
   child.stderr.on('data', handleOutput);
   child.on('error', (err) => {
     console.warn(`[tunnel] Could not start ssh: ${err.message}`);
+    child = null;
+    if (!stopping) scheduleRestart();
   });
   child.on('close', (code) => {
     child = null;
@@ -99,9 +108,25 @@ function shutdown(signal) {
   if (stopping) return;
   stopping = true;
   clearTimeout(retryTimer);
-  if (child) child.kill('SIGTERM');
+  const activeChild = child;
+  if (activeChild) {
+    try {
+      activeChild.kill('SIGTERM');
+    } catch {
+      // Ignore already exited child
+    }
+  }
   console.log(`[tunnel] ${signal}: stopped`);
-  setTimeout(() => process.exit(0), 250).unref();
+  setTimeout(() => {
+    if (activeChild && activeChild.exitCode === null && !activeChild.killed) {
+      try {
+        activeChild.kill('SIGKILL');
+      } catch {
+        // Ignore
+      }
+    }
+    process.exit(0);
+  }, 250).unref();
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));

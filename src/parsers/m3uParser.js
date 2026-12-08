@@ -143,7 +143,7 @@ function safeDecodeComponent(value) {
   }
 }
 
-function parseKodiPipeHeaders(rawUrl) {
+export function parseKodiPipeHeaders(rawUrl) {
   // Support optional Kodi/IPTV pipe syntax: https://example.com/a.m3u8|User-Agent=Foo&Referer=Bar
   const pipeIdx = rawUrl.indexOf('|');
   if (pipeIdx === -1) return { url: rawUrl, headers: {} };
@@ -178,6 +178,11 @@ export function parseIptvM3u(rawText, { sourceFile = null, maxEntries = Infinity
     if (!line || line === '#EXTM3U' || line.startsWith('#EXTM3U ')) continue;
 
     if (line.startsWith('#EXTINF:')) {
+      if (pendingMeta) {
+        // Previous #EXTINF had no URL line; reset stale headers/group so they do not leak.
+        pendingHeaders = {};
+        pendingGroup = null;
+      }
       pendingMeta = parseExtInfLine(line);
       continue;
     }

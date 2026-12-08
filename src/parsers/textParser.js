@@ -1,4 +1,4 @@
-import { deriveFallbackNameFromUrl, parseIptvM3u } from './m3uParser.js';
+import { deriveFallbackNameFromUrl, parseIptvM3u, parseKodiPipeHeaders } from './m3uParser.js';
 
 const URL_REGEX = /https?:\/\/[^\s<>"'`)\]]+/gi;
 
@@ -16,8 +16,14 @@ function cleanExtractedUrl(u) {
  */
 export function parseTextContent(rawText, { sourceFile = null } = {}) {
   const text = String(rawText || '').replace(/^\uFEFF/, '');
-  if (text.trimStart().startsWith('#EXTM3U')) {
-    return parseIptvM3u(text, { sourceFile });
+  const m3uMatch = text.match(/(?:^|\r?\n)[ \t]*#EXTM3U\b/);
+  if (m3uMatch) {
+    const startIdx = m3uMatch.index + (m3uMatch[0].startsWith('\n') || m3uMatch[0].startsWith('\r') ? m3uMatch[0].indexOf('#EXTM3U') : 0);
+    const prefix = text.slice(0, startIdx).trim();
+    const m3uEntries = parseIptvM3u(text.slice(startIdx), { sourceFile });
+    if (!prefix) return m3uEntries;
+    const prefixEntries = parseTextContent(prefix, { sourceFile });
+    return [...prefixEntries, ...m3uEntries];
   }
 
   const entries = [];
@@ -43,17 +49,28 @@ export function parseTextContent(rawText, { sourceFile = null } = {}) {
       continue;
     }
 
-    // Pipe-delimited format: "Name | URL" or "Group | Name | URL"
+    // Pipe-delimited format: "Name | URL", "Group | Name | URL", or Kodi pipe headers "URL|Key=Val&..."
     if (line.includes('|')) {
       const parts = line.split('|').map((p) => p.trim());
       const urlIdx = parts.findIndex((p) => /^https?:\/\//i.test(p));
       if (urlIdx !== -1) {
-        const url = cleanExtractedUrl(parts[urlIdx]);
+        let urlPart = parts[urlIdx];
+        let headers = null;
+        // Preserve Kodi pipe headers trailing after the URL (e.g. https://.../a.m3u8|User-Agent=VLC&Referer=...)
+        const tailParts = parts.slice(urlIdx + 1).filter(Boolean);
+        if (tailParts.length > 0 && tailParts[0].includes('=') && !/^https?:\/\//i.test(tailParts[0])) {
+          const parsedPipe = parseKodiPipeHeaders(`${urlPart}|${tailParts.join('|')}`);
+          urlPart = parsedPipe.url;
+          if (Object.keys(parsedPipe.headers).length > 0) {
+            headers = parsedPipe.headers;
+          }
+        }
+        const url = cleanExtractedUrl(urlPart);
         let rawGroup = null;
         let rawName = '';
         if (urlIdx >= 2) {
           rawGroup = parts[0] || null;
-          rawName = parts[1] || '';
+          rawName = parts.slice(1, urlIdx).filter(Boolean).join(' | ');
         } else if (urlIdx === 1) {
           rawName = parts[0] || '';
         }
@@ -65,7 +82,7 @@ export function parseTextContent(rawText, { sourceFile = null } = {}) {
           rawTvgId: null,
           rawTvgName: null,
           rawLogo: null,
-          headers: null
+          headers
         });
         continue;
       }
@@ -125,7 +142,11 @@ export function parseCsvContent(rawText, { sourceFile = null } = {}) {
 
   const firstRow = parseCsvLine(lines[0]);
   const lowerHeaders = firstRow.map((h) => h.toLowerCase().replace(/[\s-]+/g, '_'));
-  const hasHeader = lowerHeaders.includes('url') || lowerHeaders.includes('link') || lowerHeaders.includes('stream_url');
+  const hasHeader =
+    lowerHeaders.includes('url') ||
+    lowerHeaders.includes('link') ||
+    lowerHeaders.includes('stream_url') ||
+    lowerHeaders.includes('href');
 
   const colMap = {
     url: hasHeader ? lowerHeaders.findIndex((h) => ['url', 'link', 'stream_url', 'href'].includes(h)) : 1,
@@ -142,10 +163,12 @@ export function parseCsvContent(rawText, { sourceFile = null } = {}) {
 
   for (let i = startIdx; i < lines.length; i += 1) {
     const cols = parseCsvLine(lines[i]);
-    let url = colMap.url >= 0 ? cols[colMap.url] : '';
+    let urlColIdx = colMap.url;
+    let url = urlColIdx >= 0 ? cols[urlColIdx] : '';
     if (!url || !/^https?:\/\//i.test(url)) {
       // Fallback: find any column containing an http(s) URL
-      url = cols.find((c) => /^https?:\/\//i.test(c)) || '';
+      urlColIdx = cols.findIndex((c) => /^https?:\/\//i.test(c));
+      url = urlColIdx >= 0 ? cols[urlColIdx] : '';
     }
     if (!url) continue;
 
@@ -153,12 +176,17 @@ export function parseCsvContent(rawText, { sourceFile = null } = {}) {
     if (colMap.userAgent >= 0 && cols[colMap.userAgent]) headers['User-Agent'] = cols[colMap.userAgent];
     if (colMap.referer >= 0 && cols[colMap.referer]) headers.Referer = cols[colMap.referer];
 
-    const rawName = (colMap.name >= 0 ? cols[colMap.name] : '') || deriveFallbackNameFromUrl(url, entries.length + 1);
+    let nameCandidate = colMap.name >= 0 && colMap.name !== urlColIdx ? cols[colMap.name] : '';
+    if (!nameCandidate && !hasHeader) {
+      nameCandidate = cols.find((c, idx) => idx !== urlColIdx && c && !/^https?:\/\//i.test(c)) || '';
+    }
+    const rawName = nameCandidate || deriveFallbackNameFromUrl(url, entries.length + 1);
+    const rawGroup = (colMap.group >= 0 && colMap.group !== urlColIdx ? cols[colMap.group] : '') || null;
     entries.push({
       url: cleanExtractedUrl(url),
       sourceFile,
       rawName,
-      rawGroup: (colMap.group >= 0 ? cols[colMap.group] : '') || null,
+      rawGroup,
       rawTvgId: (colMap.tvgId >= 0 ? cols[colMap.tvgId] : '') || null,
       rawTvgName: null,
       rawLogo: (colMap.logo >= 0 ? cols[colMap.logo] : '') || null,

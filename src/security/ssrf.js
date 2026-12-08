@@ -150,8 +150,11 @@ const BLOCKED_IPV4_CIDRS = [
 const BLOCKED_IPV6_CIDRS = [
   '::/96',              // Unspecified, loopback and deprecated IPv4-compatible (e.g. ::127.0.0.1)
   '::1/128',            // Loopback (explicit, subset of ::/96)
+  '64:ff9b:1::/48',     // Local-use NAT64 (RFC 8215)
   '100::/64',           // Discard
+  '2001::/32',          // Teredo tunneling
   '2001:db8::/32',      // Documentation
+  '2002::/16',          // 6to4 (embeds IPv4 in bits 16..47)
   'fc00::/7',           // Unique local (private, incl. fd00:ec2::254)
   'fe80::/10',          // Link-local
   'ff00::/8'            // Multicast
@@ -160,17 +163,27 @@ const BLOCKED_IPV6_CIDRS = [
 const IPV4_MAPPED_V6 = parseCidr('::ffff:0:0/96');
 const IPV4_TRANSLATED_V6 = parseCidr('::ffff:0:0:0/96');
 const NAT64_WELL_KNOWN = parseCidr('64:ff9b::/96');
+const NAT64_LOCAL_USE = parseCidr('64:ff9b:1::/48');
+const SIXTOFOUR_V6 = parseCidr('2002::/16');
 
-function extractEmbeddedIpv4(ipv6) {
+function intToIpv4(val) {
+  const n = Number(val) >>> 0;
+  return [
+    (n >>> 24) & 0xff,
+    (n >>> 16) & 0xff,
+    (n >>> 8) & 0xff,
+    n & 0xff
+  ].join('.');
+}
+
+function extractEmbeddedIpv4(ipv6, { from6to4 = false } = {}) {
   const v = expandIpv6ToBigInt(ipv6);
   if (v === null) return null;
-  const low32 = Number(v & 0xffffffffn);
-  return [
-    (low32 >>> 24) & 0xff,
-    (low32 >>> 16) & 0xff,
-    (low32 >>> 8) & 0xff,
-    low32 & 0xff
-  ].join('.');
+  if (from6to4) {
+    // 6to4 embeds IPv4 in bits 16..47 (i.e. right-shifted by 80 bits)
+    return intToIpv4((v >> 80n) & 0xffffffffn);
+  }
+  return intToIpv4(v & 0xffffffffn);
 }
 
 export function isIpAllowed(ip, options = {}) {
@@ -180,15 +193,19 @@ export function isIpAllowed(ip, options = {}) {
   const trustedCidrs = (options.trustedPrivateCidrs || []).map(parseCidr).filter(Boolean);
   const explicitlyTrusted = trustedCidrs.some((c) => ipMatchesCidr(ip, c));
 
-  // Unwrap IPv4-embedded IPv6 prefixes so ::ffff:127.0.0.1 and NAT64 forms cannot bypass IPv4 blocks.
+  // Unwrap IPv4-embedded IPv6 prefixes so ::ffff:127.0.0.1, NAT64, and 6to4 forms cannot bypass IPv4 blocks.
   let embeddedV4 = null;
-  if (
-    version === 6 &&
-    (ipMatchesCidr(ip, IPV4_MAPPED_V6) ||
+  if (version === 6) {
+    if (
+      ipMatchesCidr(ip, IPV4_MAPPED_V6) ||
       ipMatchesCidr(ip, IPV4_TRANSLATED_V6) ||
-      ipMatchesCidr(ip, NAT64_WELL_KNOWN))
-  ) {
-    embeddedV4 = extractEmbeddedIpv4(ip);
+      ipMatchesCidr(ip, NAT64_WELL_KNOWN) ||
+      ipMatchesCidr(ip, NAT64_LOCAL_USE)
+    ) {
+      embeddedV4 = extractEmbeddedIpv4(ip);
+    } else if (ipMatchesCidr(ip, SIXTOFOUR_V6)) {
+      embeddedV4 = extractEmbeddedIpv4(ip, { from6to4: true });
+    }
   }
 
   // Cloud metadata endpoints stay blocked even under an over-broad trusted CIDR.
@@ -275,6 +292,30 @@ export async function resolveAndValidateHost(hostname, options = {}) {
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const SENSITIVE_HEADER_NAMES = new Set(['authorization', 'cookie', 'proxy-authorization']);
+
+/**
+ * Returns a shallow copy of `headers` without sensitive auth/cookie headers (case-insensitive).
+ */
+export function stripSensitiveHeaders(headers) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (!SENSITIVE_HEADER_NAMES.has(k.toLowerCase())) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function buildSafeWireHeaders(baseHeaders) {
+  const out = {};
+  for (const [k, v] of Object.entries(baseHeaders || {})) {
+    if (k.toLowerCase() === 'connection') continue;
+    out[k] = v;
+  }
+  out.connection = 'close';
+  return out;
+}
 
 /**
  * Performs an SSRF-validated, DNS-pinned HTTP request with manual redirect revalidation.
@@ -284,7 +325,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export async function safeHttpRequest(rawUrl, reqOptions = {}, ssrfOptions = {}) {
   const maxRedirects = ssrfOptions.maxRedirects ?? 5;
   const timeoutMs = reqOptions.timeoutMs ?? 5000;
-  const baseHeaders = { ...(reqOptions.headers || {}) };
+  let baseHeaders = { ...(reqOptions.headers || {}) };
   let currentUrl = rawUrl;
   let redirects = 0;
 
@@ -313,10 +354,7 @@ export async function safeHttpRequest(rawUrl, reqOptions = {}, ssrfOptions = {})
       response = await pinnedDnsStore.run(pinMap, () =>
         undiciRequest(parsed.toString(), {
           method: reqOptions.method || 'GET',
-          headers: {
-            connection: 'close',
-            ...baseHeaders
-          },
+          headers: buildSafeWireHeaders(baseHeaders),
           dispatcher: pinnedAgent,
           signal: controller.signal,
           headersTimeout: timeoutMs,
@@ -332,32 +370,43 @@ export async function safeHttpRequest(rawUrl, reqOptions = {}, ssrfOptions = {})
     }
 
     clearTimeout(timer);
-    if (reqOptions.signal) reqOptions.signal.removeEventListener('abort', onExternalAbort);
 
     if (REDIRECT_STATUSES.has(response.statusCode)) {
+      if (reqOptions.signal) reqOptions.signal.removeEventListener('abort', onExternalAbort);
       const location = response.headers.location;
-      // Drain/discard redirect body cleanly without triggering unhandled AbortError
+      // Destroy redirect body immediately instead of draining an unbounded payload.
       response.body.on('error', () => {});
-      await response.body.dump().catch(() => {});
+      response.body.destroy();
       if (!location) {
-        // The body was already drained/destroyed above, so never hand it back to callers.
         throw new SsrfError('INVALID_REDIRECT', `Redirect from ${parsed.toString()} is missing a Location header`);
       }
       if (redirects >= maxRedirects) {
         throw new SsrfError('TOO_MANY_REDIRECTS', `Exceeded max redirects (${maxRedirects}) from ${rawUrl}`);
       }
-      const nextUrl = new URL(Array.isArray(location) ? location[0] : location, parsed).toString();
-      // Strip sensitive headers when redirecting cross-origin
+      let nextUrl;
+      try {
+        nextUrl = new URL(Array.isArray(location) ? location[0] : location, parsed).toString();
+      } catch {
+        throw new SsrfError('INVALID_REDIRECT', `Invalid redirect Location from ${parsed.toString()}`);
+      }
+      // Strip sensitive headers case-insensitively when redirecting cross-origin
       const nextParsed = parseAndValidateUrl(nextUrl);
       if (nextParsed.origin !== parsed.origin) {
-        delete baseHeaders.authorization;
-        delete baseHeaders.Authorization;
-        delete baseHeaders.cookie;
-        delete baseHeaders.Cookie;
+        baseHeaders = stripSensitiveHeaders(baseHeaders);
       }
       currentUrl = nextUrl;
       redirects += 1;
       continue;
+    }
+
+    // Keep caller abort signal wired until body finishes or closes so in-flight body reads abort cleanly.
+    if (reqOptions.signal) {
+      const detachSignal = () => {
+        reqOptions.signal.removeEventListener('abort', onExternalAbort);
+      };
+      response.body.once('close', detachSignal);
+      response.body.once('end', detachSignal);
+      response.body.once('error', detachSignal);
     }
 
     return {

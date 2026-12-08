@@ -23,6 +23,10 @@ function minutesBetween(olderIso, newerIso) {
   return diffMs / 60000;
 }
 
+function escapeLikePattern(str) {
+  return String(str || '').replace(/[\\%_]/g, '\\$&');
+}
+
 /**
  * Repository wrapping synchronous node:sqlite calls in micro-short transactions
  * and indexed, bounded queries to protect Node's event loop.
@@ -31,6 +35,7 @@ export class AddonRepository {
   constructor(db, config) {
     this.db = db;
     this.config = config;
+    this._scanBaselineActiveIds = new Map();
     this._prepareStatements();
   }
 
@@ -49,6 +54,10 @@ export class AddonRepository {
           updated_at = excluded.updated_at
       `),
 
+      getChannelByCanonicalKey: this.db.prepare(`
+        SELECT id, display_name, group_name, logo_url, created_at FROM channels WHERE canonical_key = ?
+      `),
+
       upsertSource: this.db.prepare(`
         INSERT INTO sources (
           channel_id, url, origin_type, parent_source_id, source_file,
@@ -58,7 +67,10 @@ export class AddonRepository {
         ON CONFLICT(url) DO UPDATE SET
           channel_id = excluded.channel_id,
           origin_type = excluded.origin_type,
-          parent_source_id = COALESCE(excluded.parent_source_id, sources.parent_source_id),
+          parent_source_id = CASE
+            WHEN excluded.origin_type = 'local_doc' THEN NULL
+            ELSE COALESCE(excluded.parent_source_id, sources.parent_source_id)
+          END,
           source_file = COALESCE(excluded.source_file, sources.source_file),
           raw_name = excluded.raw_name,
           raw_group = COALESCE(excluded.raw_group, sources.raw_group),
@@ -250,15 +262,47 @@ export class AddonRepository {
     return this.runInTransaction(() => {
       const saved = [];
       for (const item of entries) {
-        this.stmts.upsertChannel.run(
-          item.channelId,
-          item.canonicalKey,
-          item.displayName,
-          item.groupName || 'General',
-          item.logoUrl || null,
-          nowIso,
-          nowIso
-        );
+        // Handle ID_PREFIX changes cleanly without hitting UNIQUE(canonical_key)
+        const existingByKey = this.stmts.getChannelByCanonicalKey.get(item.canonicalKey);
+        if (existingByKey && existingByKey.id !== item.channelId) {
+          this.db.prepare(`UPDATE channels SET canonical_key = ? WHERE id = ?`).run(
+            `__migrating__:${existingByKey.id}`,
+            existingByKey.id
+          );
+          const mergedName =
+            existingByKey.display_name && existingByKey.display_name !== 'Untitled Channel'
+              ? existingByKey.display_name
+              : item.displayName;
+          const mergedGroup =
+            existingByKey.group_name && existingByKey.group_name !== 'General'
+              ? existingByKey.group_name
+              : (item.groupName || 'General');
+          const mergedLogo = existingByKey.logo_url || item.logoUrl || null;
+          this.stmts.upsertChannel.run(
+            item.channelId,
+            item.canonicalKey,
+            mergedName,
+            mergedGroup,
+            mergedLogo,
+            existingByKey.created_at || nowIso,
+            nowIso
+          );
+          this.db.prepare(`UPDATE sources SET channel_id = ? WHERE channel_id = ?`).run(
+            item.channelId,
+            existingByKey.id
+          );
+          this.db.prepare(`DELETE FROM channels WHERE id = ?`).run(existingByKey.id);
+        } else {
+          this.stmts.upsertChannel.run(
+            item.channelId,
+            item.canonicalKey,
+            item.displayName,
+            item.groupName || 'General',
+            item.logoUrl || null,
+            nowIso,
+            nowIso
+          );
+        }
         const row = this.stmts.upsertSource.get(
           item.channelId,
           item.url,
@@ -281,6 +325,9 @@ export class AddonRepository {
   }
 
   createScan({ trigger = 'manual', totalUrls = 0, httpConcurrency, playbackConcurrency, startedAt = new Date().toISOString() }) {
+    // Snapshot which sources were already active BEFORE Phase A runs so mid-scan
+    // promotions cannot inflate previouslyActiveTested in Phase B's circuit breaker.
+    const activeRows = this.db.prepare(`SELECT id FROM sources WHERE is_active = 1`).all();
     const row = this.stmts.createScan.get(
       trigger,
       startedAt,
@@ -288,6 +335,7 @@ export class AddonRepository {
       httpConcurrency ?? this.config.httpConcurrency,
       playbackConcurrency ?? this.config.playbackConcurrency
     );
+    this._scanBaselineActiveIds.set(row.id, new Set(activeRows.map((r) => r.id)));
     return row.id;
   }
 
@@ -359,6 +407,7 @@ export class AddonRepository {
   }
 
   failScan(scanId, reason, nowIso = new Date().toISOString()) {
+    this._scanBaselineActiveIds.delete(scanId);
     this.stmts.markScanFailed.run(nowIso, reason, scanId);
   }
 
@@ -386,9 +435,13 @@ export class AddonRepository {
     // Transition running -> evaluating. If already evaluating/committed/etc., do not double-apply.
     const claimed = this.stmts.markScanEvaluating.run(scanId);
     if (claimed.changes === 0) {
+      this._scanBaselineActiveIds.delete(scanId);
       const existing = this.stmts.getScanById.get(scanId);
       return { alreadyFinalized: true, status: existing?.status || 'missing' };
     }
+
+    const baselineActiveIds = this._scanBaselineActiveIds.get(scanId) || null;
+    this._scanBaselineActiveIds.delete(scanId);
 
     return this.runInTransaction(() => {
       const staged = this.stmts.getScanResultsForScan.all(scanId);
@@ -415,7 +468,10 @@ export class AddonRepository {
         if (rank >= 4) playableCount += 1;
         if (rank === 0) deadCount += 1;
 
-        if (row.prev_is_active === 1 && row.observed_source_type !== 'iptv_playlist') {
+        const wasPreviouslyActive = baselineActiveIds
+          ? baselineActiveIds.has(row.source_id)
+          : row.prev_is_active === 1;
+        if (wasPreviouslyActive && row.observed_source_type !== 'iptv_playlist') {
           previouslyActiveTested += 1;
           if (!meetsServeThreshold(row.observed_stage, minServeStage)) {
             previouslyActiveFailed += 1;
@@ -489,6 +545,26 @@ export class AddonRepository {
             markMissingStmt.run(nowIso, nowIso, s.id);
           }
         }
+
+        // Cascade absence to remote_m3u descendants whose ancestor playlist is no longer
+        // present in doc/ (or was deleted), so removed portals do not orphan children forever.
+        this.db.prepare(`
+          WITH RECURSIVE reachable_sources(id) AS (
+            SELECT id FROM sources WHERE origin_type = 'local_doc' AND present_in_doc = 1
+            UNION ALL
+            SELECT s.id
+            FROM sources s
+            JOIN reachable_sources rs ON s.parent_source_id = rs.id
+            WHERE s.origin_type = 'remote_m3u' AND s.present_in_doc = 1
+          )
+          UPDATE sources
+          SET present_in_doc = 0,
+              missing_since = COALESCE(missing_since, ?),
+              updated_at = ?
+          WHERE origin_type = 'remote_m3u'
+            AND present_in_doc = 1
+            AND id NOT IN (SELECT id FROM reachable_sources)
+        `).run(nowIso, nowIso);
       }
 
       // Update present_in_doc ONLY for remote playlists whose expansion completed cleanly
@@ -553,7 +629,18 @@ export class AddonRepository {
           let nextActive = 0;
 
           if (row.prev_is_active === 1) {
-            const minsSincePlayable = minutesBetween(row.prev_playable_verified_at, nowIso);
+            // For sources activated under MIN_SERVE_STAGE=valid_media, playable_verified_at
+            // may be NULL; fall back to the last passing observation so grace still applies.
+            let lastVerifiedAt = row.prev_playable_verified_at;
+            if (!lastVerifiedAt) {
+              const lastPass = this.db.prepare(`
+                SELECT MAX(checked_at) AS checked_at
+                FROM scan_results
+                WHERE source_id = ? AND observed_stage IN ('playable', 'valid_media')
+              `).get(row.source_id);
+              lastVerifiedAt = lastPass?.checked_at || null;
+            }
+            const minsSincePlayable = minutesBetween(lastVerifiedAt, nowIso);
             const exceededFails = nextFailures >= maxFails;
             const exceededGrace = minsSincePlayable >= graceMin;
             // Preserve last-known-good until BOTH fail count AND grace window are exceeded
@@ -670,8 +757,8 @@ export class AddonRepository {
     }
 
     if (search) {
-      const pattern = `%${search.toLowerCase()}%`;
-      where.push(`(LOWER(c.display_name) LIKE ? OR LOWER(c.group_name) LIKE ?)`);
+      const pattern = `%${escapeLikePattern(search.toLowerCase())}%`;
+      where.push(`(LOWER(c.display_name) LIKE ? ESCAPE '\\' OR LOWER(c.group_name) LIKE ? ESCAPE '\\')`);
       params.push(pattern, pattern);
     }
 
@@ -742,6 +829,29 @@ export class AddonRepository {
       `)
       .all();
 
+    // Compute exact nesting depth from parent_source_id chains so nested playlists do not
+    // reset back to depth 1 across scans.
+    const parentById = new Map(all.map((s) => [s.id, { parentId: s.parent_source_id, originType: s.origin_type }]));
+    const depthMemo = new Map();
+    const resolveDepth = (id) => {
+      if (depthMemo.has(id)) return depthMemo.get(id);
+      const visiting = new Set();
+      let cur = id;
+      let depth = 0;
+      while (cur != null && !visiting.has(cur)) {
+        visiting.add(cur);
+        const node = parentById.get(cur);
+        if (!node || node.originType !== 'remote_m3u') break;
+        depth += 1;
+        cur = node.parentId;
+      }
+      depthMemo.set(id, depth);
+      return depth;
+    };
+    for (const s of all) {
+      s.depth = s.origin_type === 'remote_m3u' ? Math.max(1, resolveDepth(s.id)) : 0;
+    }
+
     if (includeRecentlyDead || deadRecheckHours <= 0) return all;
 
     const cutoffMs = Date.parse(nowIso) - (deadRecheckHours * 3600 * 1000);
@@ -751,6 +861,30 @@ export class AddonRepository {
       const checkedMs = Date.parse(s.last_checked_at);
       return !Number.isFinite(checkedMs) || checkedMs <= cutoffMs;
     });
+  }
+
+  /**
+   * Returns URLs of present_in_doc sources skipped by `getSourcesForScan` due to
+   * the dead recheck window so remote playlist expansion does not re-queue them.
+   */
+  getRecentlyDeadUrls({ deadRecheckHours = 12, nowIso = new Date().toISOString() } = {}) {
+    if (deadRecheckHours <= 0) return new Map();
+    const cutoffMs = Date.parse(nowIso) - (deadRecheckHours * 3600 * 1000);
+    const rows = this.db
+      .prepare(`
+        SELECT id, url, last_checked_at
+        FROM sources
+        WHERE present_in_doc = 1 AND is_active = 0 AND stage = 'dead' AND last_checked_at IS NOT NULL
+      `)
+      .all();
+    const skipped = new Map();
+    for (const r of rows) {
+      const checkedMs = Date.parse(r.last_checked_at);
+      if (Number.isFinite(checkedMs) && checkedMs > cutoffMs) {
+        skipped.set(r.url, r.id);
+      }
+    }
+    return skipped;
   }
 
   getSummaryCounts() {
@@ -846,8 +980,8 @@ export class AddonRepository {
       where.push(`s.is_active = 1`);
     }
     if (search) {
-      const p = `%${search.toLowerCase()}%`;
-      where.push(`(LOWER(s.raw_name) LIKE ? OR LOWER(s.url) LIKE ? OR LOWER(COALESCE(s.raw_group, '')) LIKE ?)`);
+      const p = `%${escapeLikePattern(search.toLowerCase())}%`;
+      where.push(`(LOWER(s.raw_name) LIKE ? ESCAPE '\\' OR LOWER(s.url) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.raw_group, '')) LIKE ? ESCAPE '\\')`);
       params.push(p, p, p);
     }
 

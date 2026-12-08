@@ -6,8 +6,9 @@ Wants=network-online.target stremio-doc-proxy.service
 [Service]
 Type=simple
 WorkingDirectory=@PROJECT_ROOT@
-ExecStartPre=/usr/bin/bash -c 'for i in $(seq 1 60); do (echo >/dev/tcp/127.0.0.1/7100) >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
-ExecStart=/usr/bin/node scripts/tunnel.js
+Environment="TUNNEL_PROXY_PORT=@PROXY_PORT@"
+ExecStartPre=/usr/bin/env bash -c 'for i in $(seq 1 60); do (echo >/dev/tcp/127.0.0.1/@PROXY_PORT@) >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+ExecStart=@NODE_BIN@ scripts/tunnel.js
 Restart=always
 RestartSec=5
 TimeoutStopSec=10

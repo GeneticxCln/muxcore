@@ -1,4 +1,4 @@
-import { safeHttpRequest, SsrfError } from '../security/ssrf.js';
+import { safeHttpRequest, SsrfError, stripSensitiveHeaders } from '../security/ssrf.js';
 import { classifyM3uDocument } from '../parsers/m3uParser.js';
 import { detectMediaContainer, looksLikeTextOrHtml } from './mpegts.js';
 
@@ -10,6 +10,8 @@ export async function readBoundedBody(body, { maxBytes = 16384, timeoutMs = 5000
   const chunks = [];
   let total = 0;
   let timedOut = false;
+  let hitLimit = false;
+  let errored = false;
 
   body.on('error', () => {});
 
@@ -21,10 +23,17 @@ export async function readBoundedBody(body, { maxBytes = 16384, timeoutMs = 5000
   try {
     for await (const chunk of body) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (buf.length === 0) continue;
       const remaining = maxBytes - total;
-      if (buf.length >= remaining) {
+      if (remaining <= 0) {
+        hitLimit = true;
+        body.destroy();
+        break;
+      }
+      if (buf.length > remaining) {
         chunks.push(buf.subarray(0, remaining));
         total += remaining;
+        hitLimit = true;
         body.destroy();
         break;
       }
@@ -33,8 +42,11 @@ export async function readBoundedBody(body, { maxBytes = 16384, timeoutMs = 5000
     }
   } catch (err) {
     // Ignore abort errors caused by our own intentional stop after reaching maxBytes
-    if (total === 0 && !timedOut) {
-      throw err;
+    if (!hitLimit && !timedOut) {
+      if (total === 0) {
+        throw err;
+      }
+      errored = true;
     }
   } finally {
     clearTimeout(timer);
@@ -46,8 +58,27 @@ export async function readBoundedBody(body, { maxBytes = 16384, timeoutMs = 5000
   return {
     buffer: Buffer.concat(chunks, total),
     timedOut,
-    truncated: total >= maxBytes
+    errored,
+    truncated: hitLimit || timedOut || errored
   };
+}
+
+export function headersForOrigin(baseHeaders, sourceUrl, targetUrl) {
+  try {
+    if (new URL(sourceUrl).origin === new URL(targetUrl).origin) {
+      return baseHeaders;
+    }
+  } catch {
+    // Fall through to strip sensitive headers conservatively
+  }
+  return stripSensitiveHeaders(baseHeaders);
+}
+
+function parseVariantResolutionArea(resolution) {
+  if (!resolution) return 0;
+  const match = String(resolution).match(/(\d+)\s*x\s*(\d+)/i);
+  if (!match) return 0;
+  return Number.parseInt(match[1], 10) * Number.parseInt(match[2], 10);
 }
 
 function buildRequestHeaders(config, customHeaders) {
@@ -182,7 +213,8 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
   // Playlists served from extension-less endpoints (e.g. Xtream /get.php) often use a
   // generic Content-Type, so Stage 1 sniffs only 16 KB. If that head is #EXTM3U, re-fetch
   // with the playlist budget instead of refusing to expand a merely truncated playlist.
-  let playlistTruncated = readResult.truncated;
+  let finalUrl = response.finalUrl;
+  let playlistTruncated = readResult.truncated || readResult.timedOut || readResult.errored;
   const sniffHead = buf.subarray(0, Math.min(32, buf.length)).toString('utf8').replace(/^\uFEFF/, '').trimStart();
   if (!expectM3u && readResult.truncated && sniffHead.startsWith('#EXTM3U')) {
     try {
@@ -196,13 +228,17 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
         });
         if (fullRead.buffer.length > buf.length) {
           buf = fullRead.buffer;
-          playlistTruncated = fullRead.truncated;
+          finalUrl = retry.finalUrl;
+          playlistTruncated = fullRead.truncated || fullRead.timedOut || fullRead.errored;
         }
       } else {
         retry.body.on('error', () => {});
         retry.body.destroy();
+        hostLimiter.recordOutcome(primaryHost, { ok: false, statusCode: retry.statusCode });
       }
-    } catch {
+    } catch (err) {
+      const code = err instanceof SsrfError ? err.code : (err.code || err.message);
+      hostLimiter.recordOutcome(primaryHost, { ok: false, errorCode: code });
       // Keep the successfully sniffed head when the playlist re-fetch fails.
     }
   }
@@ -219,7 +255,7 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
         stage: 'reachable',
         sourceType: 'direct_media',
         latencyMs,
-        finalUrl: response.finalUrl,
+        finalUrl,
         error: mediaCheck.reason
       };
     }
@@ -229,11 +265,12 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
       sourceType: 'direct_media',
       latencyMs,
       container: mediaCheck.container,
-      finalUrl: response.finalUrl,
+      finalUrl,
       sampleTarget: {
         kind: 'direct',
-        url: response.finalUrl,
-        headers
+        url: finalUrl,
+        sourceOrigin: new URL(source.url).origin,
+        headers: headersForOrigin(headers, source.url, finalUrl)
       }
     };
   }
@@ -247,7 +284,7 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
       stage: 'reachable',
       sourceType: 'unknown',
       latencyMs,
-      finalUrl: response.finalUrl,
+      finalUrl,
       error: 'M3U header present but no valid playlist entries or HLS tags'
     };
   }
@@ -258,14 +295,14 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
       stage: 'valid_playlist',
       sourceType: 'iptv_playlist',
       latencyMs,
-      finalUrl: response.finalUrl,
+      finalUrl,
       playlistText,
       truncated: playlistTruncated
     };
   }
 
   // HLS Master Playlist -> resolve a variant media playlist (SSRF-validated)
-  let mediaPlaylistUrl = response.finalUrl;
+  let mediaPlaylistUrl = finalUrl;
   let mediaClass = classified;
 
   if (classified.format === 'hls_master') {
@@ -274,16 +311,21 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
         stage: 'reachable',
         sourceType: 'hls',
         latencyMs,
-        finalUrl: response.finalUrl,
+        finalUrl,
         error: 'HLS master playlist contains no variant URIs'
       };
     }
 
-    // Pick lowest/moderate bandwidth variant for fast verification (or first variant)
-    const sortedVariants = [...classified.variants].sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0));
+    // Prefer the highest-resolution / highest-bandwidth variant so Stage 4 reports
+    // the stream's true top quality and avoids audio-only fallback variants.
+    const sortedVariants = [...classified.variants].sort((a, b) => {
+      const areaDiff = parseVariantResolutionArea(b.resolution) - parseVariantResolutionArea(a.resolution);
+      if (areaDiff !== 0) return areaDiff;
+      return (b.bandwidth || 0) - (a.bandwidth || 0);
+    });
     const chosen = sortedVariants[0];
     try {
-      mediaPlaylistUrl = new URL(chosen.uri, response.finalUrl).toString();
+      mediaPlaylistUrl = new URL(chosen.uri, finalUrl).toString();
     } catch {
       return {
         stage: 'reachable',
@@ -294,10 +336,11 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
     }
 
     const variantHost = getHostnameSafe(mediaPlaylistUrl);
+    const variantHeaders = headersForOrigin(headers, source.url, mediaPlaylistUrl);
     let varRes;
     try {
       varRes = await hostLimiter.withHttpSlot(variantHost, () =>
-        safeHttpRequest(mediaPlaylistUrl, { headers, timeoutMs: config.httpTimeoutMs }, ssrfOpts)
+        safeHttpRequest(mediaPlaylistUrl, { headers: variantHeaders, timeoutMs: config.httpTimeoutMs }, ssrfOpts)
       );
     } catch (err) {
       const code = err instanceof SsrfError ? err.code : (err.code || err.message);
@@ -401,11 +444,12 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
   // ---- STAGE 3: Valid Media Response (fetch first segment or init map via SSRF guard) ----
   const sniffTargetUrl = initUrl || segmentUrls[0];
   const segHost = getHostnameSafe(sniffTargetUrl);
+  const segHeaders = headersForOrigin(headers, source.url, sniffTargetUrl);
 
   let segRes;
   try {
     segRes = await hostLimiter.withHttpSlot(segHost, () =>
-      safeHttpRequest(sniffTargetUrl, { headers, timeoutMs: config.httpTimeoutMs }, ssrfOpts)
+      safeHttpRequest(sniffTargetUrl, { headers: segHeaders, timeoutMs: config.httpTimeoutMs }, ssrfOpts)
     );
   } catch (err) {
     const code = err instanceof SsrfError ? err.code : (err.code || err.message);
@@ -472,6 +516,7 @@ export async function probeHttpStages(source, config, hostLimiter, ssrfOptions =
       kind: 'hls',
       initUrl,
       segmentUrls,
+      sourceOrigin: new URL(source.url).origin,
       headers
     }
   };

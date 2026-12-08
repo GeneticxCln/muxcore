@@ -17,7 +17,7 @@ function cleanId(value) {
 }
 
 function safeExtension(value, fallback = 'mp4') {
-  const ext = String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ext = String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8);
   return ext || fallback;
 }
 
@@ -41,10 +41,14 @@ function parseYear(...values) {
   return null;
 }
 
-function parseRating(...values) {
-  for (const value of values) {
-    const n = Number.parseFloat(String(value ?? '').trim());
-    if (Number.isFinite(n) && n > 0) return Math.round(n * 10) / 10;
+function parseRating(rating10, rating5) {
+  const ten = Number.parseFloat(String(rating10 ?? '').trim());
+  if (Number.isFinite(ten) && ten > 0) {
+    return Math.min(10, Math.round(ten * 10) / 10);
+  }
+  const five = Number.parseFloat(String(rating5 ?? '').trim());
+  if (Number.isFinite(five) && five > 0) {
+    return Math.min(10, Math.round(five * 2 * 10) / 10);
   }
   return null;
 }
@@ -93,13 +97,20 @@ export function seriesId(portalId, xtreamSeriesId) {
 }
 
 export function episodeId(portalId, xtreamSeriesId, xtreamEpisodeId, extension = 'mp4') {
-  return `docsep_${portalId}_${cleanId(xtreamSeriesId)}_${cleanId(xtreamEpisodeId)}_${safeExtension(extension)}`;
+  return `docsep_${portalId}:${cleanId(xtreamSeriesId)}:${cleanId(xtreamEpisodeId)}:${safeExtension(extension)}`;
 }
 
 export function parseEpisodeId(id) {
-  const match = String(id || '').match(/^docsep_([a-f0-9]{12})_([a-zA-Z0-9_-]+)_([a-zA-Z0-9_-]+)_([a-zA-Z0-9]{1,8})$/);
-  if (!match) return null;
-  return { portalId: match[1], seriesId: match[2], episodeId: match[3], extension: match[4] };
+  const raw = String(id || '');
+  // Unambiguous colon-delimited format (handles underscores inside series/episode IDs)
+  const colonMatch = raw.match(/^docsep_([a-f0-9]{12}):([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]+):([a-zA-Z0-9]{1,8})$/);
+  if (colonMatch) {
+    return { portalId: colonMatch[1], seriesId: colonMatch[2], episodeId: colonMatch[3], extension: colonMatch[4] };
+  }
+  // Legacy underscore-delimited format for backwards compatibility with saved Stremio links
+  const legacyMatch = raw.match(/^docsep_([a-f0-9]{12})_([a-zA-Z0-9-]+)_([a-zA-Z0-9-]+)_([a-zA-Z0-9]{1,8})$/);
+  if (!legacyMatch) return null;
+  return { portalId: legacyMatch[1], seriesId: legacyMatch[2], episodeId: legacyMatch[3], extension: legacyMatch[4] };
 }
 
 export function parsePortalUrls(text) {
@@ -233,7 +244,10 @@ export function normalizeSeries(portal, series, categories = new Map()) {
   const year = parseYear(series?.releaseDate, series?.release_date, series?.year, name);
   const rating = parseRating(series?.rating, series?.rating_5based);
   const poster = absoluteUrl(series?.cover, `${new URL(portal.url).origin}/`);
-  const background = absoluteUrl(series?.backdrop_path, `${new URL(portal.url).origin}/`);
+  const rawBackdrop = Array.isArray(series?.backdrop_path)
+    ? series.backdrop_path.find((entry) => typeof entry === 'string' && entry.trim())
+    : series?.backdrop_path;
+  const background = absoluteUrl(rawBackdrop, `${new URL(portal.url).origin}/`);
   const description = String(series?.plot ?? series?.description ?? '').trim() || null;
 
   return {

@@ -5,5 +5,7 @@ After=stremio-doc-addon.service stremio-doc-proxy.service stremio-doc-tunnel.ser
 [Service]
 Type=oneshot
 WorkingDirectory=@PROJECT_ROOT@
-ExecStart=/usr/bin/node scripts/health-check.js --quiet
+Environment="PORT=@ADDON_PORT@"
+Environment="TUNNEL_PROXY_PORT=@PROXY_PORT@"
+ExecStart=@NODE_BIN@ scripts/health-check.js --quiet
 Nice=10

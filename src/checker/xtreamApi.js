@@ -69,14 +69,23 @@ async function fetchJson(url, { headers, config, hostLimiter, hostname, ssrfOpti
   }
 
   let readResult;
+  const maxBytes = Math.max(config.remoteM3uMaxBytes || 0, config.xtreamApiMaxBytes || 16 * 1024 * 1024);
   try {
     readResult = await readBoundedBody(response.body, {
-      maxBytes: config.remoteM3uMaxBytes,
+      maxBytes,
       timeoutMs: config.httpTimeoutMs
     });
   } catch (err) {
     hostLimiter.recordOutcome(hostname, { ok: false, errorCode: err.code || 'BODY_READ_ERROR' });
     throw err;
+  }
+
+  if (readResult.truncated || readResult.timedOut || readResult.errored) {
+    hostLimiter.recordOutcome(hostname, {
+      ok: false,
+      errorCode: readResult.timedOut ? 'HTTP_TIMEOUT' : 'XTREAM_RESPONSE_TRUNCATED'
+    });
+    throw new Error('Xtream API response exceeded byte or time limit');
   }
 
   hostLimiter.recordOutcome(hostname, { ok: true, statusCode: response.statusCode, latencyMs });
@@ -91,7 +100,7 @@ async function fetchJson(url, { headers, config, hostLimiter, hostname, ssrfOpti
 
   return {
     json,
-    truncated: readResult.truncated || readResult.timedOut
+    truncated: false
   };
 }
 

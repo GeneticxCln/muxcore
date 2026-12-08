@@ -77,6 +77,7 @@ export class SourceScanner {
     this.onScanCommitted = null;
 
     this.inFlightPromise = null;
+    this._aborted = false;
     this.liveProgress = {
       running: false,
       scanId: null,
@@ -95,11 +96,16 @@ export class SourceScanner {
     return { ...this.liveProgress };
   }
 
+  abort() {
+    this._aborted = true;
+  }
+
   async runScan({ trigger = 'manual', includeRecentlyDead = false } = {}) {
     if (this.inFlightPromise) {
       return this.inFlightPromise;
     }
 
+    this._aborted = false;
     this.inFlightPromise = this._executeScan({ trigger, includeRecentlyDead })
       .finally(() => {
         this.inFlightPromise = null;
@@ -155,11 +161,18 @@ export class SourceScanner {
       const seenLocalSourceIds = savedLocal.map((s) => s.sourceId);
 
       // Build queue of sources to test (respecting dead recheck window for scheduled scans)
+      const effectiveIncludeRecentlyDead = includeRecentlyDead || trigger === 'manual' || trigger === 'watcher';
       const candidates = this.repo.getSourcesForScan({
-        includeRecentlyDead: includeRecentlyDead || trigger === 'manual' || trigger === 'watcher',
+        includeRecentlyDead: effectiveIncludeRecentlyDead,
         deadRecheckHours: this.config.deadRecheckHours,
         nowIso: startedIso
       });
+      const recentlyDeadByUrl = effectiveIncludeRecentlyDead
+        ? new Map()
+        : this.repo.getRecentlyDeadUrls({
+            deadRecheckHours: this.config.deadRecheckHours,
+            nowIso: startedIso
+          });
 
       const knownPlaylistCount = candidates.filter((s) => s.source_type === 'iptv_playlist').length;
       const likelyPlaylistCount = candidates.filter((s) => isLikelyIptvPlaylistUrl(s.url)).length;
@@ -185,7 +198,7 @@ export class SourceScanner {
         id: s.id,
         url: s.url,
         headers: parseStoredHeaders(s.headers_json),
-        depth: s.origin_type === 'remote_m3u' ? 1 : 0,
+        depth: s.depth ?? (s.origin_type === 'remote_m3u' ? 1 : 0),
         parentSourceId: s.parent_source_id ?? null
       }));
       const visitedUrls = new Set(httpQueue.map((item) => item.url));
@@ -193,6 +206,12 @@ export class SourceScanner {
       // the full playlist set for this round is known.
       const pendingPlaylists = [];
       const sourceIdByUrl = new Map(candidates.map((s) => [s.url, s.id]));
+      // Keep recently-dead children out of Tier 1b re-expansion while still accounting
+      // for them as present children of their parent playlist.
+      for (const [deadUrl, deadId] of recentlyDeadByUrl.entries()) {
+        visitedUrls.add(deadUrl);
+        sourceIdByUrl.set(deadUrl, deadId);
+      }
       const getPlaylistCeiling = () => {
         const configured = this.config.remoteM3uMaxChannelsPerPlaylist;
         return configured > 0
@@ -264,7 +283,7 @@ export class SourceScanner {
       // ---- Tier 1: HTTP Probe Pool (Stages 1-3 + Bounded Remote M3U Expansion) ----
       let httpCursor = 0;
       const runHttpWorker = async () => {
-        while (true) {
+        while (!this._aborted) {
           const idx = httpCursor;
           if (idx >= httpQueue.length) break;
           httpCursor += 1;
@@ -413,7 +432,7 @@ export class SourceScanner {
       // Every discovered playlist gets a turn before any playlist gets a second one.
       // Selected children are probed before the next round so nested playlists are included.
       const expansionStartedMs = Date.now();
-      while (pendingPlaylists.length > 0) {
+      while (pendingPlaylists.length > 0 && !this._aborted) {
         const remainingCap = Math.max(0, this.config.remoteM3uMaxChannels - totalRemoteChannelsExtracted);
         if (remainingCap === 0) {
           remoteExpansionComplete = false;
@@ -537,16 +556,21 @@ export class SourceScanner {
       this.liveProgress.phase = 'playback_verify';
       let pbCursor = 0;
       const runPlaybackWorker = async () => {
-        while (true) {
+        while (!this._aborted) {
           const idx = pbCursor;
           if (idx >= playbackQueue.length) break;
           pbCursor += 1;
           const { item, probe } = playbackQueue[idx];
           const host = getHostnameSafe(probe.finalUrl || item.url);
 
-          const pb = await this.hostLimiter.withPlaybackSlot(host, () =>
-            verifyStage4Playable(probe.sampleTarget, this.config, this.ssrfOptions)
-          );
+          let pb;
+          try {
+            pb = await this.hostLimiter.withPlaybackSlot(host, () =>
+              verifyStage4Playable(probe.sampleTarget, this.config, this.ssrfOptions)
+            );
+          } catch (err) {
+            pb = { playable: false, error: `Stage 4 error: ${err.message}` };
+          }
           this.liveProgress.playbackCompleted += 1;
 
           if (pb.playable) {
@@ -581,6 +605,16 @@ export class SourceScanner {
           () => runPlaybackWorker()
         );
         await Promise.all(pbWorkers);
+      }
+
+      if (this._aborted) {
+        elMonitor.disable();
+        if (scanId !== null) {
+          this.repo.failScan(scanId, 'Scan aborted during shutdown');
+        }
+        this.liveProgress.running = false;
+        this.liveProgress.phase = 'idle';
+        return { scanId, status: 'aborted' };
       }
 
       // Flush remaining staged observations + host telemetry

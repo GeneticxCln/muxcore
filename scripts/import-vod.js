@@ -1,16 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { loadConfig } from '../src/config.js';
+import { closePinnedAgent } from '../src/security/ssrf.js';
 import { fetchPortalCatalog, parsePortalUrls } from '../src/vod/xtreamVod.js';
 
-function dedupeKey(kind, item) {
+export function dedupeKey(kind, item) {
   const name = String(item.name || '')
     .normalize('NFKD')
     .replace(/\p{Diacritic}/gu, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
-  return `${kind}|${name}|${item.year || ''}`;
+  const normalized = name || String(item.id || '');
+  return `${kind}|${normalized}|${item.year || ''}`;
 }
 
 async function mapLimit(items, limit, fn) {
@@ -73,84 +76,114 @@ async function main() {
   }
   const initialMovies = movieByKey.size;
   const initialSeries = seriesByKey.size;
+  const activePortalIds = new Set(portals.map((p) => p.id));
 
-  await mapLimit(portals, config.vodImportConcurrency, async (portal, index) => {
-    const fetchedAt = new Date().toISOString();
-    let result;
-    try {
-      result = await fetchPortalCatalog(portal, config);
-    } catch (err) {
-      console.log(`[vod-import] ${index + 1}/${portals.length} ${portal.host}: failed (${err.message})`);
-      return;
-    }
+  try {
+    await mapLimit(portals, config.vodImportConcurrency, async (portal, index) => {
+      const fetchedAt = new Date().toISOString();
+      let result;
+      try {
+        result = await fetchPortalCatalog(portal, config);
+      } catch (err) {
+        console.log(`[vod-import] ${index + 1}/${portals.length} ${portal.host}: failed (${err.message})`);
+        return;
+      }
 
-    let addedMovies = 0;
-    let addedSeries = 0;
-    for (const movie of result.movies) {
-      const key = dedupeKey('movie', movie);
-      if (!movieByKey.has(key)) {
-        movieByKey.set(key, movie);
-        addedMovies += 1;
-        if (refresh) {
-          newMovies.push({
-            id: movie.id,
-            name: movie.name,
-            group: movie.group,
-            year: movie.year,
-            isAdult: movie.isAdult
-          });
+      let addedMovies = 0;
+      let addedSeries = 0;
+      let updatedPortalRefs = 0;
+      for (const movie of result.movies) {
+        const key = dedupeKey('movie', movie);
+        const existing = movieByKey.get(key);
+        if (!existing) {
+          movieByKey.set(key, movie);
+          addedMovies += 1;
+          if (refresh) {
+            newMovies.push({
+              id: movie.id,
+              name: movie.name,
+              group: movie.group,
+              year: movie.year,
+              isAdult: movie.isAdult
+            });
+          }
+        } else if (existing.portalId !== movie.portalId && !activePortalIds.has(existing.portalId)) {
+          // Rotate stale/removed portal credentials onto the fresh working portal entry
+          movieByKey.set(key, movie);
+          updatedPortalRefs += 1;
         }
       }
-    }
-    for (const show of result.series) {
-      const key = dedupeKey('series', show);
-      if (!seriesByKey.has(key)) {
-        seriesByKey.set(key, show);
-        addedSeries += 1;
-        if (refresh) {
-          newSeries.push({
-            id: show.id,
-            name: show.name,
-            group: show.group,
-            year: show.year,
-            isAdult: show.isAdult
-          });
+      for (const show of result.series) {
+        const key = dedupeKey('series', show);
+        const existing = seriesByKey.get(key);
+        if (!existing) {
+          seriesByKey.set(key, show);
+          addedSeries += 1;
+          if (refresh) {
+            newSeries.push({
+              id: show.id,
+              name: show.name,
+              group: show.group,
+              year: show.year,
+              isAdult: show.isAdult
+            });
+          }
+        } else if (existing.portalId !== show.portalId && !activePortalIds.has(existing.portalId)) {
+          seriesByKey.set(key, show);
+          updatedPortalRefs += 1;
         }
       }
-    }
-    if (addedMovies > 0 || addedSeries > 0) {
-      usedPortals.set(portal.id, { ...portal, fetchedAt });
-    }
+      if (addedMovies > 0 || addedSeries > 0 || updatedPortalRefs > 0 || usedPortals.has(portal.id)) {
+        usedPortals.set(portal.id, { ...portal, fetchedAt });
+      }
 
-    const errors = Object.entries(result.errors)
-      .filter(([, value]) => value)
-      .map(([name, value]) => `${name}:${value}`)
-      .join(',');
-    console.log(
-      `[vod-import] ${index + 1}/${portals.length} ${portal.host}: ` +
-      `${result.movies.length} movies, ${result.series.length} series` +
-      (addedMovies !== result.movies.length || addedSeries !== result.series.length
-        ? ` (${addedMovies}/${addedSeries} new after dedupe)`
-        : '') +
-      (errors ? ` [${errors}]` : '')
-    );
-  });
+      const errors = Object.entries(result.errors)
+        .filter(([, value]) => value)
+        .map(([name, value]) => `${name}:${value}`)
+        .join(',');
+      console.log(
+        `[vod-import] ${index + 1}/${portals.length} ${portal.host}: ` +
+        `${result.movies.length} movies, ${result.series.length} series` +
+        (addedMovies !== result.movies.length || addedSeries !== result.series.length
+          ? ` (${addedMovies}/${addedSeries} new after dedupe)`
+          : '') +
+        (errors ? ` [${errors}]` : '')
+      );
+    });
+  } finally {
+    await closePinnedAgent().catch(() => {});
+  }
 
   const movies = [...movieByKey.values()];
   const series = [...seriesByKey.values()];
+  // Retain only portals still referenced by at least one cached movie or series
+  const referencedPortalIds = new Set([
+    ...movies.map((m) => m.portalId),
+    ...series.map((s) => s.portalId)
+  ]);
   const cache = {
     version: 1,
     generatedAt: new Date().toISOString(),
-    portals: [...usedPortals.values()],
+    portals: [...usedPortals.values()].filter((p) => referencedPortalIds.has(p.id)),
     movies,
     series
   };
 
   fs.mkdirSync(path.dirname(config.vodCachePath), { recursive: true });
-  const tempPath = `${config.vodCachePath}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(cache), { mode: 0o600 });
-  fs.renameSync(tempPath, config.vodCachePath);
-  fs.chmodSync(config.vodCachePath, 0o600);
+  const uniqueSuffix = `${process.pid}-${Date.now()}`;
+  const tempPath = `${config.vodCachePath}.tmp-${uniqueSuffix}`;
+  try {
+    fs.writeFileSync(tempPath, JSON.stringify(cache), { mode: 0o600 });
+    fs.chmodSync(tempPath, 0o600);
+    fs.renameSync(tempPath, config.vodCachePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
 
   if (refresh) {
     const reportPath = path.join(config.dataDir, 'vod-refresh-report.json');
@@ -162,15 +195,24 @@ async function main() {
       totals: {
         movies: movies.length,
         series: series.length,
-        portals: usedPortals.size
+        portals: cache.portals.length
       },
       newMovies,
       newSeries
     };
-    const reportTempPath = `${reportPath}.tmp`;
-    fs.writeFileSync(reportTempPath, JSON.stringify(report, null, 2), { mode: 0o600 });
-    fs.renameSync(reportTempPath, reportPath);
-    fs.chmodSync(reportPath, 0o600);
+    const reportTempPath = `${reportPath}.tmp-${uniqueSuffix}`;
+    try {
+      fs.writeFileSync(reportTempPath, JSON.stringify(report, null, 2), { mode: 0o600 });
+      fs.chmodSync(reportTempPath, 0o600);
+      fs.renameSync(reportTempPath, reportPath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(reportTempPath)) fs.unlinkSync(reportTempPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
     console.log(`[vod-import] report ${reportPath}: +${newMovies.length} movies / +${newSeries.length} series`);
   }
 
@@ -179,13 +221,15 @@ async function main() {
   console.log(
     `[vod-import] wrote ${config.vodCachePath}: ` +
     `${movies.length} movies (${adultMovies} adult), ${series.length} series (${adultSeries} adult), ` +
-    `${usedPortals.size} portals with data, ` +
+    `${cache.portals.length} portals with data, ` +
     (refresh ? `+${movies.length - initialMovies} movies / +${series.length - initialSeries} series new, ` : '') +
     `${Math.round((Date.now() - started) / 1000)}s`
   );
 }
 
-main().catch((err) => {
-  console.error(`[vod-import] ${err.message}`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((err) => {
+    console.error(`[vod-import] ${err.message}`);
+    process.exitCode = 1;
+  });
+}

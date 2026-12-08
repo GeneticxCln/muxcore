@@ -44,6 +44,7 @@ export class VodStore {
     this.loaded = false;
     this.seriesInfoCache = new Map();
     this.seriesInfoTtlMs = 10 * 60 * 1000;
+    this.seriesInfoMaxEntries = 500;
   }
 
   load() {
@@ -271,9 +272,11 @@ export class VodStore {
       .map((raw) => {
         const xtreamEpisodeId = String(raw.id ?? raw.episode_id ?? '').trim();
         if (!xtreamEpisodeId) return null;
-        const season = Number.parseInt(raw.season, 10) || 1;
-        const episodeNumber = Number.parseInt(raw.episode_num, 10) || 0;
-        const ext = String(raw.container_extension || 'mp4').trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+        const parsedSeason = Number.parseInt(raw.season, 10);
+        const season = Number.isInteger(parsedSeason) && parsedSeason >= 0 ? parsedSeason : 1;
+        const parsedEp = Number.parseInt(raw.episode_num, 10);
+        const episodeNumber = Number.isInteger(parsedEp) && parsedEp >= 0 ? parsedEp : 0;
+        const ext = String(raw.container_extension || 'mp4').trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'mp4';
         return {
           id: episodeId(item.portalId, item.xtreamSeriesId, xtreamEpisodeId, ext),
           xtreamEpisodeId,
@@ -289,20 +292,32 @@ export class VodStore {
       .filter(Boolean)
       .sort((a, b) => a.season - b.season || a.episode - b.episode);
 
-    this.seriesInfoCache.set(key, { at: Date.now(), episodes });
+    const now = Date.now();
+    if (this.seriesInfoCache.size >= this.seriesInfoMaxEntries) {
+      for (const [k, entry] of this.seriesInfoCache.entries()) {
+        if (now - entry.at >= this.seriesInfoTtlMs) this.seriesInfoCache.delete(k);
+      }
+      while (this.seriesInfoCache.size >= this.seriesInfoMaxEntries) {
+        const oldestKey = this.seriesInfoCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.seriesInfoCache.delete(oldestKey);
+      }
+    }
+    this.seriesInfoCache.set(key, { at: now, episodes });
     return episodes;
   }
 
-  movieStreams(item) {
+  movieStreams(item, config = null) {
+    const addonName = config?.addonName || 'Doc M3U IPTV';
     return [{
-      name: 'Doc M3U IPTV • VOD',
+      name: `${addonName} • VOD`,
       title: item.year ? `${item.name} (${item.year})` : item.name,
       url: item.streamUrl,
       behaviorHints: { notWebReady: true }
     }];
   }
 
-  seriesStreams(id) {
+  seriesStreams(id, config = null) {
     const parsed = parseEpisodeId(id);
     if (!parsed) return [];
     const portal = this.portals.get(parsed.portalId);
@@ -313,8 +328,9 @@ export class VodStore {
     const show = this.series.find((item) =>
       item.portalId === parsed.portalId && item.xtreamSeriesId === parsed.seriesId
     );
+    const addonName = config?.addonName || 'Doc M3U IPTV';
     return [{
-      name: 'Doc M3U IPTV • Series',
+      name: `${addonName} • Series`,
       title: show?.name || 'Series episode',
       url,
       behaviorHints: { notWebReady: true }

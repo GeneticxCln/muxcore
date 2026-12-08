@@ -90,12 +90,19 @@ export class HostLimiter {
     await this._acquireSlot(this.activePlayback, this.waitersPlayback, key, this.playbackPerHost);
     try {
       await this._waitBackoff(key);
-      const last = this.lastPlaybackAt.get(key) || 0;
-      const elapsed = Date.now() - last;
-      if (this.spacingMs > 0 && elapsed < this.spacingMs) {
-        await sleep(this.spacingMs - elapsed);
+      if (this.spacingMs > 0) {
+        // Reserve next slot timestamp synchronously so concurrent slots on the same host
+        // (when playbackPerHost > 1) are still cleanly spaced by spacingMs.
+        const now = Date.now();
+        const last = this.lastPlaybackAt.get(key) || 0;
+        const scheduledAt = Math.max(now, last + this.spacingMs);
+        this.lastPlaybackAt.set(key, scheduledAt);
+        if (scheduledAt > now) {
+          await sleep(scheduledAt - now);
+        }
+      } else {
+        this.lastPlaybackAt.set(key, Date.now());
       }
-      this.lastPlaybackAt.set(key, Date.now());
       return await fn();
     } finally {
       this._releaseSlot(this.activePlayback, this.waitersPlayback, key);
@@ -122,7 +129,12 @@ export class HostLimiter {
       return;
     }
 
-    if (errorCode === 'HTTP_TIMEOUT' || errorCode === 'UND_ERR_HEADERS_TIMEOUT' || errorCode === 'UND_ERR_BODY_TIMEOUT') {
+    if (
+      errorCode === 'HTTP_TIMEOUT' ||
+      errorCode === 'UND_ERR_CONNECT_TIMEOUT' ||
+      errorCode === 'UND_ERR_HEADERS_TIMEOUT' ||
+      errorCode === 'UND_ERR_BODY_TIMEOUT'
+    ) {
       s.timeouts += 1;
     }
 
@@ -158,6 +170,15 @@ export class HostLimiter {
       });
     }
     this.statsDelta.clear();
+    // Prune expired backoff & stale playback spacing entries so Maps stay bounded over long uptimes
+    const now = Date.now();
+    for (const [host, state] of this.backoffState.entries()) {
+      if (state.untilMs <= now) this.backoffState.delete(host);
+    }
+    const staleThreshold = Math.max(60000, this.spacingMs * 10);
+    for (const [host, ts] of this.lastPlaybackAt.entries()) {
+      if (now - ts > staleThreshold) this.lastPlaybackAt.delete(host);
+    }
     return out;
   }
 }

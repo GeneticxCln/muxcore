@@ -49,8 +49,16 @@ export function resolveLatestCommittedScan(db) {
 export function selectSources(db) {
   return db
     .prepare(`
+      WITH RECURSIVE doc_tree(id) AS (
+        SELECT id FROM sources WHERE origin_type = 'local_doc' AND present_in_doc = 1
+        UNION ALL
+        SELECT s.id
+        FROM sources s
+        JOIN doc_tree dt ON s.parent_source_id = dt.id
+        WHERE s.origin_type = 'remote_m3u' AND s.present_in_doc = 1
+      )
       SELECT s.id, s.channel_id, s.url, s.raw_name, s.raw_group,
-             s.raw_tvg_id, s.raw_tvg_name, s.raw_logo,
+             s.raw_tvg_id, s.raw_tvg_name, s.raw_logo, s.headers_json,
              s.latency_ms, s.resolution, s.consecutive_failures,
              c.display_name, c.group_name, c.logo_url
       FROM sources s
@@ -58,15 +66,7 @@ export function selectSources(db) {
       WHERE s.is_active = 1
         AND s.stage = 'playable'
         AND s.source_type != 'iptv_playlist'
-        AND (
-          (s.origin_type = 'local_doc' AND s.present_in_doc = 1)
-          OR (
-            s.origin_type = 'remote_m3u'
-            AND s.parent_source_id IN (
-              SELECT id FROM sources WHERE origin_type = 'local_doc' AND present_in_doc = 1
-            )
-          )
-        )
+        AND s.id IN (SELECT id FROM doc_tree)
       ORDER BY c.group_name COLLATE NOCASE ASC,
                c.display_name COLLATE NOCASE ASC,
                s.id ASC
@@ -117,6 +117,23 @@ export function pickBestPerChannel(rows) {
   );
 }
 
+function parseHeadersJson(headersJson) {
+  if (!headersJson) return null;
+  try {
+    const parsed = JSON.parse(headersJson);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const cleanHeaders = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const key = String(k || '').replace(/[\r\n]+/g, '').trim();
+      const val = String(v ?? '').replace(/[\r\n]+/g, '').trim();
+      if (key && val) cleanHeaders[key] = val;
+    }
+    return Object.keys(cleanHeaders).length > 0 ? cleanHeaders : null;
+  } catch {
+    return null;
+  }
+}
+
 export function renderPlaylist(rows) {
   const byUrl = new Map();
   for (const row of rows) {
@@ -134,7 +151,8 @@ export function renderPlaylist(rows) {
   const groups = new Set();
 
   for (const row of entries) {
-    const name = clean(row.display_name) || clean(row.raw_name) || 'Unnamed channel';
+    // Preserve per-mirror raw_name so grouped backup streams retain their labels across scans.
+    const name = clean(row.raw_name) || clean(row.display_name) || 'Unnamed channel';
     const group = clean(row.group_name) || clean(row.raw_group) || 'General';
     const attributes = [];
 
@@ -145,7 +163,27 @@ export function renderPlaylist(rows) {
     if (logo) attributes.push(`tvg-logo="${logo}"`);
     attributes.push(`group-title="${group}"`);
 
-    lines.push(`#EXTINF:-1 ${attributes.join(' ')},${name}`, row.url);
+    lines.push(`#EXTINF:-1 ${attributes.join(' ')},${name}`);
+
+    const headers = parseHeadersJson(row.headers_json);
+    if (headers) {
+      const extraHeaders = {};
+      for (const [k, v] of Object.entries(headers)) {
+        const lower = k.toLowerCase();
+        if (lower === 'user-agent') {
+          lines.push(`#EXTVLCOPT:http-user-agent=${v}`);
+        } else if (lower === 'referer' || lower === 'referrer') {
+          lines.push(`#EXTVLCOPT:http-referrer=${v}`);
+        } else {
+          extraHeaders[k] = v;
+        }
+      }
+      if (Object.keys(extraHeaders).length > 0) {
+        lines.push(`#EXTHTTP:${JSON.stringify(extraHeaders)}`);
+      }
+    }
+
+    lines.push(row.url);
     channels.add(row.channel_id);
     groups.add(group);
   }
@@ -161,8 +199,14 @@ export function renderPlaylist(rows) {
 function backupFile(filePath, dataDir) {
   const backupDir = path.join(dataDir, 'backups');
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '');
-  const backupPath = path.join(backupDir, `${path.basename(filePath)}.${stamp}.bak`);
+  const base = path.basename(filePath);
   fs.mkdirSync(backupDir, { recursive: true });
+  let backupPath = path.join(backupDir, `${base}.${stamp}.bak`);
+  let seq = 1;
+  while (fs.existsSync(backupPath)) {
+    backupPath = path.join(backupDir, `${base}.${stamp}-${seq}.bak`);
+    seq += 1;
+  }
   fs.copyFileSync(filePath, backupPath);
   return backupPath;
 }
@@ -208,8 +252,17 @@ export function regenerateDoc({ db, config, outputPath = null, onePerChannel = f
   const backup = existing === null ? null : backupFile(targetPath, config.dataDir);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const temporaryPath = `${targetPath}.tmp-${process.pid}`;
-  fs.writeFileSync(temporaryPath, playlist.content, 'utf8');
-  fs.renameSync(temporaryPath, targetPath);
+  try {
+    fs.writeFileSync(temporaryPath, playlist.content, 'utf8');
+    fs.renameSync(temporaryPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
 
   return { ...summary, backup };
 }

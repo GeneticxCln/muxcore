@@ -44,16 +44,21 @@ export function startAddonServer(env = process.env) {
     : null;
   if (vodWatcher) console.log('[vod] Watching cache for hot reload');
   const scanner = new SourceScanner(repo, config);
+  let suppressRegenFile = null;
   let suppressWatchUntil = 0;
 
   scanner.onScanCommitted = async (summary) => {
     if (!config.autoRegenerateDoc) return null;
     if (!summary.docSnapshotComplete) return { skipped: 'incomplete-doc-snapshot' };
 
-    // The regenerated doc is written by us, not a user edit; do not trigger
-    // a watcher scan for our own atomic replace.
-    suppressWatchUntil = Date.now() + Math.max(5000, config.watchDebounceMs + 5000);
+    // The regenerated doc is written by us, not a user edit; suppress watcher events
+    // only for the regenerated filename (and its temp sibling) across the write.
+    const targetName = 'tv.txt';
+    const suppressWindow = Math.max(5000, config.watchDebounceMs + 5000);
+    suppressRegenFile = targetName;
+    suppressWatchUntil = Date.now() + suppressWindow;
     const result = await regenerateDoc({ db, config });
+    suppressWatchUntil = Date.now() + suppressWindow;
     const outcome = result.unchanged ? 'unchanged' : `wrote ${result.bytes} bytes`;
     console.log(
       `[doc-regen] Scan #${summary.scanId}: ${result.streamUrls} streams / ` +
@@ -109,7 +114,13 @@ export function startAddonServer(env = process.env) {
     try {
       watcher = fs.watch(config.docDir, { persistent: false }, (_eventType, filename) => {
         if (filename && filename.startsWith('.')) return;
-        if (Date.now() < suppressWatchUntil) return;
+        if (filename && /\.tmp-\d+$/i.test(filename)) return;
+        if (
+          Date.now() < suppressWatchUntil &&
+          (!filename || (suppressRegenFile && (filename === suppressRegenFile || filename.startsWith(`${suppressRegenFile}.tmp-`))))
+        ) {
+          return;
+        }
         clearTimeout(watchTimer);
         watchTimer = setTimeout(() => {
           console.log(`[watcher] Detected change in doc/${filename || '(directory)'}; triggering scan...`);
@@ -128,6 +139,9 @@ export function startAddonServer(env = process.env) {
             });
         }, config.watchDebounceMs);
       });
+      watcher.on('error', (err) => {
+        console.warn(`[watcher] Watcher error on ${config.docDir}: ${err.message}`);
+      });
     } catch (err) {
       console.warn(`[watcher] Could not watch ${config.docDir}: ${err.message}`);
     }
@@ -143,21 +157,48 @@ export function startAddonServer(env = process.env) {
     intervalTimer.unref();
   }
 
-  const shutdown = async (signal) => {
-    console.log(`[shutdown] Received ${signal}, shutting down cleanly...`);
-    clearTimeout(watchTimer);
-    if (intervalTimer) clearInterval(intervalTimer);
-    if (watcher) watcher.close();
-    if (vodWatcher) vodWatcher.close();
-    killAllPlaybackChildren();
-    await closePinnedAgent().catch(() => {});
-    await new Promise((resolve) => server.close(resolve));
-    db.close();
-    process.exit(0);
+  let shutdownPromise = null;
+  const shutdown = (signal = 'shutdown', { exitProcess = false } = {}) => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      console.log(`[shutdown] Received ${signal}, shutting down cleanly...`);
+      clearTimeout(watchTimer);
+      if (intervalTimer) clearInterval(intervalTimer);
+      if (watcher) watcher.close();
+      if (vodWatcher) vodWatcher.close();
+      scanner.abort?.();
+      killAllPlaybackChildren();
+      if (scanner.inFlightPromise) {
+        await Promise.race([
+          scanner.inFlightPromise.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 3000))
+        ]);
+      }
+      await closePinnedAgent().catch(() => {});
+      await new Promise((resolve) => {
+        const forceTimer = setTimeout(() => {
+          server.closeAllConnections?.();
+          resolve();
+        }, 3000);
+        forceTimer.unref();
+        server.close(() => {
+          clearTimeout(forceTimer);
+          resolve();
+        });
+        server.closeIdleConnections?.();
+      });
+      try {
+        db.close();
+      } catch {
+        // Ignore already-closed database
+      }
+      if (exitProcess) process.exit(0);
+    })();
+    return shutdownPromise;
   };
 
-  process.once('SIGINT', () => shutdown('SIGINT'));
-  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT', { exitProcess: true }));
+  process.once('SIGTERM', () => shutdown('SIGTERM', { exitProcess: true }));
 
   return { server, db, repo, scanner, vod, vodWatcher, config, shutdown };
 }

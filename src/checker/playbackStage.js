@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { safeHttpRequest } from '../security/ssrf.js';
+import { safeHttpRequest, stripSensitiveHeaders } from '../security/ssrf.js';
 import { readBoundedBody } from './httpStages.js';
 
 const activeChildren = new Set();
@@ -60,7 +60,7 @@ function runBoundedProcess(command, args, timeoutMs) {
     }, timeoutMs);
 
     child.stdout.on('data', (chunk) => {
-      if (stdout.length < 256 * 1024) stdout += chunk.toString('utf8');
+      if (stdout.length < 4 * 1024 * 1024) stdout += chunk.toString('utf8');
     });
     child.stderr.on('data', (chunk) => {
       if (stderr.length < 64 * 1024) stderr += chunk.toString('utf8');
@@ -101,6 +101,19 @@ function formatResolution(height) {
   return `${height}p`;
 }
 
+function headersForSampleUrl(sampleTarget, targetUrl) {
+  const baseHeaders = sampleTarget.headers || {};
+  if (!sampleTarget.sourceOrigin) return baseHeaders;
+  try {
+    if (new URL(targetUrl).origin === sampleTarget.sourceOrigin) {
+      return baseHeaders;
+    }
+  } catch {
+    // Strip conservatively if URL cannot be parsed
+  }
+  return stripSensitiveHeaders(baseHeaders);
+}
+
 /**
  * Fetches a bounded media sample through our SSRF-validated, DNS-pinned HTTP client.
  * Neither ffprobe nor ffmpeg ever opens a network socket or performs DNS resolution.
@@ -115,9 +128,9 @@ async function downloadBoundedSample(sampleTarget, config, ssrfOptions) {
 
   const maxBytes = config.playbackSampleMaxBytes;
   const timeoutMs = config.playbackSampleFetchMs;
-  const headers = sampleTarget.headers || {};
 
   if (sampleTarget.kind === 'direct') {
+    const headers = headersForSampleUrl(sampleTarget, sampleTarget.url);
     const res = await safeHttpRequest(sampleTarget.url, { headers, timeoutMs }, ssrfOpts);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       res.body.on('error', () => {});
@@ -129,34 +142,52 @@ async function downloadBoundedSample(sampleTarget, config, ssrfOptions) {
     return buffer;
   }
 
-  // HLS: fetch optional init map + first 1-2 segments (strictly bounded)
-  const urls = [];
-  if (sampleTarget.initUrl) urls.push(sampleTarget.initUrl);
-  urls.push(...(sampleTarget.segmentUrls || []).slice(0, 2));
-
+  // HLS: fetch optional init map + first 1-2 segments within a shared overall budget
+  const deadline = Date.now() + timeoutMs;
+  const remainingTime = () => Math.max(250, deadline - Date.now());
   const chunks = [];
   let totalBytes = 0;
+  let mediaBytes = 0;
 
-  for (const url of urls) {
-    const remaining = maxBytes - totalBytes;
-    if (remaining <= 0) break;
-
-    const res = await safeHttpRequest(url, { headers, timeoutMs }, ssrfOpts);
+  if (sampleTarget.initUrl) {
+    const initHeaders = headersForSampleUrl(sampleTarget, sampleTarget.initUrl);
+    const res = await safeHttpRequest(sampleTarget.initUrl, { headers: initHeaders, timeoutMs: remainingTime() }, ssrfOpts);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       res.body.on('error', () => {});
       res.body.destroy();
-      if (totalBytes === 0) throw new Error(`HLS sample segment HTTP ${res.statusCode}`);
-      break;
+      throw new Error(`HLS init map HTTP ${res.statusCode}`);
     }
-
-    const { buffer } = await readBoundedBody(res.body, { maxBytes: remaining, timeoutMs });
+    const { buffer } = await readBoundedBody(res.body, { maxBytes, timeoutMs: remainingTime() });
     if (buffer.length > 0) {
       chunks.push(buffer);
       totalBytes += buffer.length;
     }
   }
 
-  if (totalBytes === 0) throw new Error('HLS sample contained zero bytes');
+  const segUrls = (sampleTarget.segmentUrls || []).slice(0, 2);
+  for (const url of segUrls) {
+    const remaining = maxBytes - totalBytes;
+    if (remaining <= 0) break;
+    if (mediaBytes > 0 && Date.now() >= deadline) break;
+
+    const segHeaders = headersForSampleUrl(sampleTarget, url);
+    const res = await safeHttpRequest(url, { headers: segHeaders, timeoutMs: remainingTime() }, ssrfOpts);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      res.body.on('error', () => {});
+      res.body.destroy();
+      if (mediaBytes === 0) throw new Error(`HLS sample segment HTTP ${res.statusCode}`);
+      break;
+    }
+
+    const { buffer } = await readBoundedBody(res.body, { maxBytes: remaining, timeoutMs: remainingTime() });
+    if (buffer.length > 0) {
+      chunks.push(buffer);
+      totalBytes += buffer.length;
+      mediaBytes += buffer.length;
+    }
+  }
+
+  if (mediaBytes === 0) throw new Error('HLS sample contained zero media bytes');
   return Buffer.concat(chunks, totalBytes);
 }
 
@@ -217,8 +248,11 @@ export async function verifyStage4Playable(sampleTarget, config, ssrfOptions = {
       return { playable: false, error: 'ffprobe detected no decodable video or audio streams' };
     }
 
-    // 3 & 4. Run bounded ffmpeg decode check strictly on local file
-    const decodeRes = await runBoundedProcess(
+    // 3 & 4. Run bounded ffmpeg decode check strictly on local file.
+    // Try strict -xerror first; if a live MPEG-TS sample only hits benign mid-GOP or
+    // EOF-truncation warnings from the bounded cut, verify with +discardcorrupt that
+    // at least one frame actually decodes cleanly with exit code 0.
+    let decodeRes = await runBoundedProcess(
       config.ffmpegPath,
       [
         '-v', 'error',
@@ -231,6 +265,28 @@ export async function verifyStage4Playable(sampleTarget, config, ssrfOptions = {
       ],
       config.playbackTimeoutMs
     );
+
+    if (!decodeRes.ok && !decodeRes.timedOut && !decodeRes.signal) {
+      const tolerantRes = await runBoundedProcess(
+        config.ffmpegPath,
+        [
+          '-v', 'error',
+          '-fflags', '+discardcorrupt',
+          '-protocol_whitelist', 'file,pipe',
+          '-i', samplePath,
+          '-t', String(config.playbackDecodeSeconds),
+          '-f', 'framecrc',
+          '-'
+        ],
+        config.playbackTimeoutMs
+      );
+      const decodedFrames = tolerantRes.stdout
+        .split(/\r?\n/)
+        .filter((line) => line && !line.startsWith('#')).length;
+      if (tolerantRes.ok && decodedFrames > 0) {
+        decodeRes = tolerantRes;
+      }
+    }
 
     if (!decodeRes.ok) {
       return {

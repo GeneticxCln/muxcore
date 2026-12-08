@@ -48,7 +48,7 @@ export function hasMpegTsSync(buffer, minPackets = 3) {
 export function looksLikeTextOrHtml(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) return false;
   const sample = buffer.subarray(0, Math.min(512, buffer.length));
-  const text = sample.toString('utf8').trimStart();
+  const text = sample.toString('utf8').replace(/^\uFEFF/, '').trimStart();
   const lower = text.toLowerCase();
 
   if (
@@ -62,8 +62,8 @@ export function looksLikeTextOrHtml(buffer) {
     return true;
   }
 
-  // Detect JSON error payloads (e.g. {"error":"unauthorized"})
-  if ((text.startsWith('{') || text.startsWith('[')) && /^[\x09\x0a\x0d\x20-\x7e]+$/.test(text)) {
+  // Detect JSON error payloads (e.g. {"error":"unauthorized"}), including valid UTF-8 text
+  if ((text.startsWith('{') || text.startsWith('[')) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\uFFFD]/.test(text)) {
     return true;
   }
 

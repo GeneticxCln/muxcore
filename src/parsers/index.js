@@ -17,6 +17,12 @@ export function normalizeUrlKey(rawUrl) {
   }
 }
 
+function isFallbackChannelName(name) {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  return /^Channel \d+$/i.test(s) || /^[a-z0-9.-]+\s+#\d+$/i.test(s);
+}
+
 /**
  * Deduplicates entries by normalized URL, keeping the richest raw metadata
  * if the same URL appears multiple times across doc/ files.
@@ -33,11 +39,18 @@ export function deduplicateEntries(entries) {
       byUrl.set(normalizedUrl, { ...item, url: normalizedUrl });
     } else {
       // Merge richer metadata without losing existing attributes
+      if (isFallbackChannelName(existing.rawName) && item.rawName && !isFallbackChannelName(item.rawName)) {
+        existing.rawName = item.rawName;
+      }
       if (!existing.rawTvgId && item.rawTvgId) existing.rawTvgId = item.rawTvgId;
       if (!existing.rawTvgName && item.rawTvgName) existing.rawTvgName = item.rawTvgName;
       if (!existing.rawLogo && item.rawLogo) existing.rawLogo = item.rawLogo;
       if (!existing.rawGroup && item.rawGroup) existing.rawGroup = item.rawGroup;
-      if (!existing.headers && item.headers) existing.headers = item.headers;
+      if (item.headers && typeof item.headers === 'object') {
+        existing.headers = existing.headers
+          ? { ...item.headers, ...existing.headers }
+          : { ...item.headers };
+      }
     }
   }
 

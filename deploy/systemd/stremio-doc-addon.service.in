@@ -6,8 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=@PROJECT_ROOT@
-ExecStart=/usr/bin/node src/index.js
-Environment="SKIP_STARTUP_SCAN=true"
+ExecStart=@NODE_BIN@ src/index.js
+Environment="PORT=@ADDON_PORT@"
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20

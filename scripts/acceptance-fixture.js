@@ -566,7 +566,7 @@ async function main() {
   });
 
   const addonPort = process.env.PORT || '7000';
-  startAddonServer({
+  const addonHandle = startAddonServer({
     ...process.env,
     HOST: '127.0.0.1',
     PORT: addonPort,
@@ -574,9 +574,9 @@ async function main() {
     DB_PATH: dbPath,
     TRUSTED_PRIVATE_CIDRS: '127.0.0.1/32',
     HTTP_CONCURRENCY: '16',
-    HTTP_PER_HOST: '16',
+    HTTP_PER_HOST: '10',
     PLAYBACK_CONCURRENCY: '4',
-    PLAYBACK_PER_HOST: '4',
+    PLAYBACK_PER_HOST: '3',
     REMOTE_M3U_MAX_CHANNELS: '8',
     HOST_PROBE_SPACING_MS: '0',
     SCAN_INTERVAL_MINUTES: '0',
@@ -607,11 +607,15 @@ async function main() {
   const assertions = runAcceptanceAssertions({ addonPort, getHeaderGateStats, getXtreamStats });
   if (CI_MODE) {
     assertions
-      .then((passed) => {
+      .then(async (passed) => {
+        await addonHandle.shutdown('ci-complete', { exitProcess: false }).catch(() => {});
+        cleanup();
         process.exit(passed ? 0 : 1);
       })
-      .catch((err) => {
+      .catch(async (err) => {
         console.error('[acceptance] Automated check error:', err);
+        await addonHandle.shutdown('ci-error', { exitProcess: false }).catch(() => {});
+        cleanup();
         process.exit(1);
       });
   } else {

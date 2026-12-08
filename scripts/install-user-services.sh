@@ -2,8 +2,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NODE_BIN="$(command -v node || true)"
+ADDON_PORT="${PORT:-7000}"
+PROXY_PORT="${TUNNEL_PROXY_PORT:-7100}"
 UNIT_SRC="${ROOT}/deploy/systemd"
 UNIT_DST="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
+
+if [ -z "${NODE_BIN}" ]; then
+  echo "Could not find node on PATH." >&2
+  exit 1
+fi
 
 if ! systemctl --user show-environment >/dev/null 2>&1; then
   echo "No systemd user manager is available for ${USER}." >&2
@@ -19,7 +27,16 @@ mkdir -p "${UNIT_DST}"
 
 for template in "${UNIT_SRC}"/*.in; do
   unit_name="$(basename "${template}" .in)"
-  sed "s|@PROJECT_ROOT@|${ROOT}|g" "${template}" > "${UNIT_DST}/${unit_name}"
+  "${NODE_BIN}" -e '
+    const fs = require("node:fs");
+    const [src, dst, root, nodeBin, addonPort, proxyPort] = process.argv.slice(1);
+    const rendered = fs.readFileSync(src, "utf8")
+      .replaceAll("@PROJECT_ROOT@", root)
+      .replaceAll("@NODE_BIN@", nodeBin)
+      .replaceAll("@ADDON_PORT@", addonPort)
+      .replaceAll("@PROXY_PORT@", proxyPort);
+    fs.writeFileSync(dst, rendered, { mode: 0o644 });
+  ' "${template}" "${UNIT_DST}/${unit_name}" "${ROOT}" "${NODE_BIN}" "${ADDON_PORT}" "${PROXY_PORT}"
   chmod 0644 "${UNIT_DST}/${unit_name}"
 done
 

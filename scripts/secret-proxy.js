@@ -1,19 +1,33 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { loadConfig } from '../src/config.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const secretPath = path.join(ROOT, 'data', 'tunnel-secret');
+function parsePort(raw, fallback) {
+  const n = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+
+function safeEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''));
+  const bufB = Buffer.from(String(b || ''));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+const config = loadConfig(process.env);
+const secretPath = path.join(config.dataDir, 'tunnel-secret');
 const secret = fs.existsSync(secretPath) ? fs.readFileSync(secretPath, 'utf8').trim() : '';
-const listenPort = Number.parseInt(process.env.TUNNEL_PROXY_PORT || '7100', 10);
-const targetPort = Number.parseInt(process.env.PORT || '7000', 10);
+const listenPort = parsePort(process.env.TUNNEL_PROXY_PORT, 7100);
+const targetPort = parsePort(process.env.PORT, config.port);
 
 if (!secret) {
   console.error(`[proxy] Missing ${secretPath}; refusing to expose the addon without a secret path.`);
   process.exit(1);
 }
 
+const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const prefix = `/${secret}`;
 const allowed = (p) =>
   p === '/manifest.json' ||
@@ -22,6 +36,11 @@ const allowed = (p) =>
   p.startsWith('/stream/');
 
 const server = http.createServer((req, res) => {
+  if (!ALLOWED_METHODS.has(req.method)) {
+    res.writeHead(405, { Allow: 'GET, HEAD, OPTIONS' }).end('method not allowed');
+    return;
+  }
+
   let parsed;
   try {
     parsed = new URL(req.url, 'http://127.0.0.1');
@@ -30,7 +49,8 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (!parsed.pathname.startsWith(prefix)) {
+  const candidatePrefix = parsed.pathname.slice(0, prefix.length);
+  if (!safeEqual(candidatePrefix, prefix)) {
     res.writeHead(404).end('not found');
     return;
   }
@@ -55,9 +75,19 @@ const server = http.createServer((req, res) => {
   });
 
   upstream.on('error', (err) => {
-    if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
-    res.end('bad gateway');
+    if (!res.headersSent) {
+      res.writeHead(502, { 'content-type': 'text/plain' });
+      res.end('bad gateway');
+    } else {
+      res.destroy();
+    }
     console.log(`${req.method} ${stripped} 502 ${err.message}`);
+  });
+
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      upstream.destroy();
+    }
   });
 
   // Series metadata can call get_series_info and take longer than a normal page.

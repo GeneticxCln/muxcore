@@ -23,13 +23,41 @@ function buildCatalogExtra(genres) {
   return extra;
 }
 
-function parseExtraSegment(extraRaw) {
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Extracts and parses Stremio's `/catalog/:type/:id/:extra.json` segment from the
+ * raw request URL BEFORE Express decodes path params, so percent-encoded `&` (`%26`),
+ * `+` (`%2B`), and `=` (`%3D`) inside genre/search values are preserved intact.
+ */
+function parseExtraFromRequest(req) {
   const out = {};
-  if (!extraRaw) return out;
-  const cleaned = String(extraRaw).replace(/\.json$/i, '');
-  const params = new URLSearchParams(cleaned);
-  for (const [k, v] of params.entries()) {
-    out[k] = v;
+  if (!req.params.extra) return out;
+
+  let rawExtra = null;
+  if (typeof req.originalUrl === 'string') {
+    const rawPath = req.originalUrl.split('?')[0];
+    const match = rawPath.match(/\/catalog\/[^/]+\/[^/]+\/([^/]+)$/);
+    if (match) rawExtra = match[1];
+  }
+
+  const cleaned = String(rawExtra ?? req.params.extra).replace(/\.json$/i, '');
+  if (!cleaned) return out;
+
+  for (const part of cleaned.split('&')) {
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const rawKey = eq === -1 ? part : part.slice(0, eq);
+    const rawVal = eq === -1 ? '' : part.slice(eq + 1);
+    const key = safeDecode(rawKey);
+    const val = safeDecode(rawVal);
+    if (key) out[key] = val;
   }
   return out;
 }
@@ -48,6 +76,9 @@ function parseHeadersSafe(headersJson) {
 }
 
 function buildMetaDescription(sources) {
+  if (!Array.isArray(sources) || sources.length === 0) {
+    return '0 verified streams';
+  }
   const count = sources.length;
   const best = sources[0];
   const parts = [`${count} verified stream${count === 1 ? '' : 's'}`];
@@ -195,7 +226,7 @@ export function createStremioRouter(repo, config, vod = null) {
   const handleCatalog = (req, res) => {
     const type = req.params.type;
     const rawId = String(req.params.id || '').replace(/\.json$/i, '');
-    const extra = parseExtraSegment(req.params.extra);
+    const extra = parseExtraFromRequest(req);
     const genre = extra.genre ? extra.genre.trim() : null;
     const search = extra.search ? extra.search.trim() : null;
     const skip = Math.max(0, Number.parseInt(extra.skip || '0', 10) || 0);
@@ -318,13 +349,13 @@ export function createStremioRouter(repo, config, vod = null) {
     if (vod && type === 'movie' && itemId.startsWith('docvod_')) {
       const item = vod.getMovie(itemId);
       res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
-      res.json({ streams: item ? vod.movieStreams(item) : [] });
+      res.json({ streams: item ? vod.movieStreams(item, config) : [] });
       return;
     }
 
     if (vod && type === 'series' && itemId.startsWith('docsep_')) {
       res.setHeader('Cache-Control', 'max-age=30, stale-while-revalidate=60');
-      res.json({ streams: vod.seriesStreams(itemId) });
+      res.json({ streams: vod.seriesStreams(itemId, config) });
       return;
     }
 

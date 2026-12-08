@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { loadConfig } from '../src/config.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const config = loadConfig(process.env);
 const quiet = process.argv.includes('--quiet');
 const timeoutMs = 10000;
-const dataDir = path.join(ROOT, 'data');
+const dataDir = config.dataDir;
 const secretPath = path.join(dataDir, 'tunnel-secret');
 const tunnelUrlPath = path.join(dataDir, 'tunnel-manifest-url.txt');
 
@@ -81,10 +81,10 @@ const report = {
 
 fs.mkdirSync(dataDir, { recursive: true });
 const reportPath = path.join(dataDir, 'health.json');
-const tempPath = `${reportPath}.tmp`;
+const tempPath = `${reportPath}.tmp-${process.pid}`;
 fs.writeFileSync(tempPath, JSON.stringify(report, null, 2), { mode: 0o600 });
+fs.chmodSync(tempPath, 0o600);
 fs.renameSync(tempPath, reportPath);
-fs.chmodSync(reportPath, 0o600);
 
 if (!quiet || failed.length > 0) {
   for (const check of checks) {

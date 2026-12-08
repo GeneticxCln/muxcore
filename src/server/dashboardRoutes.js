@@ -1,5 +1,13 @@
 import express from 'express';
-import { requireControlAuth } from '../security/controlAuth.js';
+import { requireControlAuth, requireDashboardReadAuth } from '../security/controlAuth.js';
+
+function formatHostForUrl(host) {
+  const value = String(host || '127.0.0.1').trim();
+  if (value.includes(':') && !value.startsWith('[')) {
+    return `[${value}]`;
+  }
+  return value;
+}
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -13,8 +21,9 @@ function escapeHtml(value) {
 
 function renderDashboardHtml(config) {
   const addonName = escapeHtml(config.addonName);
-  const manifestHttp = escapeHtml(`http://${config.host}:${config.port}/manifest.json`);
-  const manifestStremio = escapeHtml(`stremio://${config.host}:${config.port}/manifest.json`);
+  const urlHost = formatHostForUrl(config.host);
+  const manifestHttp = escapeHtml(`http://${urlHost}:${config.port}/manifest.json`);
+  const manifestStremio = escapeHtml(`stremio://${urlHost}:${config.port}/manifest.json`);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -188,13 +197,32 @@ function renderDashboardHtml(config) {
     let currentPage = 1;
     const pageSize = 25;
     let totalSources = 0;
+    let adminToken = '';
+    let refreshErrorUntil = 0;
 
     function esc(v) {
       return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
+    function authHeaders() {
+      return adminToken ? { 'X-Admin-Token': adminToken } : {};
+    }
+
+    async function fetchApi(url, options = {}) {
+      let res = await fetch(url, { ...options, headers: { ...authHeaders(), ...(options.headers || {}) } });
+      if (res.status === 401) {
+        const supplied = window.prompt('ADMIN_TOKEN is required. Enter it below:');
+        if (supplied) {
+          adminToken = supplied.trim();
+          res = await fetch(url, { ...options, headers: { ...authHeaders(), ...(options.headers || {}) } });
+        }
+      }
+      return res;
+    }
+
     async function loadStatus() {
-      const res = await fetch('/api/status');
+      const res = await fetchApi('/api/status');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       const c = data.counts;
       const p = data.progress;
@@ -202,9 +230,11 @@ function renderDashboardHtml(config) {
       const refreshBtn = document.getElementById('refreshBtn');
       refreshBtn.disabled = Boolean(p.running);
 
-      document.getElementById('progressText').textContent = p.running
-        ? 'Scanning (' + p.phase + '): HTTP ' + p.httpCompleted + '/' + p.totalQueued + ' • Stage 4 ' + p.playbackCompleted + '/' + p.playbackQueued + ' • Playable ' + p.playableFound
-        : 'Idle — serving ' + (c.active_channels || 0) + ' active channels (' + (c.active_sources || 0) + ' streams) from SQLite';
+      if (Date.now() >= refreshErrorUntil) {
+        document.getElementById('progressText').textContent = p.running
+          ? 'Scanning (' + p.phase + '): HTTP ' + p.httpCompleted + '/' + p.totalQueued + ' • Stage 4 ' + p.playbackCompleted + '/' + p.playbackQueued + ' • Playable ' + p.playableFound
+          : 'Idle — serving ' + (c.active_channels || 0) + ' active channels (' + (c.active_sources || 0) + ' streams) from SQLite';
+      }
 
       document.getElementById('configSummary').textContent =
         'Mode: ' + data.config.groupingMode +
@@ -238,8 +268,8 @@ function renderDashboardHtml(config) {
           '<td>' + esc(s.playlist_count) + '</td>' +
           '<td>' + esc(s.dead_count) + '</td>' +
           '<td>' + esc(s.deactivated_count) + '</td>' +
-          '<td>' + (s.links_per_sec ?? '-') + '</td>' +
-          '<td>' + (s.el_delay_p99_ms ?? '-') + '</td>' +
+          '<td>' + esc(s.links_per_sec ?? '-') + '</td>' +
+          '<td>' + esc(s.el_delay_p99_ms ?? '-') + '</td>' +
           '<td style="max-width:260px;color:var(--muted);">' + esc(s.notes || '') + '</td>' +
         '</tr>'
       ).join('') || '<tr><td colspan="12" style="color:var(--muted);">No scans yet</td></tr>';
@@ -327,10 +357,15 @@ function renderDashboardHtml(config) {
       if (search) params.set('search', search);
       if (activeOnly) params.set('activeOnly', '1');
 
-      const res = await fetch('/api/sources?' + params.toString());
+      const res = await fetchApi('/api/sources?' + params.toString());
+      if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       totalSources = data.total;
       const totalPages = Math.max(1, Math.ceil(totalSources / pageSize));
+      if (currentPage > totalPages) {
+        currentPage = totalPages;
+        return loadSources();
+      }
       document.getElementById('pageInfo').textContent = 'Page ' + currentPage + ' of ' + totalPages + ' (' + totalSources + ' total)';
       document.getElementById('prevPageBtn').disabled = currentPage <= 1;
       document.getElementById('nextPageBtn').disabled = currentPage >= totalPages;
@@ -353,31 +388,29 @@ function renderDashboardHtml(config) {
       await navigator.clipboard?.writeText(document.getElementById('manifestUrl').textContent);
     });
 
-    let adminToken = '';
-
     document.getElementById('refreshBtn').addEventListener('click', async () => {
       const btn = document.getElementById('refreshBtn');
       btn.disabled = true;
-      const send = () => fetch('/api/refresh', {
-        method: 'POST',
-        headers: adminToken ? { 'X-Admin-Token': adminToken } : {}
-      });
+      let failed = false;
       try {
-        let res = await send();
-        if (res.status === 401) {
-          const supplied = window.prompt('ADMIN_TOKEN is required to start a scan. Enter it below:');
-          if (supplied) {
-            adminToken = supplied.trim();
-            res = await send();
-          }
-        }
+        const res = await fetchApi('/api/refresh', { method: 'POST' });
         if (!res.ok) {
+          failed = true;
           const body = await res.json().catch(() => ({}));
+          refreshErrorUntil = Date.now() + 8000;
           document.getElementById('progressText').textContent =
             'Refresh failed (' + res.status + '): ' + (body.error || 'unknown error');
+        } else {
+          refreshErrorUntil = 0;
         }
       } catch (err) {
+        failed = true;
+        refreshErrorUntil = Date.now() + 8000;
         document.getElementById('progressText').textContent = 'Refresh failed: ' + err.message;
+      }
+      if (failed) {
+        btn.disabled = false;
+        return;
       }
       try {
         await loadStatus();
@@ -421,14 +454,16 @@ function renderDashboardHtml(config) {
 export function createDashboardRouter({ repo, scanner, config }) {
   const router = express.Router();
   const controlGuard = requireControlAuth(config);
+  const apiReadGuard = requireDashboardReadAuth(config);
+  const htmlGuard = requireDashboardReadAuth(config, { allowHtmlShellWhenTokenSet: true });
 
-  router.get('/', (req, res) => {
+  router.get('/', htmlGuard, (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(renderDashboardHtml(config));
   });
 
-  router.get('/api/status', (req, res) => {
+  router.get('/api/status', apiReadGuard, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       counts: repo.getSummaryCounts(),
@@ -450,7 +485,7 @@ export function createDashboardRouter({ repo, scanner, config }) {
     });
   });
 
-  router.get('/api/sources', (req, res) => {
+  router.get('/api/sources', apiReadGuard, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const stage = typeof req.query.stage === 'string' && req.query.stage ? req.query.stage : null;
     const activeOnly = req.query.activeOnly === '1' || req.query.activeOnly === 'true';
