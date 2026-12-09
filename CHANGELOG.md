@@ -2,6 +2,19 @@
 
 All notable changes to this project.
 
+## [2.4.4] — 2026-12-09
+
+### Fixed
+
+- **Auto-Updater Dual Version Detection:** `AutoUpdater` now tracks both `serverVersion` (`package.json`) and the installed desktop app version (compiled Tauri binary via `get_desktop_version` IPC + system package via `pacman -Q` / `dpkg-query` / `rpm -q`). Checking for updates no longer falsely reports *"Up to Date"* when the server is current while the desktop binary/package is behind the latest GitHub Release.
+- **System Desktop Package Auto-Upgrade:** When `/usr/bin/doc-iptv-control-center` is managed by `pacman`, `apt`, or `dnf`, `applyUpdate()` downloads and SHA-256 verifies the matching `.pkg.tar.zst` / `.deb` / `.rpm` into `data/updates/` and upgrades it via `pkexec` (Polkit prompt). If `pkexec` is unavailable or cancelled, `desktopUpdateAvailable` stays true and Settings displays a 1-click copyable install command instead of silently claiming success.
+- **Control Center UI Auto-Reload & Version Badges:** Settings Studio now displays separate `Server: v...` and `Desktop: v...` badges, a desktop-restart notice after upgrading the native binary, and automatically reloads the UI once the backend finishes restarting after an update.
+- **Web-Remux Startup Order:** `WebRemuxManager` checks `procClosed` / session ownership before accepting a written `index.m3u8` so an FFmpeg process that exits during startup cannot resolve with dead segment URLs.
+
+### Tests
+
+- Added 2 backend updater tests in `test/updater.test.js` (128 total backend tests across 23 files) and 1 UI test in `ui/src/App.test.tsx` (16 total UI tests — 144 total automated tests).
+
 ## [2.4.3] — 2026-12-09
 
 ### Fixed

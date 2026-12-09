@@ -174,6 +174,11 @@ export class WebRemuxManager {
           this.stop(key);
           return;
         }
+        if (procClosed || this.sessions.get(key) !== session) {
+          finish(new Error(stderrTail.trim() || `FFmpeg exited (${proc.exitCode ?? proc.signalCode})`));
+          if (this.sessions.get(key) === session) this.stop(key);
+          return;
+        }
         try {
           if (fs.existsSync(playlistPath) && fs.statSync(playlistPath).size > 20) {
             finish(null);
@@ -181,11 +186,6 @@ export class WebRemuxManager {
           }
         } catch {
           // Ignore transient ENOENT during FFmpeg atomic playlist rename
-        }
-        if (procClosed || this.sessions.get(key) !== session) {
-          finish(new Error(stderrTail.trim() || `FFmpeg exited (${proc.exitCode ?? proc.signalCode})`));
-          if (this.sessions.get(key) === session) this.stop(key);
-          return;
         }
         if (Date.now() > deadline) {
           finish(new Error('FFmpeg web remux timed out waiting for HLS segments'));

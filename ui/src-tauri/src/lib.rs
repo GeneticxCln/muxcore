@@ -201,6 +201,13 @@ fn start_optional_services() {
     }
 }
 
+/// Exposes the compiled Tauri desktop binary version so the Control Center UI can detect
+/// when the desktop shell itself is older than the backend server or latest GitHub Release.
+#[tauri::command]
+fn get_desktop_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 /// Invoked by the boot splash "Retry Connection" button (see ui/public/boot.html).
 /// Runs off the GTK main thread so the window never freezes while systemctl restarts.
 #[tauri::command]
@@ -493,7 +500,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![restart_backend])
+        .invoke_handler(tauri::generate_handler![restart_backend, get_desktop_version])
         .on_window_event(move |window, event| match event {
             WindowEvent::Resized(size) => {
                 // `size` is PHYSICAL pixels but we restore it as LOGICAL on launch, so persist logical

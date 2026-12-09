@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "doc-iptv-control-center"
-version = "2.4.3"
+version = "2.4.4"
 dependencies = [
  "serde",
  "serde_json",

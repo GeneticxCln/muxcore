@@ -930,11 +930,17 @@ export function createControlCenterRouter({
   });
 
   // ---- 8. GITHUB RELEASES AUTO-UPDATER ----
-  router.get('/api/updater/status', apiReadGuard, (req, res) => {
+  router.get('/api/updater/status', apiReadGuard, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!updater) {
       res.status(503).json({ error: 'Auto-updater unavailable' });
       return;
+    }
+    if (typeof req.query.desktopVersion === 'string' && req.query.desktopVersion.trim()) {
+      updater.reportRunningDesktopVersion?.(req.query.desktopVersion.trim());
+    }
+    if (updater.state.desktopPackageManager === null && !updater.state.lastCheckedAt) {
+      await updater.refreshDesktopPackageInfo?.().catch(() => {});
     }
     res.json(updater.getStatus());
   });
@@ -945,7 +951,8 @@ export function createControlCenterRouter({
       return;
     }
     const allowAutoInstall = req.body?.allowAutoInstall !== false;
-    const status = await updater.checkForUpdates({ allowAutoInstall });
+    const desktopVersion = typeof req.body?.desktopVersion === 'string' ? req.body.desktopVersion.trim() : null;
+    const status = await updater.checkForUpdates({ allowAutoInstall, desktopVersion });
     res.json(status);
   });
 
@@ -957,6 +964,9 @@ export function createControlCenterRouter({
     if (updater.state.updating) {
       res.status(409).json({ error: 'Update already in progress', status: updater.getStatus() });
       return;
+    }
+    if (typeof req.body?.desktopVersion === 'string' && req.body.desktopVersion.trim()) {
+      updater.reportRunningDesktopVersion?.(req.body.desktopVersion.trim());
     }
     const skipRestart = Boolean(req.body?.skipRestart);
     const force = Boolean(req.body?.force);

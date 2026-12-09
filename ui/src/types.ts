@@ -259,17 +259,25 @@ export interface TelemetryChartsResponse {
 
 export interface UpdaterTick {
   currentVersion: string;
+  serverVersion?: string;
+  desktopVersion?: string | null;
   latestVersion: string | null;
+  serverUpdateAvailable?: boolean;
+  desktopUpdateAvailable?: boolean;
   updateAvailable: boolean;
   releaseTag: string | null;
   checking: boolean;
   updating: boolean;
   progress: string | null;
   restartRequired: boolean;
+  desktopRestartRequired?: boolean;
 }
 
 export interface UpdaterStatus extends UpdaterTick {
   repo: string;
+  runningDesktopVersion?: string | null;
+  systemPackageVersion?: string | null;
+  desktopPackageManager?: string | null;
   releaseName: string | null;
   releaseNotes: string;
   releaseUrl: string | null;
@@ -277,6 +285,7 @@ export interface UpdaterStatus extends UpdaterTick {
   assets: Array<{ name: string; size: number; downloadUrl: string }>;
   lastCheckedAt: string | null;
   appliedVersion: string | null;
+  manualInstallCommand?: string | null;
   error: string | null;
   logs: string[];
   settings: {

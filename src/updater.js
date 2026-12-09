@@ -19,6 +19,107 @@ export function normalizeVersion(v) {
   return String(v || '0.0.0').trim().replace(/^v/i, '');
 }
 
+function stripPkgRel(raw) {
+  return normalizeVersion(String(raw || '').trim().replace(/-\d+$/, ''));
+}
+
+function shellQuote(p) {
+  return `'${String(p).replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Detects whether a system-installed `/usr/bin/doc-iptv-control-center` package exists
+ * (Arch/CachyOS pacman, Debian/Ubuntu dpkg, or Fedora/RHEL rpm) and returns its version.
+ */
+export async function detectSystemDesktopPackage({
+  execImpl = execFileAsync,
+  existsImpl = fs.existsSync
+} = {}) {
+  const binaryPath = '/usr/bin/doc-iptv-control-center';
+  if (!existsImpl(binaryPath)) {
+    return { installed: false, manager: null, version: null, rawVersion: null, binaryPath: null };
+  }
+
+  try {
+    const { stdout } = await execImpl('pacman', ['-Q', 'doc-iptv-control-center'], { timeout: 3000 });
+    const parts = String(stdout || '').trim().split(/\s+/);
+    if (parts.length >= 2 && parts[1]) {
+      return {
+        installed: true,
+        manager: 'pacman',
+        version: stripPkgRel(parts[1]),
+        rawVersion: parts[1],
+        binaryPath
+      };
+    }
+  } catch {
+    // not pacman-managed
+  }
+
+  try {
+    const { stdout } = await execImpl('dpkg-query', ['-W', '-f=${Version}', 'doc-iptv-control-center'], { timeout: 3000 });
+    const raw = String(stdout || '').trim();
+    if (raw) {
+      return {
+        installed: true,
+        manager: 'apt',
+        version: stripPkgRel(raw),
+        rawVersion: raw,
+        binaryPath
+      };
+    }
+  } catch {
+    // not dpkg-managed
+  }
+
+  try {
+    const { stdout } = await execImpl('rpm', ['-q', '--qf', '%{VERSION}', 'doc-iptv-control-center'], { timeout: 3000 });
+    const raw = String(stdout || '').trim();
+    if (raw && !/not installed/i.test(raw)) {
+      return {
+        installed: true,
+        manager: 'dnf',
+        version: stripPkgRel(raw),
+        rawVersion: raw,
+        binaryPath
+      };
+    }
+  } catch {
+    // not rpm-managed
+  }
+
+  return { installed: true, manager: 'manual', version: null, rawVersion: null, binaryPath };
+}
+
+function matchDistroPackageAsset(assets, manager) {
+  if (!Array.isArray(assets) || !manager) return null;
+  if (manager === 'pacman') {
+    return assets.find((a) => /^doc-iptv-control-center-.*-x86_64\.pkg\.tar\.zst$/i.test(a.name)) || null;
+  }
+  if (manager === 'apt') {
+    return assets.find((a) => /^doc-iptv-control-center_.*_amd64\.deb$/i.test(a.name)) || null;
+  }
+  if (manager === 'dnf') {
+    return assets.find((a) => /^doc-iptv-control-center-.*\.x86_64\.rpm$/i.test(a.name)) || null;
+  }
+  return null;
+}
+
+function buildManualInstallCommand(manager, pkgPath) {
+  const q = shellQuote(pkgPath);
+  if (manager === 'pacman') return `sudo pacman -U ${q}`;
+  if (manager === 'apt') return `sudo apt install ${q}`;
+  if (manager === 'dnf') return `sudo dnf install ${q}`;
+  return null;
+}
+
+function buildPkexecArgs(manager, pkgPath) {
+  if (manager === 'pacman') return ['pacman', '-U', '--noconfirm', pkgPath];
+  if (manager === 'apt') return ['apt-get', 'install', '-y', pkgPath];
+  if (manager === 'dnf') return ['dnf', 'install', '-y', pkgPath];
+  return null;
+}
+
 /**
  * Compare two semver strings (returns >0 if a > b, <0 if a < b, 0 if equal).
  */
@@ -61,16 +162,32 @@ function assertAllowedDownloadUrl(rawUrl) {
 }
 
 export class AutoUpdater {
-  constructor({ config, logActivity = null, fetchImpl = globalThis.fetch }) {
+  constructor({
+    config,
+    logActivity = null,
+    fetchImpl = globalThis.fetch,
+    execImpl = execFileAsync,
+    detectDesktopPkg = detectSystemDesktopPackage
+  }) {
     this.config = config;
     this.logActivity = logActivity;
     this.fetchImpl = fetchImpl;
+    this.execImpl = execImpl;
+    this.detectDesktopPkg = detectDesktopPkg;
     this.timer = null;
     this._checkPromise = null;
 
+    const serverVer = normalizeVersion(config.addonVersion || '2.4.4');
     this.state = {
-      currentVersion: normalizeVersion(config.addonVersion || '2.4.3'),
+      currentVersion: serverVer,
+      serverVersion: serverVer,
+      desktopVersion: null,
+      runningDesktopVersion: null,
+      systemPackageVersion: null,
+      desktopPackageManager: null,
       latestVersion: null,
+      serverUpdateAvailable: false,
+      desktopUpdateAvailable: false,
       updateAvailable: false,
       releaseTag: null,
       releaseName: null,
@@ -84,9 +201,53 @@ export class AutoUpdater {
       progress: null,
       appliedVersion: null,
       restartRequired: false,
+      desktopRestartRequired: false,
+      manualInstallCommand: null,
       error: null,
       logs: []
     };
+  }
+
+  _recomputeAvailability() {
+    const latest = this.state.latestVersion;
+    const serverVer = this.state.serverVersion || this.state.currentVersion;
+    const sysVer = this.state.systemPackageVersion;
+    const runVer = this.state.runningDesktopVersion;
+    // Surface the oldest installed desktop version if running & system package diverge
+    let effectiveDesktop = runVer || sysVer || null;
+    if (runVer && sysVer) {
+      effectiveDesktop = compareSemver(runVer, sysVer) <= 0 ? runVer : sysVer;
+    }
+    this.state.desktopVersion = effectiveDesktop;
+    this.state.serverUpdateAvailable = Boolean(latest) && compareSemver(latest, serverVer) > 0;
+    this.state.desktopUpdateAvailable = Boolean(
+      latest &&
+        ((runVer && compareSemver(latest, runVer) > 0) ||
+          (sysVer && compareSemver(latest, sysVer) > 0))
+    );
+    this.state.updateAvailable = this.state.serverUpdateAvailable || this.state.desktopUpdateAvailable;
+  }
+
+  reportRunningDesktopVersion(rawVersion) {
+    if (typeof rawVersion !== 'string') return;
+    const cleaned = normalizeVersion(rawVersion);
+    if (!/^\d+\.\d+\.\d+/.test(cleaned)) return;
+    if (this.state.runningDesktopVersion !== cleaned) {
+      this.state.runningDesktopVersion = cleaned;
+      this._recomputeAvailability();
+    }
+  }
+
+  async refreshDesktopPackageInfo() {
+    try {
+      const info = await this.detectDesktopPkg({ execImpl: this.execImpl });
+      this.state.systemPackageVersion = info?.version || null;
+      this.state.desktopPackageManager = info?.manager || null;
+      this._recomputeAvailability();
+      return info || { installed: false, manager: null, version: null, rawVersion: null, binaryPath: null };
+    } catch {
+      return { installed: false, manager: null, version: null, rawVersion: null, binaryPath: null };
+    }
   }
 
   get repo() {
@@ -120,13 +281,18 @@ export class AutoUpdater {
   getCompactTick() {
     return {
       currentVersion: this.state.currentVersion,
+      serverVersion: this.state.serverVersion,
+      desktopVersion: this.state.desktopVersion,
       latestVersion: this.state.latestVersion,
+      serverUpdateAvailable: this.state.serverUpdateAvailable,
+      desktopUpdateAvailable: this.state.desktopUpdateAvailable,
       updateAvailable: this.state.updateAvailable,
       releaseTag: this.state.releaseTag,
       checking: this.state.checking,
       updating: this.state.updating,
       progress: this.state.progress,
-      restartRequired: this.state.restartRequired
+      restartRequired: this.state.restartRequired,
+      desktopRestartRequired: this.state.desktopRestartRequired
     };
   }
 
@@ -147,13 +313,15 @@ export class AutoUpdater {
     }
   }
 
-  async checkForUpdates({ allowAutoInstall = false } = {}) {
+  async checkForUpdates({ allowAutoInstall = false, desktopVersion = null } = {}) {
+    if (desktopVersion) this.reportRunningDesktopVersion(desktopVersion);
     if (this._checkPromise) return this._checkPromise;
     this.state.checking = true;
     this.state.error = null;
 
     this._checkPromise = (async () => {
     try {
+      await this.refreshDesktopPackageInfo();
       const apiUrl = `https://api.github.com/repos/${this.repo}/releases/latest`;
       const baseHeaders = {
         Accept: 'application/vnd.github+json',
@@ -189,7 +357,6 @@ export class AutoUpdater {
       const rel = await res.json();
       const tag = String(rel.tag_name || '').trim();
       const latest = normalizeVersion(tag);
-      const isNewer = Boolean(latest) && compareSemver(latest, this.state.currentVersion) > 0;
 
       this.state.latestVersion = latest || this.state.currentVersion;
       this.state.releaseTag = tag || null;
@@ -206,13 +373,28 @@ export class AutoUpdater {
             privateRepo: usedAuth
           }))
         : [];
-      this.state.updateAvailable = isNewer;
+      this._recomputeAvailability();
+      if (!this.state.desktopUpdateAvailable) {
+        this.state.manualInstallCommand = null;
+      }
       this.state.lastCheckedAt = new Date().toISOString();
 
-      if (isNewer) {
-        this._log(`New release detected: v${latest} (current: v${this.state.currentVersion})`, 'info');
+      const isNewer = this.state.updateAvailable;
+      if (this.state.serverUpdateAvailable && this.state.desktopUpdateAvailable) {
+        this._log(
+          `New release detected: v${latest} (server: v${this.state.serverVersion}, desktop: v${this.state.desktopVersion})`,
+          'info'
+        );
+      } else if (this.state.desktopUpdateAvailable) {
+        this._log(
+          `Desktop app update available: v${latest} (desktop: v${this.state.desktopVersion}, server already v${this.state.serverVersion})`,
+          'info'
+        );
+      } else if (this.state.serverUpdateAvailable) {
+        this._log(`New release detected: v${latest} (current: v${this.state.serverVersion})`, 'info');
       } else {
-        this._log(`Checked GitHub Releases: up to date (v${this.state.currentVersion})`, 'ok');
+        const extra = this.state.desktopVersion ? `, desktop: v${this.state.desktopVersion}` : '';
+        this._log(`Checked GitHub Releases: up to date (server: v${this.state.serverVersion}${extra}, latest: v${this.state.latestVersion})`, 'ok');
       }
 
       if (isNewer && allowAutoInstall && this.config.autoUpdateInstall && !this.state.updating) {
@@ -302,12 +484,14 @@ export class AutoUpdater {
       if (this.state.error) {
         throw new Error(this.state.error);
       }
+      const systemPkg = await this.refreshDesktopPackageInfo();
       if (!force && !this.state.updateAvailable) {
         this.state.progress = null;
         return { ok: true, alreadyUpToDate: true, version: this.state.currentVersion };
       }
 
       this.state.progress = 'Downloading SHA256SUMS.txt…';
+      this.state.manualInstallCommand = null;
       const targetVersion = this.state.latestVersion;
       const sumsAsset = this.state.assets.find((a) => a.name === 'SHA256SUMS.txt');
       if (!sumsAsset) {
@@ -318,69 +502,76 @@ export class AutoUpdater {
       const sumsBuf = await this._downloadVerified(sumsAsset, null);
       const shaMap = parseSha256Sums(sumsBuf.toString('utf8'));
 
-      // 1. Update backend server + pre-built OLED UI
-      const serverAsset = this.state.assets.find((a) => /^stremio-doc-iptv-addon-.*-server\.tar\.zst$/i.test(a.name));
-      if (!serverAsset) {
-        throw new Error('Release does not include a server.tar.zst bundle');
+      // 1. Update backend server + pre-built OLED UI when server is behind (or forced)
+      let updatedServer = false;
+      if (force || this.state.serverUpdateAvailable) {
+        const serverAsset = this.state.assets.find((a) => /^stremio-doc-iptv-addon-.*-server\.tar\.zst$/i.test(a.name));
+        if (!serverAsset) {
+          throw new Error('Release does not include a server.tar.zst bundle');
+        }
+        const serverSha = shaMap.get(serverAsset.name);
+        if (!serverSha) throw new Error(`No SHA-256 entry found for ${serverAsset.name}`);
+
+        this.state.progress = `Downloading & verifying ${serverAsset.name}…`;
+        this._log(`Downloading ${serverAsset.name}…`);
+        const serverBuf = await this._downloadVerified(serverAsset, serverSha);
+        this._log(`SHA-256 verified for ${serverAsset.name} (${serverSha.slice(0, 12)}…)`, 'ok');
+
+        const serverArchive = path.join(tmpDir, path.basename(serverAsset.name));
+        const extractDir = path.join(tmpDir, 'server-extract');
+        fs.mkdirSync(extractDir, { recursive: true });
+        fs.writeFileSync(serverArchive, serverBuf);
+
+        this.state.progress = 'Extracting server & OLED UI files…';
+        await this.execImpl('tar', ['--zstd', '-xf', serverArchive, '-C', extractDir], { timeout: 60000 });
+
+        // Check whether package.json dependencies changed
+        const prevPkg = JSON.parse(fs.readFileSync(path.join(this.config.rootDir, 'package.json'), 'utf8'));
+        const nextPkgPath = path.join(extractDir, 'package.json');
+        const nextPkg = fs.existsSync(nextPkgPath) ? JSON.parse(fs.readFileSync(nextPkgPath, 'utf8')) : prevPkg;
+        const depsChanged = JSON.stringify(prevPkg.dependencies || {}) !== JSON.stringify(nextPkg.dependencies || {});
+
+        // Copy safe application directories & files (never touching data/ or user doc/*)
+        const safeEntries = ['src', 'scripts', 'deploy', 'package.json', 'package-lock.json', 'README.md', 'kodi/plugin.video.doc.iptv.zip'];
+        for (const relPath of safeEntries) {
+          const srcPath = path.join(extractDir, relPath);
+          if (!fs.existsSync(srcPath)) continue;
+          const destPath = path.join(this.config.rootDir, relPath);
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          fs.cpSync(srcPath, destPath, { recursive: true, force: true });
+        }
+        // Replace ui/dist cleanly so old hashed Vite bundles do not accumulate
+        const extractedDist = path.join(extractDir, 'ui', 'dist');
+        if (fs.existsSync(extractedDist)) {
+          const destDist = path.join(this.config.rootDir, 'ui', 'dist');
+          const tmpDist = `${destDist}.new-${process.pid}`;
+          const prevDist = `${destDist}.old-${process.pid}`;
+          fs.mkdirSync(path.dirname(destDist), { recursive: true });
+          fs.cpSync(extractedDist, tmpDist, { recursive: true, force: true });
+          if (fs.existsSync(destDist)) fs.renameSync(destDist, prevDist);
+          fs.renameSync(tmpDist, destDist);
+          if (fs.existsSync(prevDist)) fs.rmSync(prevDist, { recursive: true, force: true });
+        }
+        this._log('Applied updated server engine, OLED UI, and Kodi add-on zip', 'ok');
+
+        if (depsChanged) {
+          this.state.progress = 'Installing updated Node dependencies…';
+          this._log('package.json dependencies changed — running npm install --omit=dev…');
+          await this.execImpl('npm', ['install', '--omit=dev'], { cwd: this.config.rootDir, timeout: 120000 });
+        }
+        updatedServer = true;
+        this.state.currentVersion = targetVersion;
+        this.state.serverVersion = targetVersion;
       }
-      const serverSha = shaMap.get(serverAsset.name);
-      if (!serverSha) throw new Error(`No SHA-256 entry found for ${serverAsset.name}`);
 
-      this.state.progress = `Downloading & verifying ${serverAsset.name}…`;
-      this._log(`Downloading ${serverAsset.name}…`);
-      const serverBuf = await this._downloadVerified(serverAsset, serverSha);
-      this._log(`SHA-256 verified for ${serverAsset.name} (${serverSha.slice(0, 12)}…)`, 'ok');
-
-      const serverArchive = path.join(tmpDir, path.basename(serverAsset.name));
-      const extractDir = path.join(tmpDir, 'server-extract');
-      fs.mkdirSync(extractDir, { recursive: true });
-      fs.writeFileSync(serverArchive, serverBuf);
-
-      this.state.progress = 'Extracting server & OLED UI files…';
-      await execFileAsync('tar', ['--zstd', '-xf', serverArchive, '-C', extractDir], { timeout: 60000 });
-
-      // Check whether package.json dependencies changed
-      const prevPkg = JSON.parse(fs.readFileSync(path.join(this.config.rootDir, 'package.json'), 'utf8'));
-      const nextPkgPath = path.join(extractDir, 'package.json');
-      const nextPkg = fs.existsSync(nextPkgPath) ? JSON.parse(fs.readFileSync(nextPkgPath, 'utf8')) : prevPkg;
-      const depsChanged = JSON.stringify(prevPkg.dependencies || {}) !== JSON.stringify(nextPkg.dependencies || {});
-
-      // Copy safe application directories & files (never touching data/ or user doc/*)
-      const safeEntries = ['src', 'scripts', 'deploy', 'package.json', 'package-lock.json', 'README.md', 'kodi/plugin.video.doc.iptv.zip'];
-      for (const relPath of safeEntries) {
-        const srcPath = path.join(extractDir, relPath);
-        if (!fs.existsSync(srcPath)) continue;
-        const destPath = path.join(this.config.rootDir, relPath);
-        fs.mkdirSync(path.dirname(destPath), { recursive: true });
-        fs.cpSync(srcPath, destPath, { recursive: true, force: true });
-      }
-      // Replace ui/dist cleanly so old hashed Vite bundles do not accumulate
-      const extractedDist = path.join(extractDir, 'ui', 'dist');
-      if (fs.existsSync(extractedDist)) {
-        const destDist = path.join(this.config.rootDir, 'ui', 'dist');
-        const tmpDist = `${destDist}.new-${process.pid}`;
-        const prevDist = `${destDist}.old-${process.pid}`;
-        fs.mkdirSync(path.dirname(destDist), { recursive: true });
-        fs.cpSync(extractedDist, tmpDist, { recursive: true, force: true });
-        if (fs.existsSync(destDist)) fs.renameSync(destDist, prevDist);
-        fs.renameSync(tmpDist, destDist);
-        if (fs.existsSync(prevDist)) fs.rmSync(prevDist, { recursive: true, force: true });
-      }
-      this._log('Applied updated server engine, OLED UI, and Kodi add-on zip', 'ok');
-
-      if (depsChanged) {
-        this.state.progress = 'Installing updated Node dependencies…';
-        this._log('package.json dependencies changed — running npm install --omit=dev…');
-        await execFileAsync('npm', ['install', '--omit=dev'], { cwd: this.config.rootDir, timeout: 120000 });
-      }
-
-      // 2. Also update native Tauri 2 desktop binary if present locally
+      // 2. Update user-writable native Tauri 2 desktop binaries if present locally
       const desktopAsset = this.state.assets.find((a) => /^doc-iptv-control-center-.*-linux-x86_64\.tar\.zst$/i.test(a.name));
       const desktopTargets = [
         path.join(this.config.rootDir, 'ui', 'src-tauri', 'target', 'release', 'doc-iptv-control-center'),
         path.join(os.homedir(), '.local', 'bin', 'doc-iptv-control-center')
       ].filter((p) => fs.existsSync(p));
 
+      let updatedDesktop = false;
       if (desktopAsset && desktopTargets.length > 0 && shaMap.has(desktopAsset.name)) {
         this.state.progress = `Updating native desktop binary (${desktopAsset.name})…`;
         this._log(`Downloading ${desktopAsset.name}…`);
@@ -389,7 +580,7 @@ export class AutoUpdater {
         const desktopExtract = path.join(tmpDir, 'desktop-extract');
         fs.mkdirSync(desktopExtract, { recursive: true });
         fs.writeFileSync(desktopArchive, desktopBuf);
-        await execFileAsync('tar', ['--zstd', '-xf', desktopArchive, '-C', desktopExtract], { timeout: 60000 });
+        await this.execImpl('tar', ['--zstd', '-xf', desktopArchive, '-C', desktopExtract], { timeout: 60000 });
 
         const extractedSubdirs = fs.readdirSync(desktopExtract);
         const extractedBin = [
@@ -404,24 +595,91 @@ export class AutoUpdater {
             fs.chmodSync(tmpDest, 0o755);
             fs.renameSync(tmpDest, targetBin);
           }
+          updatedDesktop = true;
           this._log(`Updated native desktop binary (${desktopTargets.length} location(s))`, 'ok');
-          if (fs.existsSync('/usr/bin/doc-iptv-control-center')) {
-            this._log(
-              'Note: /usr/bin/doc-iptv-control-center is system-installed (root-owned); update it via pacman -U if you launch from /usr/bin.',
-              'info'
-            );
-          }
         }
       }
 
-      this.state.currentVersion = targetVersion;
-      this.state.appliedVersion = targetVersion;
-      this.state.updateAvailable = false;
-      this.state.restartRequired = !skipRestart;
-      this.state.progress = `Updated to v${targetVersion}!`;
-      this._log(`Successfully updated to v${targetVersion}`, 'ok');
+      // 3. Update system-installed /usr/bin/doc-iptv-control-center via verified distro package + pkexec
+      let systemPkgPendingManual = false;
+      const distroAsset = systemPkg.installed ? matchDistroPackageAsset(this.state.assets, systemPkg.manager) : null;
+      const needsSystemPkgUpgrade = Boolean(
+        systemPkg.installed &&
+          distroAsset &&
+          shaMap.has(distroAsset.name) &&
+          (force || !systemPkg.version || compareSemver(targetVersion, systemPkg.version) > 0)
+      );
 
-      if (!skipRestart) {
+      if (needsSystemPkgUpgrade) {
+        this.state.progress = `Downloading & verifying ${distroAsset.name}…`;
+        this._log(`Downloading system desktop package ${distroAsset.name}…`);
+        const pkgBuf = await this._downloadVerified(distroAsset, shaMap.get(distroAsset.name));
+        this._log(`SHA-256 verified for ${distroAsset.name}`, 'ok');
+
+        const updatesDir = path.join(this.config.dataDir || path.join(this.config.rootDir, 'data'), 'updates');
+        fs.mkdirSync(updatesDir, { recursive: true });
+        const pkgPath = path.join(updatesDir, path.basename(distroAsset.name));
+        fs.writeFileSync(pkgPath, pkgBuf, { mode: 0o644 });
+        try {
+          fs.chmodSync(pkgPath, 0o644);
+        } catch {
+          // ignore non-POSIX
+        }
+
+        const pkexecArgs = buildPkexecArgs(systemPkg.manager, pkgPath);
+        const manualCmd = buildManualInstallCommand(systemPkg.manager, pkgPath);
+        if (pkexecArgs) {
+          this.state.progress = `Installing ${distroAsset.name} (authenticate if prompted)…`;
+          this._log(`Running pkexec ${pkexecArgs.join(' ')}…`, 'info');
+          try {
+            await this.execImpl('pkexec', pkexecArgs, { timeout: 120000 });
+            const refreshed = await this.refreshDesktopPackageInfo();
+            updatedDesktop = true;
+            this.state.desktopRestartRequired = true;
+            this.state.manualInstallCommand = null;
+            this._log(
+              `Upgraded system desktop package to v${refreshed.version || targetVersion} via ${systemPkg.manager}`,
+              'ok'
+            );
+          } catch (err) {
+            systemPkgPendingManual = true;
+            this.state.manualInstallCommand = manualCmd;
+            this._log(
+              `System desktop package verified at ${pkgPath}, but pkexec did not complete (${err.message}). Run: ${manualCmd}`,
+              'warn'
+            );
+          }
+        }
+      } else if (systemPkg.installed && systemPkg.manager === 'manual' && (force || this.state.desktopUpdateAvailable)) {
+        this._log(
+          'Note: /usr/bin/doc-iptv-control-center is manually installed (root-owned) and could not be auto-upgraded.',
+          'warn'
+        );
+      }
+
+      if (updatedDesktop && !systemPkgPendingManual && !systemPkg.installed) {
+        this.state.desktopRestartRequired = true;
+      }
+
+      this._recomputeAvailability();
+      if (!systemPkgPendingManual && updatedDesktop && !this.state.systemPackageVersion) {
+        this.state.runningDesktopVersion = targetVersion;
+        this._recomputeAvailability();
+      }
+
+      this.state.appliedVersion = targetVersion;
+      this.state.restartRequired = updatedServer && !skipRestart;
+      this.state.progress = systemPkgPendingManual
+        ? `Server updated; run manual desktop package command to finish v${targetVersion}`
+        : `Updated to v${targetVersion}!`;
+      this._log(
+        systemPkgPendingManual
+          ? `Server on v${this.state.serverVersion}; desktop package awaits manual install command`
+          : `Successfully updated to v${targetVersion}`,
+        systemPkgPendingManual ? 'warn' : 'ok'
+      );
+
+      if (updatedServer && !skipRestart) {
         this._log('Scheduling graceful systemd restart of stremio-doc-addon.service…', 'info');
         const restartTimer = setTimeout(() => {
           const child = spawn('systemctl', ['--user', 'restart', 'stremio-doc-addon.service'], {
@@ -434,7 +692,14 @@ export class AutoUpdater {
         restartTimer.unref?.();
       }
 
-      return { ok: true, version: targetVersion, restarted: !skipRestart };
+      return {
+        ok: true,
+        version: targetVersion,
+        updatedServer,
+        updatedDesktop,
+        manualInstallCommand: this.state.manualInstallCommand,
+        restarted: updatedServer && !skipRestart
+      };
     } catch (err) {
       this.state.error = err.message;
       this.state.progress = null;

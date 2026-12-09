@@ -77,7 +77,7 @@ export function Sidebar({
   const portalsCount = status?.vod?.portals ?? 0;
   const sourcesTotal = status?.counts?.total_sources ?? 0;
   const healthOverall = status?.health?.overall;
-  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.4.3';
+  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.4.4';
   const hasUpdate = Boolean(updater?.updateAvailable);
 
   const isPipelineTab = (t: TabId) => t === 'sources' || t === 'docs' || t === 'scans';

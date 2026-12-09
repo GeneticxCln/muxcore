@@ -190,6 +190,21 @@ export function App() {
     fetchGlobal();
   }, [fetchGlobal]);
 
+  // Report the compiled Tauri desktop binary version to the backend updater on startup so
+  // sidebar/topbar update badges notice when the desktop shell is older than the latest release.
+  useEffect(() => {
+    const tauri = (window as unknown as { __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<unknown> } } }).__TAURI__;
+    if (typeof tauri?.core?.invoke !== 'function') return;
+    tauri.core
+      .invoke('get_desktop_version')
+      .then((v) => {
+        if (typeof v === 'string' && v.trim()) {
+          apiFetch(`/api/updater/status?desktopVersion=${encodeURIComponent(v.trim())}`).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [tokenVersion]);
+
   useEffect(() => {
     if (!tokenModalOpen) return;
     const onEsc = (e: KeyboardEvent) => {

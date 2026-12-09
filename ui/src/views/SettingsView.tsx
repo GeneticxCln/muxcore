@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   Palette,
@@ -16,7 +17,7 @@ import {
   Trash2
 } from 'lucide-react';
 import type { SettingsSchemaField, SseTickPayload, UiAccent, UpdaterStatus } from '../types';
-import { apiFetch, fmtRelativeTime } from '../lib/api';
+import { apiFetch, copyToClipboard, fmtRelativeTime } from '../lib/api';
 import { clearRecentWatches, useUiPreferences } from '../lib/preferences';
 import { confirmAction } from '../components/ConfirmModal';
 
@@ -91,6 +92,17 @@ function ScopeBadge({ scope }: { scope?: SettingsSchemaField['scope'] }) {
   );
 }
 
+async function detectTauriDesktopVersion(): Promise<string | null> {
+  try {
+    const tauri = (window as unknown as { __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<unknown> } } }).__TAURI__;
+    if (typeof tauri?.core?.invoke !== 'function') return null;
+    const v = await tauri.core.invoke('get_desktop_version');
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsViewProps) {
   const [prefs, updatePrefs] = useUiPreferences();
   const [schema, setSchema] = useState<Record<string, SettingsSchemaField>>({});
@@ -105,6 +117,8 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const desktopVersionRef = useRef<string | null>(null);
+  const awaitingReloadRef = useRef(false);
 
   const formatForDraft = useCallback((raw: Record<string, unknown>) => {
     const out: Record<string, unknown> = {};
@@ -132,7 +146,10 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
 
   const loadUpdater = useCallback(async () => {
     try {
-      const res = await apiFetch<UpdaterStatus>('/api/updater/status');
+      const dv = desktopVersionRef.current ?? (await detectTauriDesktopVersion());
+      desktopVersionRef.current = dv;
+      const qs = dv ? `?desktopVersion=${encodeURIComponent(dv)}` : '';
+      const res = await apiFetch<UpdaterStatus>(`/api/updater/status${qs}`);
       setUpdater(res);
     } catch {
       // ignore if updater endpoint not reachable yet
@@ -154,8 +171,34 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     sseTick?.updater?.checking,
     sseTick?.updater?.progress,
     sseTick?.updater?.latestVersion,
+    sseTick?.updater?.restartRequired,
+    sseTick?.updater?.desktopRestartRequired,
     loadUpdater
   ]);
+
+  // Auto-reload the UI once the backend finishes restarting after an update so new JS bundles load immediately
+  useEffect(() => {
+    if (!updater?.restartRequired) return;
+    awaitingReloadRef.current = true;
+    let cancelled = false;
+    const id = window.setInterval(async () => {
+      if (cancelled) return;
+      try {
+        const res = await apiFetch<UpdaterStatus>('/api/updater/status');
+        if (!cancelled && res && !res.restartRequired && !res.updating && awaitingReloadRef.current) {
+          awaitingReloadRef.current = false;
+          window.clearInterval(id);
+          window.location.reload();
+        }
+      } catch {
+        // Backend is mid-restart — keep polling until it comes back up
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [updater?.restartRequired]);
 
   const saveKeys = useCallback(
     async (
@@ -253,17 +296,25 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   const checkForUpdates = async () => {
     setCheckingUpdate(true);
     try {
+      const dv = desktopVersionRef.current ?? (await detectTauriDesktopVersion());
+      desktopVersionRef.current = dv;
       const res = await apiFetch<UpdaterStatus>('/api/updater/check', {
         method: 'POST',
-        json: { allowAutoInstall: false }
+        json: { allowAutoInstall: false, ...(dv ? { desktopVersion: dv } : {}) }
       });
       setUpdater(res);
       if (res.error) {
         onToast(`Update check error: ${res.error}`, 'warn');
+      } else if (res.desktopUpdateAvailable && !res.serverUpdateAvailable) {
+        onToast(
+          `Desktop app update v${res.latestVersion} available (desktop: v${res.desktopVersion}, server: v${res.serverVersion || res.currentVersion})`,
+          'info'
+        );
       } else if (res.updateAvailable) {
         onToast(`New release v${res.latestVersion} available!`, 'ok');
       } else {
-        onToast(`You're on the latest version (v${res.currentVersion})`, 'ok');
+        const dPart = res.desktopVersion ? ` · Desktop v${res.desktopVersion}` : '';
+        onToast(`Up to date — Server v${res.serverVersion || res.currentVersion}${dPart}`, 'ok');
       }
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -273,19 +324,32 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   };
 
   const applyUpdateNow = async (force = false) => {
+    const desktopOnly = Boolean(updater?.desktopUpdateAvailable && !updater?.serverUpdateAvailable && !force);
     const ok = await confirmAction({
       title: force
         ? `Reinstall Release v${updater?.latestVersion || updater?.currentVersion || ''}?`
-        : `Install Update v${updater?.latestVersion || ''}?`,
-      message:
-        'Downloads the release archive from GitHub Releases, verifies SHA-256 checksums, applies the update safely without touching data/ or doc/, and restarts the service.',
-      confirmLabel: force ? `Reinstall v${updater?.latestVersion || 'Latest'}` : `Install v${updater?.latestVersion || 'Latest'}`,
+        : desktopOnly
+          ? `Update Desktop App to v${updater?.latestVersion || ''}?`
+          : `Install Update v${updater?.latestVersion || ''}?`,
+      message: desktopOnly
+        ? 'Downloads and SHA-256 verifies the desktop release package from GitHub Releases and updates the installed desktop binary (may prompt for your system password if installed in /usr/bin).'
+        : 'Downloads the release archive from GitHub Releases, verifies SHA-256 checksums, applies the update safely without touching data/ or doc/, updates the desktop package if installed, and restarts the service.',
+      confirmLabel: force
+        ? `Reinstall v${updater?.latestVersion || 'Latest'}`
+        : desktopOnly
+          ? `Update Desktop to v${updater?.latestVersion || 'Latest'}`
+          : `Install v${updater?.latestVersion || 'Latest'}`,
       tone: 'warn'
     });
     if (!ok) return;
     setApplyingUpdate(true);
     try {
-      await apiFetch('/api/updater/apply', { method: 'POST', json: { force } });
+      const dv = desktopVersionRef.current ?? (await detectTauriDesktopVersion());
+      desktopVersionRef.current = dv;
+      await apiFetch('/api/updater/apply', {
+        method: 'POST',
+        json: { force, ...(dv ? { desktopVersion: dv } : {}) }
+      });
       onToast('Downloading & verifying SHA-256 release package…', 'info');
       loadUpdater();
     } catch (err) {
@@ -449,11 +513,24 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.4.3'}
+                  Server: v{updater?.serverVersion || updater?.currentVersion || '2.4.4'}
                 </span>
+                {updater?.desktopVersion && (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-mono ${
+                      updater.desktopUpdateAvailable
+                        ? 'border-amber-400/40 bg-amber-500/15 text-amber-300'
+                        : 'border-white/[0.1] bg-white/[0.04] text-zinc-300'
+                    }`}
+                  >
+                    Desktop: v{updater.desktopVersion}
+                  </span>
+                )}
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
-                    New Release: v{updater.latestVersion}
+                    {updater.desktopUpdateAvailable && !updater.serverUpdateAvailable
+                      ? `Desktop Update: v${updater.latestVersion}`
+                      : `New Release: v${updater.latestVersion}`}
                   </span>
                 ) : updater?.lastCheckedAt ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-mono text-emerald-300">
@@ -489,7 +566,11 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                 className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-emerald-500 px-4 py-2 text-xs font-bold text-black hover:opacity-95 disabled:opacity-50 transition cursor-pointer shadow-lg shadow-sky-500/20"
               >
                 <Download className="w-3.5 h-3.5" />
-                {isUpdating ? 'Installing…' : `Install v${updater.latestVersion} Now`}
+                {isUpdating
+                  ? 'Installing…'
+                  : updater.desktopUpdateAvailable && !updater.serverUpdateAvailable
+                    ? `Update Desktop to v${updater.latestVersion}`
+                    : `Install v${updater.latestVersion} Now`}
               </button>
             ) : updater?.latestVersion ? (
               <button
@@ -617,6 +698,36 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
           <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs font-mono text-sky-200 flex items-center gap-2">
             {isUpdating && <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />}
             <span>{sseTick?.updater?.progress || updater?.progress}</span>
+          </div>
+        )}
+
+        {updater?.desktopRestartRequired && (
+          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs font-mono text-emerald-200">
+            Desktop package upgraded — close and reopen Doc IPTV Control Center to run the new native binary.
+          </div>
+        )}
+
+        {updater?.manualInstallCommand && (
+          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 space-y-1.5">
+            <div className="font-semibold">
+              Verified desktop package downloaded — run this command to finish upgrading /usr/bin/doc-iptv-control-center:
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 rounded bg-black/80 px-2.5 py-1.5 font-mono text-[11px] text-amber-100 overflow-x-auto">
+                {updater.manualInstallCommand}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyToClipboard(updater.manualInstallCommand || '');
+                  onToast('Copied system desktop install command', 'ok');
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 shrink-0 cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                Copy
+              </button>
+            </div>
           </div>
         )}
 

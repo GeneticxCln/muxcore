@@ -12,7 +12,8 @@ import { apiFetch } from './lib/api';
 const apiState = vi.hoisted(() => ({
   unauthorized: false,
   sseListeners: new Set<() => void>(),
-  tickCounter: 0
+  tickCounter: 0,
+  updaterOverride: null as Record<string, unknown> | null
 }));
 
 vi.mock('./lib/api', async (importOriginal) => {
@@ -40,8 +41,16 @@ vi.mock('./lib/api', async (importOriginal) => {
           }
         };
       }
-      if (path === '/api/updater/status') {
-        return { currentVersion: '2.4.3', latestVersion: '2.4.3', updateAvailable: false, logs: [] };
+      if (path.startsWith('/api/updater/status')) {
+        return (
+          apiState.updaterOverride || {
+            currentVersion: '2.4.4',
+            serverVersion: '2.4.4',
+            latestVersion: '2.4.4',
+            updateAvailable: false,
+            logs: []
+          }
+        );
       }
       if (path.startsWith('/api/epg/guide')) {
         const now = Date.now();
@@ -109,6 +118,7 @@ async function renderApp(extra?: ReactNode) {
 
 beforeEach(() => {
   apiState.unauthorized = false;
+  apiState.updaterOverride = null;
   apiState.sseListeners.clear();
   vi.mocked(apiFetch).mockClear();
   localStorage.clear();
@@ -377,5 +387,30 @@ describe('dialog layering', () => {
     const previewArg = onPreview.mock.calls[0][0] as PreviewTarget;
     expect(previewArg.channelId).toBe('ch_espn');
     expect(previewArg.epgNow).toBeNull();
+  });
+
+  it('SettingsView shows Desktop Update banner and manual install command when desktop binary is behind server', async () => {
+    apiState.updaterOverride = {
+      currentVersion: '2.4.4',
+      serverVersion: '2.4.4',
+      desktopVersion: '2.4.2',
+      latestVersion: '2.4.4',
+      serverUpdateAvailable: false,
+      desktopUpdateAvailable: true,
+      updateAvailable: true,
+      lastCheckedAt: new Date().toISOString(),
+      manualInstallCommand: "sudo pacman -U '/tmp/doc-iptv-control-center-2.4.4-1-x86_64.pkg.tar.zst'",
+      logs: []
+    };
+
+    await act(async () => {
+      render(<SettingsView sseTick={null} onToast={vi.fn()} onRefreshGlobal={vi.fn()} />);
+    });
+
+    expect(screen.getByText('Server: v2.4.4')).toBeTruthy();
+    expect(screen.getByText('Desktop: v2.4.2')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Update Desktop to v2\.4\.4/i })).toBeTruthy();
+    expect(screen.queryByText('Up to Date')).toBeNull();
+    expect(screen.getByText(/sudo pacman -U/i)).toBeTruthy();
   });
 });
