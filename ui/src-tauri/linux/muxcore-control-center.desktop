@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MuxCore Control Center
+Comment=OLED Control Center for MuxCore (Stremio / Kodi / Xtream)
+Exec={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories=AudioVideo;Video;Network;
+StartupNotify=true

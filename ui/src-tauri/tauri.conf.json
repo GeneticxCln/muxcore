@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MuxCore Control Center",
+  "productName": "muxcore-control-center",
   "version": "3.0.0",
   "identifier": "local.doc.iptv.controlcenter",
   "build": {
@@ -33,10 +33,12 @@
     "longDescription": "Native Linux control center for MuxCore with live pipeline topology, ECharts analytics, 4-stage stream probe lab, VOD portal manager, systemd service control, and 1-click MPV/VLC playback.",
     "linux": {
       "deb": {
-        "section": "video"
+        "section": "video",
+        "desktopTemplate": "linux/muxcore-control-center.desktop"
       },
       "rpm": {
-        "release": "1"
+        "release": "1",
+        "desktopTemplate": "linux/muxcore-control-center.desktop"
       }
     },
     "icon": [
