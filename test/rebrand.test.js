@@ -30,12 +30,12 @@ describe('MuxCore rebrand identity & compatibility', () => {
     db?.close();
   });
 
-  it('serves MuxCore 3.0.0 while keeping the legacy addon id and catalog ids', async () => {
+  it('serves MuxCore 3.0.1 while keeping the legacy addon id and catalog ids', async () => {
     const res = await fetch(`${baseUrl}/manifest.json`);
     assert.equal(res.status, 200);
     const manifest = await res.json();
     assert.equal(manifest.name, 'MuxCore');
-    assert.equal(manifest.version, '3.0.0');
+    assert.equal(manifest.version, '3.0.1');
     assert.equal(manifest.id, 'local.doc.iptv.addon');
     assert.ok(manifest.catalogs.some((c) => c.id === 'doc_tv_channels'));
   });
@@ -48,21 +48,21 @@ describe('MuxCore rebrand identity & compatibility', () => {
     assert.equal((await fetch(`${baseUrl}/stream/tv/docsrc_unknown.json`)).status, 200);
   });
 
-  it('keeps version 3.0.0 in sync across manifests and changelog', () => {
+  it('keeps version 3.0.1 in sync across manifests and changelog', () => {
     for (const rel of ['package.json', 'ui/package.json', 'ui/src-tauri/tauri.conf.json']) {
-      assert.equal(readJson(rel).version, '3.0.0', rel);
+      assert.equal(readJson(rel).version, '3.0.1', rel);
     }
     assert.match(
       fs.readFileSync(path.join(ROOT, 'ui/src-tauri/Cargo.toml'), 'utf8'),
-      /^version\s*=\s*"3\.0\.0"/m
+      /^version\s*=\s*"3\.0\.1"/m
     );
-    assert.match(fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8'), /^## \[3\.0\.0\]/m);
+    assert.match(fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8'), /^## \[3\.0\.1\]/m);
   });
 
   it('uses MuxCore defaults while preserving frozen identifiers', () => {
     const cfg = loadConfig({ DB_PATH: ':memory:' });
     assert.equal(cfg.addonName, 'MuxCore');
-    assert.equal(cfg.updateRepo, 'GeneticxCln/stremio-doc-iptv-addon');
+    assert.equal(cfg.updateRepo, 'GeneticxCln/muxcore');
     assert.equal(cfg.addonId, 'local.doc.iptv.addon');
     assert.equal(cfg.idPrefix, 'docsrc_');
   });
@@ -80,7 +80,7 @@ describe('MuxCore rebrand identity & compatibility', () => {
   it('ships the Kodi add-on under a MuxCore zip name while keeping the frozen add-on id', () => {
     const addonXml = fs.readFileSync(path.join(ROOT, 'kodi/plugin.video.doc.iptv/addon.xml'), 'utf8');
     assert.match(addonXml, /<addon id="plugin\.video\.doc\.iptv" name="MuxCore"/);
-    assert.match(addonXml, /<source>https:\/\/github\.com\/GeneticxCln\/stremio-doc-iptv-addon<\/source>/);
+    assert.match(addonXml, /<source>https:\/\/github\.com\/GeneticxCln\/muxcore<\/source>/);
     assert.match(addonXml, /provider-name="MuxCore"/);
     assert.match(addonXml, /<news lang="en_GB">/);
     const buildScript = fs.readFileSync(path.join(ROOT, 'scripts/build-kodi-zip.js'), 'utf8');

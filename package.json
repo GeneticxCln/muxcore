@@ -1,6 +1,6 @@
 {
   "name": "muxcore",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "MuxCore — self-hosted multi-client IPTV/VOD media engine with verified streams, EPG, web-remux previews and a native OLED control center",
   "type": "module",
   "main": "src/index.js",

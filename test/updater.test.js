@@ -33,17 +33,17 @@ describe('GitHub Releases Auto-Updater (semver, SHA-256 verification & safe appl
               tag_name: 'v2.1.0',
               name: 'v2.1.0',
               body: 'Release notes',
-              html_url: 'https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/tag/v2.1.0',
+              html_url: 'https://github.com/GeneticxCln/muxcore/releases/tag/v2.1.0',
               assets: [
                 {
                   name: 'SHA256SUMS.txt',
                   size: 100,
-                  browser_download_url: 'https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/download/v2.1.0/SHA256SUMS.txt'
+                  browser_download_url: 'https://github.com/GeneticxCln/muxcore/releases/download/v2.1.0/SHA256SUMS.txt'
                 },
                 {
                   name: 'stremio-doc-iptv-addon-2.1.0-server.tar.zst',
                   size: fakeArchive.length,
-                  browser_download_url: 'https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/download/v2.1.0/stremio-doc-iptv-addon-2.1.0-server.tar.zst'
+                  browser_download_url: 'https://github.com/GeneticxCln/muxcore/releases/download/v2.1.0/stremio-doc-iptv-addon-2.1.0-server.tar.zst'
                 }
               ]
             }),
@@ -102,17 +102,17 @@ describe('GitHub Releases Auto-Updater (semver, SHA-256 verification & safe appl
               tag_name: 'v2.1.0',
               name: 'v2.1.0',
               body: 'New features',
-              html_url: 'https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/tag/v2.1.0',
+              html_url: 'https://github.com/GeneticxCln/muxcore/releases/tag/v2.1.0',
               assets: [
                 {
                   name: 'SHA256SUMS.txt',
                   size: 100,
-                  browser_download_url: 'https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/download/v2.1.0/SHA256SUMS.txt'
+                  browser_download_url: 'https://github.com/GeneticxCln/muxcore/releases/download/v2.1.0/SHA256SUMS.txt'
                 },
                 {
                   name: archiveName,
                   size: archiveBuf.length,
-                  browser_download_url: `https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/download/v2.1.0/${archiveName}`
+                  browser_download_url: `https://github.com/GeneticxCln/muxcore/releases/download/v2.1.0/${archiveName}`
                 }
               ]
             }),
@@ -182,17 +182,17 @@ describe('GitHub Releases Auto-Updater (semver, SHA-256 verification & safe appl
               tag_name: 'v2.4.4',
               name: 'v2.4.4',
               body: 'Desktop fix',
-              html_url: 'https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/tag/v2.4.4',
+              html_url: 'https://github.com/GeneticxCln/muxcore/releases/tag/v2.4.4',
               assets: [
                 {
                   name: 'SHA256SUMS.txt',
                   size: 128,
-                  browser_download_url: 'https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/download/v2.4.4/SHA256SUMS.txt'
+                  browser_download_url: 'https://github.com/GeneticxCln/muxcore/releases/download/v2.4.4/SHA256SUMS.txt'
                 },
                 {
                   name: pkgName,
                   size: pkgBytes.length,
-                  browser_download_url: `https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/download/v2.4.4/${pkgName}`
+                  browser_download_url: `https://github.com/GeneticxCln/muxcore/releases/download/v2.4.4/${pkgName}`
                 }
               ]
             }),

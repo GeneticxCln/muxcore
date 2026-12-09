@@ -235,7 +235,7 @@ sleep 5
   });
 
   it('PUT /api/settings validates atomically and does not partially mutate config on HTTP 400', async () => {
-    await withApp({ minLiveHeight: 720, updateRepo: 'GeneticxCln/stremio-doc-iptv-addon' }, async ({ base, config }) => {
+    await withApp({ minLiveHeight: 720, updateRepo: 'GeneticxCln/muxcore' }, async ({ base, config }) => {
       const res = await fetch(`${base}/api/settings`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -243,7 +243,7 @@ sleep 5
       });
       assert.equal(res.status, 400);
       assert.equal(config.minLiveHeight, 720, 'earlier key must NOT be mutated when a later key fails validation');
-      assert.equal(config.updateRepo, 'GeneticxCln/stremio-doc-iptv-addon');
+      assert.equal(config.updateRepo, 'GeneticxCln/muxcore');
     });
   });
 
@@ -390,7 +390,7 @@ sleep 5
       assert.equal(cfg.httpConcurrency, 1);
       assert.equal(cfg.minLiveHeight, 2160);
       assert.equal(cfg.autoUpdateEnabled, false);
-      assert.equal(cfg.updateRepo, 'GeneticxCln/stremio-doc-iptv-addon');
+      assert.equal(cfg.updateRepo, 'GeneticxCln/muxcore');
       assert.equal(cfg.groupingMode, 'tvg-id');
       assert.deepEqual(cfg.vodIncludeLanguages, ['en', 'fr']);
     } finally {

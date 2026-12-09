@@ -4,12 +4,12 @@
 
 **A self-hosted IPTV & VOD media engine with a pure-OLED web and Tauri 2 desktop control center.**
 
-[![Release](https://img.shields.io/github/v/release/GeneticxCln/stremio-doc-iptv-addon?style=flat-square&color=38bdf8)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/GeneticxCln/stremio-doc-iptv-addon/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/GeneticxCln/muxcore?style=flat-square&color=38bdf8)](https://github.com/GeneticxCln/muxcore/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/GeneticxCln/muxcore/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/GeneticxCln/muxcore/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node.js-22.5%2B-10b981?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0_Native_Linux-38bdf8?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app)
 [![Tests](https://img.shields.io/badge/Tests-165_Passing_(143_Node_%2B_22_UI)-10b981?style=flat-square)](./test)
-[![Packages](https://img.shields.io/badge/Packages-.deb_%7C_.rpm_%7C_.pkg.tar.zst_%7C_.tar.zst-a855f7?style=flat-square)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
+[![Packages](https://img.shields.io/badge/Packages-.deb_%7C_.rpm_%7C_.pkg.tar.zst_%7C_.tar.zst-a855f7?style=flat-square)](https://github.com/GeneticxCln/muxcore/releases)
 
 </div>
 
@@ -24,8 +24,8 @@ MuxCore ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` playlists from 
 Requires Node.js `>= 22.5.0` with `ffmpeg` and `ffprobe` on `PATH`.
 
 ```bash
-git clone https://github.com/GeneticxCln/stremio-doc-iptv-addon.git
-cd stremio-doc-iptv-addon
+git clone https://github.com/GeneticxCln/muxcore.git
+cd muxcore
 npm install && npm --prefix ui install && npm run build:ui
 
 # Drop your .m3u / .m3u8 / .txt / .csv playlists into doc/, then:
@@ -52,7 +52,7 @@ For packages, systemd services, and configuration, see [Install](#install) below
 - **Operator tooling** — OLED control center with pipeline topology, ECharts analytics, 4-stage probe lab, VOD portal manager, systemd service control, live logs, and runtime settings.
 - **Native Linux desktop app** — Tauri 2 shell with tray integration, boot splash, and automatic backend startup, packaged as `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and portable `.tar.zst`.
 
-### v3.0.0 — MuxCore rebrand
+### MuxCore rebrand (v3.0.0)
 
 The project is now **MuxCore**. Product names, desktop title, package names, Kodi add-on display name, documentation, and release artifacts use the new brand. Protocol and install identifiers are intentionally frozen so existing setups keep working:
 
@@ -103,14 +103,14 @@ flowchart LR
 
 ### Option 1 — Native Linux desktop app
 
-Download the package for your distribution from [**Releases (latest)**](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/latest):
+Download the package for your distribution from [**Releases (latest)**](https://github.com/GeneticxCln/muxcore/releases/latest):
 
 | Distribution | Package | Install |
 | :--- | :--- | :--- |
-| **Debian / Ubuntu / Mint / Pop!\_OS** | `muxcore-control-center_3.0.0_amd64.deb` | `sudo apt install ./muxcore-control-center_3.0.0_amd64.deb` |
-| **Fedora / RHEL / openSUSE** | `muxcore-control-center-3.0.0-1.x86_64.rpm` | `sudo dnf install ./muxcore-control-center-3.0.0-1.x86_64.rpm` |
-| **Arch Linux / CachyOS / Manjaro** | `muxcore-control-center-3.0.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./muxcore-control-center-3.0.0-1-x86_64.pkg.tar.zst` |
-| **Portable Linux (any distro)** | `muxcore-control-center-3.0.0-linux-x86_64.tar.zst` | `tar --zstd -xf muxcore-control-center-3.0.0-linux-x86_64.tar.zst` |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `muxcore-control-center_3.0.1_amd64.deb` | `sudo apt install ./muxcore-control-center_3.0.1_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `muxcore-control-center-3.0.1-1.x86_64.rpm` | `sudo dnf install ./muxcore-control-center-3.0.1-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `muxcore-control-center-3.0.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./muxcore-control-center-3.0.1-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (any distro)** | `muxcore-control-center-3.0.1-linux-x86_64.tar.zst` | `tar --zstd -xf muxcore-control-center-3.0.1-linux-x86_64.tar.zst` |
 | **Kodi 20 / 21 add-on** | `muxcore-kodi-plugin.zip` | Kodi → *Add-ons → Install from zip file* |
 
 > [!NOTE]
@@ -121,8 +121,8 @@ Download the package for your distribution from [**Releases (latest)**](https://
 **Prerequisites:** Node.js `>= 22.5.0`, plus `ffmpeg` and `ffprobe` in `PATH`. Optional for the desktop build: Rust `cargo` and `webkit2gtk-4.1`.
 
 ```bash
-git clone https://github.com/GeneticxCln/stremio-doc-iptv-addon.git
-cd stremio-doc-iptv-addon
+git clone https://github.com/GeneticxCln/muxcore.git
+cd muxcore
 
 npm install
 npm --prefix ui install
@@ -152,12 +152,12 @@ npm run release:packages  # .deb, .rpm, Arch .pkg.tar.zst, portable .tar.zst, Ko
 No build step: this tarball already contains the server, the compiled Control Center UI, and the Kodi add-on sources. Requires Node.js `>= 22.5.0`, `ffmpeg`, and `ffprobe`.
 
 ```bash
-BASE=https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases/download/v3.0.0
+BASE=https://github.com/GeneticxCln/muxcore/releases/download/v3.0.1
 mkdir -p ~/muxcore && cd ~/muxcore
-curl -fLO "$BASE/muxcore-3.0.0-server.tar.zst"
+curl -fLO "$BASE/muxcore-3.0.1-server.tar.zst"
 curl -fLO "$BASE/SHA256SUMS.txt"
 sha256sum -c --ignore-missing SHA256SUMS.txt   # verify the download
-tar --zstd -xf muxcore-3.0.0-server.tar.zst
+tar --zstd -xf muxcore-3.0.1-server.tar.zst
 npm ci --omit=dev
 npm start                                       # http://127.0.0.1:7000/
 ```
@@ -247,7 +247,7 @@ Runtime settings can be changed live in **Settings Studio** (persisted to `data/
 | `PLAYBACK_CONCURRENCY` | `3` | Parallel Stage 4 FFmpeg workers |
 | `SMART_STARTUP_SCAN` | `true` | Skip the full startup scan when `doc/` is unchanged |
 | `MUXCORE_ADDON_NAME` | `MuxCore` | Display name served to clients |
-| `MUXCORE_UPDATE_REPO` | `GeneticxCln/stremio-doc-iptv-addon` | GitHub repository used by the auto-updater |
+| `MUXCORE_UPDATE_REPO` | `GeneticxCln/muxcore` | GitHub repository used by the auto-updater |
 
 ---
 
