@@ -216,7 +216,7 @@ describe('Pro Gateway Features (Stream Multiplexing, Live Sessions, QoS, Mainten
       assert.equal(chEpg.epg.next.title, 'Match of the Day');
 
       const xmlOut = await (await fetch(`${base}/xmltv.php`)).text();
-      assert.match(xmlOut, /<tv generator-info-name="Doc M3U IPTV">/);
+      assert.match(xmlOut, /<tv generator-info-name="MuxCore">/);
       assert.match(xmlOut, /UK: BBC One HD/);
     } finally {
       server.close();

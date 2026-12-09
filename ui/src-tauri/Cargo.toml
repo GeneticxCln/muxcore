@@ -1,12 +1,12 @@
 [package]
-name = "doc-iptv-control-center"
-version = "2.5.0"
-description = "Doc M3U IPTV — Native OLED Control Center"
-authors = ["Doc M3U IPTV"]
+name = "muxcore-control-center"
+version = "3.0.0"
+description = "MuxCore — Native OLED Control Center"
+authors = ["MuxCore"]
 edition = "2021"
 
 [lib]
-name = "doc_iptv_control_center_lib"
+name = "muxcore_control_center_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

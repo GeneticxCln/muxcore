@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Doc M3U IPTV — Starting…</title>
+    <title>MuxCore — Starting…</title>
     <style>
       * { box-sizing: border-box; }
       html, body {
@@ -98,7 +98,7 @@
   <body>
     <div class="card">
       <div class="badge">D</div>
-      <h1>Doc M3U IPTV Control Center</h1>
+      <h1>MuxCore Control Center</h1>
       <p id="status">Starting local IPTV gateway…</p>
       <div id="track" class="bar-track"><div class="bar-fill"></div></div>
       <div id="err" class="err"></div>
@@ -106,7 +106,7 @@
     </div>
     <script>
       window.__setBootError = function (msg, targetUrl) {
-        document.getElementById('status').textContent = 'Could not reach local Doc M3U IPTV backend.';
+        document.getElementById('status').textContent = 'Could not reach local MuxCore backend.';
         document.getElementById('track').style.display = 'none';
         var errEl = document.getElementById('err');
         errEl.textContent = msg || 'Backend failed to start.';

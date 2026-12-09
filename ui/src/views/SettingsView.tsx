@@ -513,7 +513,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Server: v{updater?.serverVersion || updater?.currentVersion || '2.5.0'}
+                  Server: v{updater?.serverVersion || updater?.currentVersion || '3.0.0'}
                 </span>
                 {updater?.desktopVersion && (
                   <span
@@ -539,7 +539,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                 ) : null}
               </div>
               <p className="text-xs text-zinc-400 mt-1">
-                Watches GitHub Releases (<code className="text-zinc-300">{updater?.repo || 'GeneticxCln/stremio-doc-iptv-addon'}</code>), verifies{' '}
+                Watches GitHub Releases (<code className="text-zinc-300">{updater?.repo || 'GeneticxCln/MuxCore'}</code>), verifies{' '}
                 <code className="text-zinc-300">SHA256SUMS.txt</code>, updates server + OLED UI + desktop binary, and restarts cleanly.
               </p>
               <div className="text-[11px] font-mono text-zinc-500 mt-1">
@@ -703,14 +703,14 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
 
         {updater?.desktopRestartRequired && (
           <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs font-mono text-emerald-200">
-            Desktop package upgraded — close and reopen Doc IPTV Control Center to run the new native binary.
+            Desktop package upgraded — close and reopen MuxCore Control Center to run the new native binary.
           </div>
         )}
 
         {updater?.manualInstallCommand && (
           <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 space-y-1.5">
             <div className="font-semibold">
-              Verified desktop package downloaded — run this command to finish upgrading /usr/bin/doc-iptv-control-center:
+              Verified desktop package downloaded — run this command to finish upgrading the installed desktop binary:
             </div>
             <div className="flex items-center gap-2">
               <code className="flex-1 rounded bg-black/80 px-2.5 py-1.5 font-mono text-[11px] text-amber-100 overflow-x-auto">

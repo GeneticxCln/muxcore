@@ -29,12 +29,12 @@ export function createHdhrRouter({ repo, config, relaySigner = null }) {
     const base = resolveRelayBaseUrl(req, config);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      FriendlyName: config.addonName || 'Doc M3U IPTV',
+      FriendlyName: config.addonName || 'MuxCore',
       Manufacturer: 'Silicondust',
       ModelNumber: 'HDHR4-2US',
       FirmwareName: 'hdhomerun4_atsc',
       TunerCount: Math.max(1, Number(config.relayMaxConcurrent) || 8),
-      FirmwareVersion: String(config.addonVersion || '2.5.0'),
+      FirmwareVersion: String(config.addonVersion || '3.0.0'),
       DeviceID: deviceId,
       DeviceAuth: 'doc-iptv-local',
       BaseURL: base,

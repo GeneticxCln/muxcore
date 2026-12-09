@@ -2,6 +2,29 @@
 
 All notable changes to this project.
 
+## [3.0.0] — 2026-12-09
+
+### Changed
+
+- **Rebrand:** The project is now **MuxCore**. Product names, desktop title, package names, Kodi add-on display name, documentation, and release artifacts use MuxCore branding. Version is aligned to 3.0.0 across backend, UI, Tauri, Rust crate, and changelog.
+- **Compatibility:** Stremio protocol endpoints, addon id (`local.doc.iptv.addon`), catalog ids, channel/VOD id prefixes, Kodi plugin id, database filenames, localStorage keys, Tauri identifier, and legacy systemd unit filenames are unchanged. `muxcore-*.service` aliases and dual-name updater detection keep existing installs working. `MUXCORE_ADDON_NAME` and `MUXCORE_UPDATE_REPO` override the legacy `ADDON_NAME` / `UPDATE_REPO` variables.
+- **Updater:** New default repository `GeneticxCln/MuxCore`; both legacy and new release asset names are accepted during the transition.
+
+### Fixed
+
+- Sanitized HTTP error responses so malformed JSON and uncaught route errors no longer leak stack traces or absolute filesystem paths.
+- Strict boolean parsing in the settings API (`"false"` / `"0"` no longer become `true`).
+- Updater no longer stays locked forever when temporary directory creation fails.
+- Desktop UI uses the configured backend port after Tauri navigation instead of hardcoding 7000.
+- VOD decade filter no longer triggers an endless `/api/vod/browse` request loop.
+- Acceptance harness is now run in CI and release verification.
+- Desktop release build: `ui/src-tauri/src/main.rs` calls the renamed `muxcore_control_center_lib` crate, and the portable Tauri binary plus Arch package now build as `muxcore-control-center`.
+- Kodi add-on: `addon.xml` gains MuxCore source/website/news metadata, and the distributable zip is now `muxcore-kodi-plugin.zip` (internal `plugin.video.doc.iptv/` folder unchanged).
+
+### Tests
+
+- Added rebrand identity/compatibility coverage and regression tests for the fixes above. Backend 143 tests across 26 files, UI 22 tests, acceptance harness 23 checks.
+
 ## [2.5.0] — 2026-12-09
 
 ### Added

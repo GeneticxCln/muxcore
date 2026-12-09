@@ -32,7 +32,7 @@ const EDITABLE_SETTINGS_SCHEMA = {
   groupingMode: { type: 'enum', values: ['tvg-id', 'none', 'fuzzy-name'], envKey: 'GROUPING_MODE', label: 'Channel Grouping Mode', scope: 'next_scan' },
   xtreamPreferHls: { type: 'bool', envKey: 'XTREAM_PREFER_HLS', label: 'Prefer HLS (.m3u8) on Xtream Live', scope: 'live' },
   enableEpg: { type: 'bool', envKey: 'ENABLE_EPG', label: 'Enable Live EPG & XMLTV', scope: 'live' },
-  enableCinemetaLookup: { type: 'bool', envKey: 'ENABLE_CINEMETA_LOOKUP', label: 'Enable Stremio Cinemeta Enrichment', scope: 'live' },
+  enableCinemetaLookup: { type: 'bool', envKey: 'ENABLE_CINEMETA_LOOKUP', label: 'Enable Cinemeta Enrichment', scope: 'live' },
   enableStreamRelay: { type: 'bool', envKey: 'ENABLE_STREAM_RELAY', label: 'Enable Signed Stream Relay', scope: 'live' },
   relayMaxConcurrent: { type: 'int', min: 1, max: 64, envKey: 'RELAY_MAX_CONCURRENT', label: 'Relay Max Concurrent Streams', scope: 'live' },
   relayProxyHlsSegments: { type: 'bool', envKey: 'RELAY_PROXY_HLS_SEGMENTS', label: 'Proxy HLS Segments via Relay', scope: 'live' },
@@ -373,7 +373,10 @@ export function createControlCenterRouter({
         proxyOk: checkByName('proxy')?.ok ?? null,
         tunnelOk: checkByName('tunnel')?.ok ?? Boolean(tunnel?.manifestUrl),
         tunnelHost: tunnel?.host || null,
-        kodiZipReady: fs.existsSync(path.join(config.rootDir, 'kodi', 'plugin.video.doc.iptv.zip'))
+        kodiZipReady: [
+          path.join(config.rootDir, 'kodi', 'muxcore-kodi-plugin.zip'),
+          path.join(config.rootDir, 'kodi', 'plugin.video.doc.iptv.zip')
+        ].some((p) => fs.existsSync(p))
       }
     });
   });
@@ -403,7 +406,15 @@ export function createControlCenterRouter({
       const raw = incoming[key];
       let coerced;
       if (spec.type === 'bool') {
-        coerced = Boolean(raw);
+        if (typeof raw === 'boolean') {
+          coerced = raw;
+        } else if (typeof raw === 'string') {
+          const normalized = raw.trim().toLowerCase();
+          if (!['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'].includes(normalized)) continue;
+          coerced = ['true', '1', 'yes', 'on'].includes(normalized);
+        } else {
+          continue;
+        }
       } else if (spec.type === 'int') {
         const n = Number.parseInt(raw, 10);
         if (!Number.isFinite(n)) continue;
@@ -878,7 +889,7 @@ export function createControlCenterRouter({
     const pass = encodeURIComponent(config.adminToken || 'local');
     const localBase = buildLocalBaseUrl(config);
     let streamUrl = null;
-    let title = 'Doc M3U IPTV';
+    let title = 'MuxCore';
 
     if (kind === 'live') {
       const sid = Number.parseInt(rawId, 10);

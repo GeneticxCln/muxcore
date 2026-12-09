@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_REPO = 'GeneticxCln/stremio-doc-iptv-addon';
+const DEFAULT_REPO = 'GeneticxCln/MuxCore';
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
@@ -28,64 +28,74 @@ function shellQuote(p) {
 }
 
 /**
- * Detects whether a system-installed `/usr/bin/doc-iptv-control-center` package exists
- * (Arch/CachyOS pacman, Debian/Ubuntu dpkg, or Fedora/RHEL rpm) and returns its version.
+ * Detects a system-installed MuxCore desktop package (new or legacy name)
+ * via pacman, dpkg, or rpm and returns its version.
  */
 export async function detectSystemDesktopPackage({
   execImpl = execFileAsync,
   existsImpl = fs.existsSync
 } = {}) {
-  const binaryPath = '/usr/bin/doc-iptv-control-center';
-  if (!existsImpl(binaryPath)) {
+  const binaryPath = ['/usr/bin/muxcore-control-center', '/usr/bin/doc-iptv-control-center']
+    .find((candidate) => existsImpl(candidate)) || null;
+  if (!binaryPath) {
     return { installed: false, manager: null, version: null, rawVersion: null, binaryPath: null };
   }
+  const pkgNames = binaryPath.includes('muxcore')
+    ? ['muxcore-control-center', 'doc-iptv-control-center']
+    : ['doc-iptv-control-center', 'muxcore-control-center'];
 
-  try {
-    const { stdout } = await execImpl('pacman', ['-Q', 'doc-iptv-control-center'], { timeout: 3000 });
-    const parts = String(stdout || '').trim().split(/\s+/);
-    if (parts.length >= 2 && parts[1]) {
-      return {
-        installed: true,
-        manager: 'pacman',
-        version: stripPkgRel(parts[1]),
-        rawVersion: parts[1],
-        binaryPath
-      };
+  for (const pkg of pkgNames) {
+    try {
+      const { stdout } = await execImpl('pacman', ['-Q', pkg], { timeout: 3000 });
+      const parts = String(stdout || '').trim().split(/\s+/);
+      if (parts.length >= 2 && parts[1]) {
+        return {
+          installed: true,
+          manager: 'pacman',
+          version: stripPkgRel(parts[1]),
+          rawVersion: parts[1],
+          binaryPath
+        };
+      }
+    } catch {
+      // not pacman-managed
     }
-  } catch {
-    // not pacman-managed
   }
 
-  try {
-    const { stdout } = await execImpl('dpkg-query', ['-W', '-f=${Version}', 'doc-iptv-control-center'], { timeout: 3000 });
-    const raw = String(stdout || '').trim();
-    if (raw) {
-      return {
-        installed: true,
-        manager: 'apt',
-        version: stripPkgRel(raw),
-        rawVersion: raw,
-        binaryPath
-      };
+  for (const pkg of pkgNames) {
+    try {
+      const { stdout } = await execImpl('dpkg-query', ['-W', '-f=${Version}', pkg], { timeout: 3000 });
+      const raw = String(stdout || '').trim();
+      if (raw) {
+        return {
+          installed: true,
+          manager: 'apt',
+          version: stripPkgRel(raw),
+          rawVersion: raw,
+          binaryPath
+        };
+      }
+    } catch {
+      // not dpkg-managed
     }
-  } catch {
-    // not dpkg-managed
   }
 
-  try {
-    const { stdout } = await execImpl('rpm', ['-q', '--qf', '%{VERSION}', 'doc-iptv-control-center'], { timeout: 3000 });
-    const raw = String(stdout || '').trim();
-    if (raw && !/not installed/i.test(raw)) {
-      return {
-        installed: true,
-        manager: 'dnf',
-        version: stripPkgRel(raw),
-        rawVersion: raw,
-        binaryPath
-      };
+  for (const pkg of pkgNames) {
+    try {
+      const { stdout } = await execImpl('rpm', ['-q', '--qf', '%{VERSION}', pkg], { timeout: 3000 });
+      const raw = String(stdout || '').trim();
+      if (raw && !/not installed/i.test(raw)) {
+        return {
+          installed: true,
+          manager: 'dnf',
+          version: stripPkgRel(raw),
+          rawVersion: raw,
+          binaryPath
+        };
+      }
+    } catch {
+      // not rpm-managed
     }
-  } catch {
-    // not rpm-managed
   }
 
   return { installed: true, manager: 'manual', version: null, rawVersion: null, binaryPath };
@@ -93,14 +103,23 @@ export async function detectSystemDesktopPackage({
 
 function matchDistroPackageAsset(assets, manager) {
   if (!Array.isArray(assets) || !manager) return null;
-  if (manager === 'pacman') {
-    return assets.find((a) => /^doc-iptv-control-center-.*-x86_64\.pkg\.tar\.zst$/i.test(a.name)) || null;
-  }
-  if (manager === 'apt') {
-    return assets.find((a) => /^doc-iptv-control-center_.*_amd64\.deb$/i.test(a.name)) || null;
-  }
-  if (manager === 'dnf') {
-    return assets.find((a) => /^doc-iptv-control-center-.*\.x86_64\.rpm$/i.test(a.name)) || null;
+  const patterns = {
+    pacman: [
+      /^muxcore-control-center-.*-x86_64\.pkg\.tar\.zst$/i,
+      /^doc-iptv-control-center-.*-x86_64\.pkg\.tar\.zst$/i
+    ],
+    apt: [
+      /^muxcore-control-center_.*_amd64\.deb$/i,
+      /^doc-iptv-control-center_.*_amd64\.deb$/i
+    ],
+    dnf: [
+      /^muxcore-control-center-.*\.x86_64\.rpm$/i,
+      /^doc-iptv-control-center-.*\.x86_64\.rpm$/i
+    ]
+  };
+  for (const pattern of patterns[manager] || []) {
+    const match = assets.find((a) => pattern.test(a.name));
+    if (match) return match;
   }
   return null;
 }
@@ -177,7 +196,7 @@ export class AutoUpdater {
     this.timer = null;
     this._checkPromise = null;
 
-    const serverVer = normalizeVersion(config.addonVersion || '2.5.0');
+    const serverVer = normalizeVersion(config.addonVersion || '3.0.0');
     this.state = {
       currentVersion: serverVer,
       serverVersion: serverVer,
@@ -325,7 +344,7 @@ export class AutoUpdater {
       const apiUrl = `https://api.github.com/repos/${this.repo}/releases/latest`;
       const baseHeaders = {
         Accept: 'application/vnd.github+json',
-        'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}`,
+        'User-Agent': `muxcore-control-center/${this.state.currentVersion}`,
         'Cache-Control': 'no-cache'
       };
 
@@ -422,7 +441,7 @@ export class AutoUpdater {
   async _downloadVerified(asset, expectedSha256) {
     const usePrivateApi = Boolean(asset.privateRepo && asset.apiUrl);
     let currentUrl = assertAllowedDownloadUrl(usePrivateApi ? asset.apiUrl : asset.downloadUrl);
-    let headers = { 'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}` };
+    let headers = { 'User-Agent': `muxcore-control-center/${this.state.currentVersion}` };
 
     if (usePrivateApi) {
       const token = await this._resolveGithubToken();
@@ -446,7 +465,7 @@ export class AutoUpdater {
         currentUrl = assertAllowedDownloadUrl(resolved);
         // Strip Authorization & custom Accept when hopping across origins (e.g. api.github.com -> S3)
         if (new URL(currentUrl).origin !== prevOrigin) {
-          headers = { 'User-Agent': `doc-iptv-control-center/${this.state.currentVersion}` };
+          headers = { 'User-Agent': `muxcore-control-center/${this.state.currentVersion}` };
         }
         continue;
       }
@@ -475,9 +494,10 @@ export class AutoUpdater {
     this.state.error = null;
     this.state.progress = 'Checking release metadata…';
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-iptv-update-'));
+    let tmpDir = null;
 
     try {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muxcore-update-'));
       if (!this.state.latestVersion || this.state.assets.length === 0) {
         await this.checkForUpdates({ allowAutoInstall: false });
       }
@@ -505,7 +525,9 @@ export class AutoUpdater {
       // 1. Update backend server + pre-built OLED UI when server is behind (or forced)
       let updatedServer = false;
       if (force || this.state.serverUpdateAvailable) {
-        const serverAsset = this.state.assets.find((a) => /^stremio-doc-iptv-addon-.*-server\.tar\.zst$/i.test(a.name));
+        const serverAsset = this.state.assets.find((a) =>
+          /^(?:muxcore|stremio-doc-iptv-addon)-.*-server\.tar\.zst$/i.test(a.name)
+        );
         if (!serverAsset) {
           throw new Error('Release does not include a server.tar.zst bundle');
         }
@@ -532,7 +554,16 @@ export class AutoUpdater {
         const depsChanged = JSON.stringify(prevPkg.dependencies || {}) !== JSON.stringify(nextPkg.dependencies || {});
 
         // Copy safe application directories & files (never touching data/ or user doc/*)
-        const safeEntries = ['src', 'scripts', 'deploy', 'package.json', 'package-lock.json', 'README.md', 'kodi/plugin.video.doc.iptv.zip'];
+        const safeEntries = [
+          'src',
+          'scripts',
+          'deploy',
+          'package.json',
+          'package-lock.json',
+          'README.md',
+          'kodi/muxcore-kodi-plugin.zip',
+          'kodi/plugin.video.doc.iptv.zip'
+        ];
         for (const relPath of safeEntries) {
           const srcPath = path.join(extractDir, relPath);
           if (!fs.existsSync(srcPath)) continue;
@@ -565,9 +596,13 @@ export class AutoUpdater {
       }
 
       // 2. Update user-writable native Tauri 2 desktop binaries if present locally
-      const desktopAsset = this.state.assets.find((a) => /^doc-iptv-control-center-.*-linux-x86_64\.tar\.zst$/i.test(a.name));
+      const desktopAsset = this.state.assets.find((a) =>
+        /^(?:muxcore-control-center|doc-iptv-control-center)-.*-linux-x86_64\.tar\.zst$/i.test(a.name)
+      );
       const desktopTargets = [
+        path.join(this.config.rootDir, 'ui', 'src-tauri', 'target', 'release', 'muxcore-control-center'),
         path.join(this.config.rootDir, 'ui', 'src-tauri', 'target', 'release', 'doc-iptv-control-center'),
+        path.join(os.homedir(), '.local', 'bin', 'muxcore-control-center'),
         path.join(os.homedir(), '.local', 'bin', 'doc-iptv-control-center')
       ].filter((p) => fs.existsSync(p));
 
@@ -584,8 +619,12 @@ export class AutoUpdater {
 
         const extractedSubdirs = fs.readdirSync(desktopExtract);
         const extractedBin = [
+          path.join(desktopExtract, 'muxcore-control-center'),
           path.join(desktopExtract, 'doc-iptv-control-center'),
-          ...extractedSubdirs.map((d) => path.join(desktopExtract, d, 'doc-iptv-control-center'))
+          ...extractedSubdirs.flatMap((d) => [
+            path.join(desktopExtract, d, 'muxcore-control-center'),
+            path.join(desktopExtract, d, 'doc-iptv-control-center')
+          ])
         ].find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
 
         if (extractedBin) {
@@ -652,7 +691,7 @@ export class AutoUpdater {
         }
       } else if (systemPkg.installed && systemPkg.manager === 'manual' && (force || this.state.desktopUpdateAvailable)) {
         this._log(
-          'Note: /usr/bin/doc-iptv-control-center is manually installed (root-owned) and could not be auto-upgraded.',
+          `Note: ${systemPkg.binaryPath || '/usr/bin/muxcore-control-center'} is manually installed (root-owned) and could not be auto-upgraded.`,
           'warn'
         );
       }
@@ -707,7 +746,9 @@ export class AutoUpdater {
       throw err;
     } finally {
       this.state.updating = false;
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      if (tmpDir) {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* cleanup must not mask result */ }
+      }
     }
   }
 

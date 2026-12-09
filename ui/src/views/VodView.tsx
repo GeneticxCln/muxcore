@@ -61,10 +61,11 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
   const recentAll = useRecentWatches();
   const recentVod = useMemo(() => recentAll.filter((r) => r.kind === 'movie' || r.kind === 'episode').slice(0, 8), [recentAll]);
 
-  const selectedDecade = useMemo(
-    () => (facets?.decades || []).find((d) => d.id === decadeId) || null,
-    [facets, decadeId]
-  );
+  const decadeRange = (facets?.decades || []).find((d) => d.id === decadeId) || null;
+  // Keep primitives in `load`'s dependencies: `facets` is a fresh object on every
+  // response, so depending on the derived decade object caused an endless refetch loop.
+  const decadeMinYear = decadeRange?.minYear;
+  const decadeMaxYear = decadeRange?.maxYear;
 
   const resetFilters = useCallback(() => {
     setPreset('popular');
@@ -149,9 +150,9 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
       if (genre) qs.set('genre', genre);
       if (country) qs.set('country', country);
       if (language) qs.set('language', language);
-      if (selectedDecade) {
-        qs.set('minYear', String(selectedDecade.minYear));
-        qs.set('maxYear', String(selectedDecade.maxYear));
+      if (decadeMinYear !== undefined && decadeMaxYear !== undefined) {
+        qs.set('minYear', String(decadeMinYear));
+        qs.set('maxYear', String(decadeMaxYear));
       } else if (decadeId === 'new') {
         const curY = new Date().getFullYear();
         qs.set('minYear', String(curY - 1));
@@ -176,7 +177,7 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
     } finally {
       if (loadReqIdRef.current === reqId) setLoading(false);
     }
-  }, [catalog, sortBy, category, genre, country, language, selectedDecade, decadeId, minRating, quality, debouncedSearch, page, pageSize, onToast]);
+  }, [catalog, sortBy, category, genre, country, language, decadeMinYear, decadeMaxYear, decadeId, minRating, quality, debouncedSearch, page, pageSize, onToast]);
 
   useEffect(() => {
     load();

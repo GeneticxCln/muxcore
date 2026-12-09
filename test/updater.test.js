@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -266,6 +266,26 @@ describe('GitHub Releases Auto-Updater (semver, SHA-256 verification & safe appl
       assert.equal(updaterManual.getStatus().updateAvailable, true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('releases the update lock when temp directory creation fails', async () => {
+    const updater = new AutoUpdater({
+      config: { rootDir: os.tmpdir(), addonVersion: '2.5.0', autoUpdateEnabled: false }
+    });
+    mock.method(fs, 'mkdtempSync', () => {
+      throw new Error('ENOSPC: no space left on device');
+    });
+    try {
+      await assert.rejects(() => updater.applyUpdate({ skipRestart: true }), /ENOSPC/);
+      assert.equal(updater.getStatus().updating, false);
+      await assert.rejects(
+        () => updater.applyUpdate({ skipRestart: true }),
+        /ENOSPC/,
+        'lock must not survive a failed temp-dir creation'
+      );
+    } finally {
+      mock.restoreAll();
     }
   });
 });

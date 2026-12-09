@@ -298,7 +298,7 @@ export class XmltvService {
       byKey.get(r.channel_key).push(r);
     }
 
-    const lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv generator-info-name="Doc M3U IPTV">'];
+    const lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv generator-info-name="MuxCore">'];
     const progLines = [];
 
     for (const ch of channels) {

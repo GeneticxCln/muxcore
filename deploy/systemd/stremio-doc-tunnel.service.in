@@ -1,5 +1,5 @@
 [Unit]
-Description=Stremio Doc IPTV stable srv.us tunnel
+Description=MuxCore stable srv.us tunnel
 After=network-online.target stremio-doc-proxy.service
 Wants=network-online.target stremio-doc-proxy.service
 
@@ -15,3 +15,4 @@ TimeoutStopSec=10
 
 [Install]
 WantedBy=default.target
+Alias=muxcore-tunnel.service

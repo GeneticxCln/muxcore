@@ -1022,13 +1022,16 @@ export function createDashboardRouter({
   });
 
   router.get('/api/kodi-addon.zip', apiReadGuard, (req, res) => {
-    const zipPath = path.join(config.rootDir, 'kodi', 'plugin.video.doc.iptv.zip');
-    if (!fs.existsSync(zipPath)) {
+    const zipPath = [
+      path.join(config.rootDir, 'kodi', 'muxcore-kodi-plugin.zip'),
+      path.join(config.rootDir, 'kodi', 'plugin.video.doc.iptv.zip')
+    ].find((candidate) => fs.existsSync(candidate));
+    if (!zipPath) {
       res.status(404).json({ error: 'Kodi add-on zip not built — run npm run build:kodi' });
       return;
     }
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="plugin.video.doc.iptv.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="muxcore-kodi-plugin.zip"');
     res.sendFile(zipPath);
   });
 

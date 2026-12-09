@@ -1578,7 +1578,7 @@ export class VodStore {
   }
 
   movieStreams(item, config = null, { relayUrlFn = null } = {}) {
-    const addonName = config?.addonName || 'Doc M3U IPTV';
+    const addonName = config?.addonName || 'MuxCore';
     const baseTitle = item.year ? `${item.name} (${item.year})` : item.name;
     const mirrors = Array.isArray(item.mirrors) && item.mirrors.length > 0
       ? item.mirrors
@@ -1629,7 +1629,7 @@ export class VodStore {
     if (!url) return [];
 
     const show = this._findSeriesByPortalId(parsed.portalId, parsed.seriesId);
-    const addonName = config?.addonName || 'Doc M3U IPTV';
+    const addonName = config?.addonName || 'MuxCore';
     const extLabel = parsed.extension ? parsed.extension.toUpperCase() : 'Series';
     const behaviorHints = this._vodBehaviorHints(url);
     const streams = [{

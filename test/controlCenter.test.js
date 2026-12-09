@@ -125,6 +125,27 @@ describe('Control Center API routes & React SPA integration', () => {
     assert.equal(savedJson.minLiveHeight, 720);
   });
 
+  it('coerces boolean settings strictly instead of treating "false" as true', async () => {
+    const original = config.autoUpdateInstall;
+    const settingsFile = path.join(config.dataDir, 'settings.json');
+    try {
+      for (const [raw, expected] of [['false', false], ['0', false], [true, true]]) {
+        const res = await fetch(`${baseUrl}/api/settings`, {
+          method: 'PUT',
+          headers: authHeaders,
+          body: JSON.stringify({ autoUpdateInstall: raw })
+        });
+        assert.equal(res.status, 200);
+        assert.equal(config.autoUpdateInstall, expected, `input ${JSON.stringify(raw)}`);
+        const saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+        assert.equal(saved.autoUpdateInstall, expected, `persisted ${JSON.stringify(raw)}`);
+      }
+    } finally {
+      config.autoUpdateInstall = original;
+      fs.rmSync(settingsFile, { force: true });
+    }
+  });
+
   it('adds, lists (masked), and deletes Xtream VOD portals', async () => {
     const addRes = await fetch(`${baseUrl}/api/portals`, {
       method: 'POST',

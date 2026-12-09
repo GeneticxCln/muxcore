@@ -1,7 +1,7 @@
 {
-  "name": "stremio-doc-iptv-addon",
-  "version": "2.5.0",
-  "description": "Self-hosted Stremio, Kodi & Xtream IPTV addon with OLED Control Center (Web + Tauri 2 Desktop), 4-stage stream verifier, SQLite FTS5 VOD, and signed failover relay",
+  "name": "muxcore",
+  "version": "3.0.0",
+  "description": "MuxCore — self-hosted multi-client IPTV/VOD media engine with verified streams, EPG, web-remux previews and a native OLED control center",
   "type": "module",
   "main": "src/index.js",
   "scripts": {

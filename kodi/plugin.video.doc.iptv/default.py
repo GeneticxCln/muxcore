@@ -70,14 +70,14 @@ def api_get(path, params=None, timeout=15):
     except urllib.error.HTTPError as err:
         if err.code == 401:
             xbmcgui.Dialog().notification(
-                'Doc M3U IPTV',
+                'MuxCore',
                 'Authentication required — set ADMIN_TOKEN in Add-on Settings',
                 xbmcgui.NOTIFICATION_ERROR,
                 5000,
             )
         else:
             xbmcgui.Dialog().notification(
-                'Doc M3U IPTV',
+                'MuxCore',
                 f'Server returned HTTP {err.code}',
                 xbmcgui.NOTIFICATION_ERROR,
                 4000,
@@ -85,7 +85,7 @@ def api_get(path, params=None, timeout=15):
         return None
     except Exception as err:
         xbmcgui.Dialog().notification(
-            'Doc M3U IPTV',
+            'MuxCore',
             f'Cannot reach {base}: {err}',
             xbmcgui.NOTIFICATION_ERROR,
             5000,

@@ -1,5 +1,5 @@
 [Unit]
-Description=Stremio Doc IPTV health check
+Description=MuxCore health check
 After=stremio-doc-addon.service stremio-doc-proxy.service stremio-doc-tunnel.service
 
 [Service]

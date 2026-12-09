@@ -103,10 +103,10 @@ class OledHomeWindow(xbmcgui.WindowXML):
                 return json.loads(resp.read().decode('utf-8', errors='replace'))
         except urllib.error.HTTPError as err:
             msg = 'Set ADMIN_TOKEN in Add-on Settings' if err.code == 401 else 'HTTP {}'.format(err.code)
-            xbmcgui.Dialog().notification('Doc M3U IPTV', msg, xbmcgui.NOTIFICATION_ERROR, 4000)
+            xbmcgui.Dialog().notification('MuxCore', msg, xbmcgui.NOTIFICATION_ERROR, 4000)
             return None
         except Exception as err:
-            xbmcgui.Dialog().notification('Doc M3U IPTV', 'Server unreachable: {}'.format(err), xbmcgui.NOTIFICATION_ERROR, 4500)
+            xbmcgui.Dialog().notification('MuxCore', 'Server unreachable: {}'.format(err), xbmcgui.NOTIFICATION_ERROR, 4500)
             return None
 
     def _play_url(self, kind, spec):
@@ -472,7 +472,7 @@ class OledHomeWindow(xbmcgui.WindowXML):
 
     def _prompt_genre(self):
         if not self.genres:
-            xbmcgui.Dialog().notification('Doc M3U IPTV', 'No genres available for this catalog', xbmcgui.NOTIFICATION_INFO, 2500)
+            xbmcgui.Dialog().notification('MuxCore', 'No genres available for this catalog', xbmcgui.NOTIFICATION_INFO, 2500)
             return
         choices = ['All Genres'] + list(self.genres)
         pick = xbmcgui.Dialog().select('Filter by Genre', choices)
@@ -485,7 +485,7 @@ class OledHomeWindow(xbmcgui.WindowXML):
 
     def _prompt_nsfw(self):
         if not self._show_nsfw():
-            xbmcgui.Dialog().notification('Doc M3U IPTV', 'Enable "Show NSFW" in Add-on Settings first', xbmcgui.NOTIFICATION_INFO, 3500)
+            xbmcgui.Dialog().notification('MuxCore', 'Enable "Show NSFW" in Add-on Settings first', xbmcgui.NOTIFICATION_INFO, 3500)
             return
         pick = xbmcgui.Dialog().select('NSFW Catalogs', ['NSFW Movies', 'NSFW TV Shows'])
         if pick == 0:

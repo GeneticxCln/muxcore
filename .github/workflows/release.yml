@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v2.5.0)'
+        description: 'Release tag to build & publish (e.g. v3.0.0)'
         required: true
         type: string
 
@@ -76,6 +76,7 @@ jobs:
           npm --prefix ui test
           npm run build:kodi
           npm test
+          npm run acceptance:ci
 
   build-linux:
     name: Build .deb, .rpm, .tar.zst & Kodi .zip
@@ -131,28 +132,28 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           mkdir -p release-artifacts staging/desktop-pkg
-          BIN="ui/src-tauri/target/release/doc-iptv-control-center"
+          BIN="ui/src-tauri/target/release/muxcore-control-center"
           ICON="ui/src-tauri/icons/icon.png"
 
           DEB_SRC="$(find ui/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)"
           RPM_SRC="$(find ui/src-tauri/target/release/bundle/rpm -maxdepth 1 -name '*.rpm' | head -n 1)"
 
-          cp "${DEB_SRC}" "release-artifacts/doc-iptv-control-center_${VERSION}_amd64.deb"
-          cp "${RPM_SRC}" "release-artifacts/doc-iptv-control-center-${VERSION}-1.x86_64.rpm"
-          cp "kodi/plugin.video.doc.iptv.zip" "release-artifacts/plugin.video.doc.iptv.zip"
+          cp "${DEB_SRC}" "release-artifacts/muxcore-control-center_${VERSION}_amd64.deb"
+          cp "${RPM_SRC}" "release-artifacts/muxcore-control-center-${VERSION}-1.x86_64.rpm"
+          cp "kodi/muxcore-kodi-plugin.zip" "release-artifacts/muxcore-kodi-plugin.zip"
 
           # Portable Linux desktop .tar.zst
-          PKG_DIR="staging/desktop-pkg/doc-iptv-control-center-${VERSION}"
+          PKG_DIR="staging/desktop-pkg/muxcore-control-center-${VERSION}"
           mkdir -p "${PKG_DIR}"
-          cp "${BIN}" "${PKG_DIR}/doc-iptv-control-center"
+          cp "${BIN}" "${PKG_DIR}/muxcore-control-center"
           cp "${ICON}" "${PKG_DIR}/icon.png"
-          cat > "${PKG_DIR}/doc-iptv-control-center.desktop" <<'DESKTOP'
+          cat > "${PKG_DIR}/muxcore-control-center.desktop" <<'DESKTOP'
           [Desktop Entry]
           Type=Application
-          Name=Doc IPTV Control Center
-          Comment=OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)
-          Exec=/usr/bin/doc-iptv-control-center
-          Icon=doc-iptv-control-center
+          Name=MuxCore Control Center
+          Comment=OLED Control Center for MuxCore (Stremio / Kodi / Xtream)
+          Exec=/usr/bin/muxcore-control-center
+          Icon=muxcore-control-center
           Terminal=false
           Categories=AudioVideo;Video;Network;
           StartupNotify=true
@@ -162,25 +163,25 @@ jobs:
           set -euo pipefail
           DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
           mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
-          install -m755 "$DIR/doc-iptv-control-center" "$HOME/.local/bin/doc-iptv-control-center"
-          install -m644 "$DIR/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/doc-iptv-control-center.png"
-          BIN_ESCAPED="$(printf '%s\n' "$HOME/.local/bin/doc-iptv-control-center" | sed 's/[&|\\]/\\&/g')"
-          sed "s|^Exec=.*|Exec=\"${BIN_ESCAPED}\"|" "$DIR/doc-iptv-control-center.desktop" > "$HOME/.local/share/applications/doc-iptv-control-center.desktop"
-          echo "Installed Doc IPTV Control Center to ~/.local/bin/doc-iptv-control-center"
+          install -m755 "$DIR/muxcore-control-center" "$HOME/.local/bin/muxcore-control-center"
+          install -m644 "$DIR/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/muxcore-control-center.png"
+          BIN_ESCAPED="$(printf '%s\n' "$HOME/.local/bin/muxcore-control-center" | sed 's/[&|\\]/\\&/g')"
+          sed "s|^Exec=.*|Exec=\"${BIN_ESCAPED}\"|" "$DIR/muxcore-control-center.desktop" > "$HOME/.local/share/applications/muxcore-control-center.desktop"
+          echo "Installed MuxCore Control Center to ~/.local/bin/muxcore-control-center"
           INSTALLER
           chmod +x "${PKG_DIR}/install-user.sh"
 
-          tar --zstd -cf "release-artifacts/doc-iptv-control-center-${VERSION}-linux-x86_64.tar.zst" \
-            -C "staging/desktop-pkg" "doc-iptv-control-center-${VERSION}"
+          tar --zstd -cf "release-artifacts/muxcore-control-center-${VERSION}-linux-x86_64.tar.zst" \
+            -C "staging/desktop-pkg" "muxcore-control-center-${VERSION}"
 
           # Portable Node.js server + pre-built OLED UI archive
-          tar --zstd -cf "release-artifacts/stremio-doc-iptv-addon-${VERSION}-server.tar.zst" \
-            package.json package-lock.json README.md src scripts deploy doc/README.md ui/dist kodi/plugin.video.doc.iptv.zip
+          tar --zstd -cf "release-artifacts/muxcore-${VERSION}-server.tar.zst" \
+            package.json package-lock.json README.md src scripts deploy doc/README.md ui/dist kodi/muxcore-kodi-plugin.zip
 
           # Stage raw binary + icon for the Arch makepkg job
           mkdir -p arch-inputs
-          cp "${BIN}" arch-inputs/doc-iptv-control-center
-          cp "${ICON}" arch-inputs/doc-iptv-control-center.png
+          cp "${BIN}" arch-inputs/muxcore-control-center
+          cp "${ICON}" arch-inputs/muxcore-control-center.png
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
@@ -213,25 +214,25 @@ jobs:
         run: |
           pacman -Syu --noconfirm base-devel zstd
           useradd -m builder
-          chmod +x /tmp/arch-build/doc-iptv-control-center
+          chmod +x /tmp/arch-build/muxcore-control-center
 
-          cat > /tmp/arch-build/doc-iptv-control-center.desktop <<'DESKTOP'
+          cat > /tmp/arch-build/muxcore-control-center.desktop <<'DESKTOP'
           [Desktop Entry]
           Type=Application
-          Name=Doc IPTV Control Center
-          Comment=OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)
-          Exec=/usr/bin/doc-iptv-control-center
-          Icon=doc-iptv-control-center
+          Name=MuxCore Control Center
+          Comment=OLED Control Center for MuxCore (Stremio / Kodi / Xtream)
+          Exec=/usr/bin/muxcore-control-center
+          Icon=muxcore-control-center
           Terminal=false
           Categories=AudioVideo;Video;Network;
           StartupNotify=true
           DESKTOP
 
           cat > /tmp/arch-build/PKGBUILD <<PKGBUILD
-          pkgname=doc-iptv-control-center
+          pkgname=muxcore-control-center
           pkgver=${VERSION//-/.}
           pkgrel=1
-          pkgdesc="OLED Control Center for Doc M3U IPTV (Stremio / Kodi / Xtream)"
+          pkgdesc="OLED Control Center for MuxCore (Stremio / Kodi / Xtream)"
           arch=('x86_64')
           url="https://github.com/${{ github.repository }}"
           license=('MIT')
@@ -239,9 +240,9 @@ jobs:
           options=('!strip' '!debug')
 
           package() {
-            install -Dm755 "\${startdir}/doc-iptv-control-center" "\${pkgdir}/usr/bin/doc-iptv-control-center"
-            install -Dm644 "\${startdir}/doc-iptv-control-center.desktop" "\${pkgdir}/usr/share/applications/doc-iptv-control-center.desktop"
-            install -Dm644 "\${startdir}/doc-iptv-control-center.png" "\${pkgdir}/usr/share/icons/hicolor/512x512/apps/doc-iptv-control-center.png"
+            install -Dm755 "\${startdir}/muxcore-control-center" "\${pkgdir}/usr/bin/muxcore-control-center"
+            install -Dm644 "\${startdir}/muxcore-control-center.desktop" "\${pkgdir}/usr/share/applications/muxcore-control-center.desktop"
+            install -Dm644 "\${startdir}/muxcore-control-center.png" "\${pkgdir}/usr/share/icons/hicolor/512x512/apps/muxcore-control-center.png"
           }
           PKGBUILD
 
@@ -250,7 +251,7 @@ jobs:
 
           mkdir -p arch-out
           PKG_FILE="$(find /tmp/arch-build -maxdepth 1 -name '*.pkg.tar.zst' | head -n 1)"
-          cp "${PKG_FILE}" "arch-out/doc-iptv-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
+          cp "${PKG_FILE}" "arch-out/muxcore-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
 
       - name: Upload Arch package artifact
         uses: actions/upload-artifact@v4
@@ -293,6 +294,6 @@ jobs:
           else
             gh release create "${TAG}" dist-release/* \
               --repo "${{ github.repository }}" \
-              --title "${TAG} — Doc M3U IPTV & OLED Control Center" \
+              --title "${TAG} — MuxCore Control Center" \
               --generate-notes
           fi

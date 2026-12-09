@@ -15,3 +15,6 @@ data/
 # IPTV source lists and credentials (keep the format guide)
 doc/*
 !doc/README.md
+
+# Built Kodi add-on zip
+kodi/muxcore-kodi-plugin.zip

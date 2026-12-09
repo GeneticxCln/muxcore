@@ -52,7 +52,7 @@ if [ -s "${ROOT}/data/tunnel-secret" ]; then
     UNITS_TO_ENABLE+=(stremio-doc-tunnel.service)
   fi
 else
-  echo "Skipping stremio-doc-proxy/tunnel auto-start (no data/tunnel-secret configured)."
+  echo "Skipping MuxCore proxy/tunnel auto-start (no data/tunnel-secret configured)."
 fi
 systemctl --user enable --now "${UNITS_TO_ENABLE[@]}"
 

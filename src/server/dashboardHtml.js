@@ -1758,7 +1758,7 @@ export function renderDashboardHtml(config) {
               <div class="config-kv">
                 <div class="config-k">Native Kodi 20/21 Add-on</div>
                 <div class="config-v" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                  <code>plugin.video.doc.iptv.zip</code>
+                  <code>muxcore-kodi-plugin.zip</code>
                   <a class="btn ok sm" href="/api/kodi-addon.zip">Download .zip</a>
                 </div>
               </div>

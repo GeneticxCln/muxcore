@@ -105,7 +105,7 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
             <ol className="list-decimal list-inside text-[11px] text-zinc-400 space-y-1 pt-1">
               <li>Download the .zip below</li>
               <li>In Kodi: Add-ons → Install from zip file</li>
-              <li>Open Video Add-ons → Doc M3U IPTV</li>
+              <li>Open Video Add-ons → MuxCore</li>
             </ol>
           </div>
 
@@ -114,14 +114,14 @@ export function ClientsView({ status, onToast }: ClientsViewProps) {
               type="button"
               onClick={async () => {
                 try {
-                  await downloadWithAuth('/api/kodi-addon.zip', 'plugin.video.doc.iptv.zip');
+                  await downloadWithAuth('/api/kodi-addon.zip', 'muxcore-kodi-plugin.zip');
                 } catch (err) {
                   onToast((err as Error).message, 'bad');
                 }
               }}
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-black hover:bg-emerald-400 transition cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" /> Download plugin.video.doc.iptv.zip
+              <Download className="w-3.5 h-3.5" /> Download muxcore-kodi-plugin.zip
             </button>
             <button
               onClick={() => copy('plugin://plugin.video.doc.iptv/?action=live', 'Kodi Widget Path')}

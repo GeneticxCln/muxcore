@@ -184,10 +184,10 @@ export function sendDesktopNotification(title, body, { urgency = 'normal' } = {}
     const child = spawn(
       'notify-send',
       [
-        '--app-name=Doc M3U IPTV',
+        '--app-name=MuxCore',
         '--urgency',
         urgency,
-        String(title || 'Doc M3U IPTV').slice(0, 120),
+        String(title || 'MuxCore').slice(0, 120),
         String(body || '').slice(0, 260)
       ],
       { stdio: 'ignore', detached: true }

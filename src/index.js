@@ -146,11 +146,11 @@ export function startAddonServer(env = process.env) {
 
   server.listen(config.port, config.host, () => {
     const counts = repo.getSummaryCounts();
-    console.log(`[stremio-addon] Listening on http://${config.host}:${config.port}`);
-    console.log(`[stremio-addon] Manifest URL : http://${config.host}:${config.port}/manifest.json`);
-    console.log(`[stremio-addon] Dashboard URL: http://${config.host}:${config.port}/`);
+    console.log(`[muxcore] Listening on http://${config.host}:${config.port}`);
+    console.log(`[muxcore] Manifest URL : http://${config.host}:${config.port}/manifest.json`);
+    console.log(`[muxcore] Dashboard URL: http://${config.host}:${config.port}/`);
     console.log(
-      `[stremio-addon] Boot cache   : ${counts.active_channels || 0} active channels (${counts.active_sources || 0} streams)`
+      `[muxcore] Boot cache   : ${counts.active_channels || 0} active channels (${counts.active_sources || 0} streams)`
     );
 
     // Kick off initial background scan without delaying server availability.
@@ -197,7 +197,7 @@ export function startAddonServer(env = process.env) {
             `(${summary.linksPerSec} links/s, el_p99=${summary.elDelayP99Ms}ms)`
           );
           console.log(
-            `[stremio-addon] READY — install http://${config.host}:${config.port}/manifest.json in Stremio (leave this terminal running)`
+            `[muxcore] READY — install http://${config.host}:${config.port}/manifest.json in Stremio (leave this terminal running)`
           );
         })
         .catch((err) => {

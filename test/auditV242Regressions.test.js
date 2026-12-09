@@ -390,7 +390,7 @@ sleep 5
       assert.equal(cfg.httpConcurrency, 1);
       assert.equal(cfg.minLiveHeight, 2160);
       assert.equal(cfg.autoUpdateEnabled, false);
-      assert.equal(cfg.updateRepo, 'GeneticxCln/stremio-doc-iptv-addon');
+      assert.equal(cfg.updateRepo, 'GeneticxCln/MuxCore');
       assert.equal(cfg.groupingMode, 'tvg-id');
       assert.deepEqual(cfg.vodIncludeLanguages, ['en', 'fr']);
     } finally {

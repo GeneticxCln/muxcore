@@ -53,6 +53,9 @@ jobs:
       - name: Run full test suite
         run: npm test
 
+      - name: Run end-to-end acceptance harness
+        run: npm run acceptance:ci
+
   tauri-rust-check:
     name: Tauri 2 Rust Check (Linux)
     runs-on: ubuntu-latest

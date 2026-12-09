@@ -53,5 +53,13 @@ export function createApp({ repo, config, scanner = null, dashboardRouter = null
     app.use(dashboardRouter);
   }
 
+  // Terminal error handler: never return a stack trace or internal paths to clients.
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    console.error('[http]', err);
+    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
+    res.status(status).json({ error: status === 400 ? 'Invalid request' : 'Internal server error' });
+  });
+
   return app;
 }

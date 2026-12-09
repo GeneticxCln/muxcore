@@ -445,7 +445,7 @@ pub fn run() {
             let tray_state = Arc::clone(&state_for_setup);
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Doc M3U IPTV — Control Center")
+                .tooltip("MuxCore — Control Center")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => focus_main_window(app),
                     "hide" => {
@@ -529,7 +529,7 @@ pub fn run() {
             _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("error while building Doc IPTV Control Center");
+        .expect("error while building MuxCore Control Center");
 
     app.run(move |_app_handle, event| {
         if let RunEvent::Exit = event {

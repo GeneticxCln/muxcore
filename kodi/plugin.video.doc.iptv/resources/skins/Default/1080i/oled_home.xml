@@ -44,7 +44,7 @@
       <height>30</height>
       <font>font14</font>
       <textcolor>FFF3F5F9</textcolor>
-      <label>DOC M3U IPTV</label>
+      <label>MUXCORE</label>
     </control>
     <control type="label" id="101">
       <left>90</left>

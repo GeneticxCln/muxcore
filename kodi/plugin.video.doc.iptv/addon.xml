@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.video.doc.iptv" name="Doc M3U IPTV" version="1.2.0" provider-name="stremio-doc-iptv-addon">
+<addon id="plugin.video.doc.iptv" name="MuxCore" version="1.2.1" provider-name="MuxCore">
   <requires>
     <import addon="xbmc.python" version="3.0.1"/>
   </requires>
@@ -8,10 +8,13 @@
   </extension>
   <extension point="xbmc.python.script" library="default.py"/>
   <extension point="xbmc.addon.metadata">
-    <summary lang="en_GB">Verified Live TV, Movies &amp; TV Shows from your local Doc M3U IPTV server</summary>
-    <description lang="en_GB">Fast, SQLite FTS5-powered Kodi add-on for your self-hosted Doc M3U IPTV server. Browse verified HD Live TV channels with Live EPG and mirror selection, search 80k+ Movies and 13k+ TV Shows instantly, and stream with automatic mirror failover.</description>
+    <summary lang="en_GB">Verified Live TV, Movies &amp; TV Shows from your local MuxCore server</summary>
+    <description lang="en_GB">Fast, SQLite FTS5-powered Kodi add-on for your self-hosted MuxCore server. Browse verified HD Live TV channels with Live EPG and mirror selection, search 80k+ Movies and 13k+ TV Shows instantly, and stream with automatic mirror failover.</description>
+    <news lang="en_GB">v1.2.1 — Rebranded to MuxCore. Add-on id and stream paths are unchanged, so existing installs keep working.</news>
     <platform>all</platform>
     <license>MIT</license>
+    <source>https://github.com/GeneticxCln/MuxCore</source>
+    <website>https://github.com/GeneticxCln/MuxCore</website>
     <assets>
       <icon>resources/icon.png</icon>
       <fanart>resources/fanart.jpg</fanart>

@@ -9,9 +9,9 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 function readPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-    return String(pkg.version || '2.5.0');
+    return String(pkg.version || '3.0.0');
   } catch {
-    return '2.5.0';
+    return '3.0.0';
   }
 }
 
@@ -84,7 +84,7 @@ export function loadConfig(env = process.env) {
 
     // Grouping & Stremio
     addonId: env.ADDON_ID || 'local.doc.iptv.addon',
-    addonName: env.ADDON_NAME || 'Doc M3U IPTV',
+    addonName: env.MUXCORE_ADDON_NAME || env.ADDON_NAME || 'MuxCore',
     addonVersion: readPackageVersion(),
     idPrefix: env.ID_PREFIX || 'docsrc_',
     groupingMode,
@@ -162,7 +162,7 @@ export function loadConfig(env = process.env) {
     skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false),
 
     // Auto-Updater (GitHub Releases)
-    updateRepo: (env.UPDATE_REPO || 'GeneticxCln/stremio-doc-iptv-addon').trim(),
+    updateRepo: (env.MUXCORE_UPDATE_REPO || env.UPDATE_REPO || 'GeneticxCln/MuxCore').trim(),
     autoUpdateEnabled: parseBool(env.AUTO_UPDATE_ENABLED, true),
     autoUpdateInstall: parseBool(env.AUTO_UPDATE_INSTALL, false),
     autoUpdateIntervalHours: parseIntClamped(env.AUTO_UPDATE_INTERVAL_HOURS, 6, 1, 168)

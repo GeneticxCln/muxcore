@@ -13,18 +13,28 @@ export function setCustomServerBase(url: string): void {
   else localStorage.removeItem('doc_iptv_server_base');
 }
 
-export function getApiBase(): string {
-  const custom = localStorage.getItem('doc_iptv_server_base');
-  if (custom) return custom.replace(/\/+$/, '');
-  const isTauri =
-    typeof window !== 'undefined' &&
-    (window.location.protocol === 'tauri:' ||
-      window.location.hostname === 'tauri.localhost' ||
-      Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__));
-  if (isTauri) {
+export function resolveApiBase(
+  locationLike: { protocol: string; hostname: string },
+  hasTauriInternals: boolean,
+  customBase: string | null
+): string {
+  if (customBase) return customBase.replace(/\/+$/, '');
+  // Tauri v2 injects __TAURI_INTERNALS__ on every page, including the backend UI
+  // loaded after navigate_to_backend(). Only the boot shell uses the tauri: origin.
+  if (locationLike.protocol === 'tauri:' || locationLike.hostname === 'tauri.localhost') {
     return 'http://127.0.0.1:7000';
   }
-  return '';
+  if (locationLike.protocol === 'http:' || locationLike.protocol === 'https:') return '';
+  return hasTauriInternals ? 'http://127.0.0.1:7000' : '';
+}
+
+export function getApiBase(): string {
+  const custom = localStorage.getItem('doc_iptv_server_base');
+  const hasTauriInternals =
+    typeof window !== 'undefined' && Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__);
+  const locationLike =
+    typeof window !== 'undefined' ? window.location : { protocol: '', hostname: '' };
+  return resolveApiBase(locationLike, hasTauriInternals, custom);
 }
 
 export function getStoredToken(): string {
@@ -54,7 +64,7 @@ export function getBootstrapMeta() {
     return metaIsUsable(v) ? v : fallback;
   };
   return {
-    addonName: getMeta('addon-name', 'Doc M3U IPTV'),
+    addonName: getMeta('addon-name', 'MuxCore'),
     manifestHttp: pick('addon-manifest-http', `${origin}/manifest.json`),
     manifestStremio: pick('addon-manifest-stremio', `stremio://${origin.replace(/^https?:\/\//, '')}/manifest.json`),
     serverBase: pick('addon-server-base', origin)

@@ -1,5 +1,5 @@
 [Unit]
-Description=Periodic Stremio Doc IPTV VOD merge refresh
+Description=Periodic MuxCore VOD merge refresh
 
 [Timer]
 OnActiveSec=15min
@@ -9,3 +9,4 @@ Unit=stremio-doc-vod-refresh.service
 
 [Install]
 WantedBy=timers.target
+Alias=muxcore-vod-refresh.timer

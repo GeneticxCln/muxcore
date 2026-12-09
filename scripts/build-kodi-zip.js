@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
- * Builds kodi/plugin.video.doc.iptv.zip for direct installation in Kodi
+ * Builds kodi/muxcore-kodi-plugin.zip for direct installation in Kodi
  * ("Add-ons -> Install from zip file").
+ *
+ * The archive is named for the MuxCore brand, but its top-level folder stays
+ * `plugin.video.doc.iptv/` so Kodi keeps installing it under the frozen add-on id.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +17,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const KODI_DIR = path.join(ROOT_DIR, 'kodi');
 const ADDON_NAME = 'plugin.video.doc.iptv';
 const ADDON_DIR = path.join(KODI_DIR, ADDON_NAME);
-const ZIP_PATH = path.join(KODI_DIR, `${ADDON_NAME}.zip`);
+const ZIP_PATH = path.join(KODI_DIR, 'muxcore-kodi-plugin.zip');
 
 if (!fs.existsSync(path.join(ADDON_DIR, 'addon.xml'))) {
   console.error(`[build:kodi] Missing ${ADDON_DIR}/addon.xml`);
