@@ -2,6 +2,16 @@
 
 All notable changes to this project.
 
+## [Unreleased]
+
+### Changed
+
+- **Desktop package naming:** Tauri `productName` is now `muxcore-control-center`, so the generated `.deb` package, `.rpm` package, desktop entry file (`muxcore-control-center.desktop`), icon, and `/usr/bin/muxcore-control-center` all match the release asset names and the updater's package detection. A custom desktop template keeps the launcher/application label **MuxCore Control Center**. Previously the package was `mux-core-control-center` with a `MuxCore Control Center.desktop` entry.
+
+### Fixed
+
+- **Release repository:** The auto-updater default (`DEFAULT_REPO`, `MUXCORE_UPDATE_REPO` fallback), Settings Studio's displayed repository, README badges/clone/release links, Kodi add-on `source`/`website`, and the Arch `PKGBUILD` URL now point at `GeneticxCln/stremio-doc-iptv-addon`. The previous `GeneticxCln/MuxCore` default does not exist, so release checks returned HTTP 404 unless `MUXCORE_UPDATE_REPO` was set explicitly.
+
 ## [3.0.0] — 2026-12-09
 
 ### Changed
