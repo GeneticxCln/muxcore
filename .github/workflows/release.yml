@@ -23,7 +23,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
@@ -60,7 +60,7 @@ jobs:
           sudo apt-get install -y ffmpeg
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -84,7 +84,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
@@ -100,7 +100,7 @@ jobs:
             rpm
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -184,13 +184,13 @@ jobs:
           cp "${ICON}" arch-inputs/muxcore-control-center.png
 
       - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-artifacts
           path: release-artifacts/*
 
       - name: Upload binary inputs for Arch package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arch-inputs
           path: arch-inputs/*
@@ -203,7 +203,7 @@ jobs:
       image: archlinux:latest
     steps:
       - name: Download compiled binary & icon
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: arch-inputs
           path: /tmp/arch-build
@@ -254,7 +254,7 @@ jobs:
           cp "${PKG_FILE}" "arch-out/muxcore-control-center-${VERSION}-1-x86_64.pkg.tar.zst"
 
       - name: Upload Arch package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arch-artifact
           path: arch-out/*.pkg.tar.zst
@@ -265,13 +265,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-artifacts
           path: dist-release
 
       - name: Download Arch package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: arch-artifact
           path: dist-release
