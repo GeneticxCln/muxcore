@@ -25,6 +25,7 @@ import {
   getStoredToken,
   makeInitials
 } from '../lib/api';
+import type { ChannelFacets } from '../types';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
 import { confirmAction } from '../components/ConfirmModal';
 import { PaginationBar } from '../components/PaginationBar';
@@ -56,6 +57,11 @@ interface GuideChannel {
   id: string;
   name: string;
   genre: string;
+  category?: string;
+  country?: string | null;
+  countryFlag?: string | null;
+  language?: string | null;
+  isFavorite?: boolean;
   logo: string | null;
   bestSourceId: number | null;
   resolution: string | null;
@@ -71,6 +77,7 @@ interface GuidePayload {
   pageSize?: number;
   totalChannels?: number;
   genres?: string[];
+  facets?: ChannelFacets;
   totalPrograms: number;
   sources: XmltvSource[];
   channels: GuideChannel[];
@@ -100,6 +107,11 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [genre, setGenre] = useState('');
+  const [category, setCategory] = useState('');
+  const [country, setCountry] = useState('');
+  const [language, setLanguage] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [hdOnly, setHdOnly] = useState(false);
   const [hours, setHours] = useState<number>(6);
   const [onlyMatched, setOnlyMatched] = useState(false);
   const [page, setPage] = useState(1);
@@ -193,6 +205,11 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
       });
       if (debouncedSearch) qs.set('search', debouncedSearch);
       if (genre) qs.set('genre', genre);
+      if (category) qs.set('category', category);
+      if (country) qs.set('country', country);
+      if (language) qs.set('language', language);
+      if (favoritesOnly) qs.set('favoritesOnly', '1');
+      if (hdOnly) qs.set('minHeight', '1080');
       if (onlyMatched) qs.set('onlyMatched', '1');
       const res = await apiFetch<GuidePayload>(`/api/epg/guide?${qs.toString()}`);
       if (loadReqIdRef.current !== reqId) return;
@@ -204,7 +221,7 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
     } finally {
       if (loadReqIdRef.current === reqId) setLoading(false);
     }
-  }, [hours, page, debouncedSearch, genre, onlyMatched, onToast]);
+  }, [hours, page, debouncedSearch, genre, category, country, language, favoritesOnly, hdOnly, onlyMatched, onToast]);
 
   useEffect(() => {
     load();
@@ -511,20 +528,100 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
           </div>
 
           <select
+            value={category}
+            onChange={(e) => {
+              setCategory(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter TV Guide by Category"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[160px]"
+          >
+            <option value="">All Categories</option>
+            {(guide?.facets?.categories || []).map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name} ({c.count})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={country}
+            onChange={(e) => {
+              setCountry(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter TV Guide by Country"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[170px]"
+          >
+            <option value="">All Countries</option>
+            {(guide?.facets?.countries || []).map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.flag ? `${c.flag} ` : ''}{c.name} ({c.count})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={language}
+            onChange={(e) => {
+              setLanguage(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter TV Guide by Language"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[160px]"
+          >
+            <option value="">All Languages</option>
+            {(guide?.facets?.languages || []).map((l) => (
+              <option key={l.name} value={l.name}>
+                {l.name} ({l.count})
+              </option>
+            ))}
+          </select>
+
+          <select
             value={genre}
             onChange={(e) => {
               setGenre(e.target.value);
               setPage(1);
             }}
-            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[180px]"
+            aria-label="Filter TV Guide by Provider Group"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-400 outline-none max-w-[170px]"
           >
-            <option value="">All Categories</option>
+            <option value="">Raw Groups</option>
             {(guide?.genres || []).map((g) => (
               <option key={g} value={g}>
                 {g}
               </option>
             ))}
           </select>
+
+          <button
+            onClick={() => {
+              setFavoritesOnly((v) => !v);
+              setPage(1);
+            }}
+            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer ${
+              favoritesOnly
+                ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            ★ Favorites
+          </button>
+
+          <button
+            onClick={() => {
+              setHdOnly((v) => !v);
+              setPage(1);
+            }}
+            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-mono font-medium transition cursor-pointer ${
+              hdOnly
+                ? 'border-sky-500/45 bg-sky-500/15 text-sky-300'
+                : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            1080p+
+          </button>
 
           <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-black p-0.5">
             {[2, 6, 12, 24].map((h) => (

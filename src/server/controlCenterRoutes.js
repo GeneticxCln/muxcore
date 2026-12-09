@@ -1116,6 +1116,11 @@ export function createControlCenterRouter({
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const pageSize = Math.max(10, Math.min(100, Number.parseInt(req.query.pageSize, 10) || 80));
     const genre = typeof req.query.genre === 'string' && req.query.genre.trim() ? req.query.genre.trim() : null;
+    const category = typeof req.query.category === 'string' && req.query.category.trim() ? req.query.category.trim() : null;
+    const country = typeof req.query.country === 'string' && req.query.country.trim() ? req.query.country.trim() : null;
+    const language = typeof req.query.language === 'string' && req.query.language.trim() ? req.query.language.trim() : null;
+    const favoritesOnly = req.query.favoritesOnly === '1' || req.query.favoritesOnly === 'true';
+    const minHeight = Number.parseInt(req.query.minHeight, 10) || 0;
     const onlyMatched = req.query.onlyMatched === '1' || req.query.onlyMatched === 'true';
     const nowMs = Date.now();
     const fromMs = nowMs - 30 * 60 * 1000;
@@ -1125,6 +1130,11 @@ export function createControlCenterRouter({
     const chPage = repo.queryChannelsPaginated({
       search,
       genre,
+      category,
+      country,
+      language,
+      favoritesOnly,
+      minHeight,
       page,
       pageSize,
       includeHidden: false,
@@ -1170,6 +1180,11 @@ export function createControlCenterRouter({
         id: ch.id,
         name: ch.name,
         genre: ch.group || 'General',
+        category: ch.category || 'General',
+        country: ch.country || null,
+        countryFlag: ch.countryFlag || null,
+        language: ch.language || null,
+        isFavorite: Boolean(ch.isFavorite),
         logo: ch.logo || null,
         bestSourceId: ch.bestSourceId || ch.streams?.[0]?.id || null,
         resolution: ch.bestResolution || null,
@@ -1189,6 +1204,7 @@ export function createControlCenterRouter({
       pageSize: chPage.pageSize,
       totalChannels: chPage.total,
       genres: repo.getActiveGenres(),
+      facets: repo.getChannelFacets({ includeHidden: false }),
       totalPrograms: rows.length,
       sources: repo.listXmltvSources(),
       channels

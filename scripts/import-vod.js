@@ -64,6 +64,14 @@ function mergeMovieMirrors(existing, incoming, portal, kbPerSec) {
   if (!existing.poster && incoming.poster) existing.poster = incoming.poster;
   if (!existing.description && incoming.description) existing.description = incoming.description;
   if (!existing.rating && incoming.rating) existing.rating = incoming.rating;
+  if (!existing.imdbId && incoming.imdbId) existing.imdbId = incoming.imdbId;
+  if (!existing.tmdbId && incoming.tmdbId) existing.tmdbId = incoming.tmdbId;
+  if (!existing.genre && incoming.genre) existing.genre = incoming.genre;
+  if (incoming.added) {
+    const cur = Number.parseInt(String(existing.added || '0'), 10) || 0;
+    const inc = Number.parseInt(String(incoming.added || '0'), 10) || 0;
+    if (inc > cur) existing.added = incoming.added;
+  }
 }
 
 function mergeSeriesMirrors(existing, incoming, portal, kbPerSec) {
@@ -89,6 +97,16 @@ function mergeSeriesMirrors(existing, incoming, portal, kbPerSec) {
   if (!existing.background && incoming.background) existing.background = incoming.background;
   if (!existing.description && incoming.description) existing.description = incoming.description;
   if (!existing.rating && incoming.rating) existing.rating = incoming.rating;
+  if (!existing.imdbId && incoming.imdbId) existing.imdbId = incoming.imdbId;
+  if (!existing.tmdbId && incoming.tmdbId) existing.tmdbId = incoming.tmdbId;
+  if (!existing.genre && incoming.genre) existing.genre = incoming.genre;
+  if (!existing.cast && incoming.cast) existing.cast = incoming.cast;
+  if (!existing.director && incoming.director) existing.director = incoming.director;
+  if (incoming.added) {
+    const curMs = /^\d+$/.test(String(existing.added || '')) ? Number(existing.added) * 1000 : Date.parse(existing.added || '') || 0;
+    const incMs = /^\d+$/.test(String(incoming.added || '')) ? Number(incoming.added) * 1000 : Date.parse(incoming.added || '') || 0;
+    if (incMs > curMs) existing.added = incoming.added;
+  }
 }
 
 async function mapLimit(items, limit, fn) {

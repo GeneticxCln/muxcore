@@ -131,7 +131,9 @@ function parseExtInfLine(line) {
     rawGroup: attrs['group-title'] || null,
     rawTvgId: attrs['tvg-id'] || null,
     rawTvgName: attrs['tvg-name'] || null,
-    rawLogo: attrs['tvg-logo'] || null
+    rawLogo: attrs['tvg-logo'] || null,
+    rawCountry: attrs['tvg-country'] || null,
+    rawLanguage: attrs['tvg-language'] || null
   };
 }
 
@@ -241,6 +243,8 @@ export function parseIptvM3u(rawText, { sourceFile = null, maxEntries = Infinity
       rawTvgId: pendingMeta?.rawTvgId || null,
       rawTvgName: pendingMeta?.rawTvgName || null,
       rawLogo: pendingMeta?.rawLogo || null,
+      rawCountry: pendingMeta?.rawCountry || null,
+      rawLanguage: pendingMeta?.rawLanguage || null,
       headers: hasHeaders ? mergedHeaders : null
     });
 

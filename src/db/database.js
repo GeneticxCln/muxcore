@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { classifyLiveChannel } from '../metadata/classifier.js';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS channels (
@@ -201,19 +202,150 @@ export function openDatabase(dbPath) {
     db.exec('ALTER TABLE scans ADD COLUMN expansion_diagnostics TEXT');
   }
 
-  // Additive migration for verified Xtream HLS sibling probing.
+  // Additive migration for verified Xtream HLS sibling probing + M3U country/language tags.
   const sourceColumns = db.prepare('PRAGMA table_info(sources)').all();
   if (!sourceColumns.some((column) => column.name === 'hls_sibling_ok')) {
     db.exec('ALTER TABLE sources ADD COLUMN hls_sibling_ok INTEGER');
   }
+  if (!sourceColumns.some((column) => column.name === 'raw_country')) {
+    db.exec('ALTER TABLE sources ADD COLUMN raw_country TEXT');
+  }
+  if (!sourceColumns.some((column) => column.name === 'raw_language')) {
+    db.exec('ALTER TABLE sources ADD COLUMN raw_language TEXT');
+  }
 
-  // Additive migration for user-curated channel metadata & manual XMLTV tvg-id mapping.
+  // Additive migration for user-curated channel metadata, manual XMLTV tvg-id mapping,
+  // and canonical discovery facets (country, language, category).
   const channelColumns = db.prepare('PRAGMA table_info(channels)').all();
   if (!channelColumns.some((column) => column.name === 'epg_tvg_id')) {
     db.exec('ALTER TABLE channels ADD COLUMN epg_tvg_id TEXT');
   }
   if (!channelColumns.some((column) => column.name === 'user_edited')) {
     db.exec('ALTER TABLE channels ADD COLUMN user_edited INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!channelColumns.some((column) => column.name === 'country')) {
+    db.exec('ALTER TABLE channels ADD COLUMN country TEXT');
+  }
+  if (!channelColumns.some((column) => column.name === 'language')) {
+    db.exec('ALTER TABLE channels ADD COLUMN language TEXT');
+  }
+  if (!channelColumns.some((column) => column.name === 'category')) {
+    db.exec('ALTER TABLE channels ADD COLUMN category TEXT');
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_channels_country
+      ON channels(country, display_name COLLATE NOCASE, id);
+    CREATE INDEX IF NOT EXISTS idx_channels_language
+      ON channels(language, display_name COLLATE NOCASE, id);
+    CREATE INDEX IF NOT EXISTS idx_channels_category
+      ON channels(category, display_name COLLATE NOCASE, id);
+    CREATE INDEX IF NOT EXISTS idx_channels_created_at
+      ON channels(created_at DESC, id);
+  `);
+
+  // Drop legacy unindexed channel_id FTS table/triggers if present so we use O(log N) rowid FTS5.
+  const ftsCols = db.prepare(`PRAGMA table_info(channels_fts)`).all();
+  if (ftsCols.some((c) => c.name === 'channel_id')) {
+    db.exec(`
+      DROP TRIGGER IF EXISTS trg_channels_fts_ai;
+      DROP TRIGGER IF EXISTS trg_channels_fts_au;
+      DROP TRIGGER IF EXISTS trg_channels_fts_ad;
+      DROP TABLE IF EXISTS channels_fts;
+    `);
+  }
+
+  // One-time automatic backfill BEFORE attaching FTS triggers so bulk updates run in <150ms.
+  const missingMeta = db.prepare(`SELECT COUNT(*) AS count FROM channels WHERE category IS NULL`).get().count;
+  if (missingMeta > 0) {
+    db.exec(`
+      DROP TRIGGER IF EXISTS trg_channels_fts_ai;
+      DROP TRIGGER IF EXISTS trg_channels_fts_au;
+      DROP TRIGGER IF EXISTS trg_channels_fts_ad;
+    `);
+    const rows = db.prepare(`
+      SELECT c.id, c.display_name, c.group_name, c.epg_tvg_id,
+             (SELECT s.raw_tvg_id FROM sources s WHERE s.channel_id = c.id AND s.raw_tvg_id IS NOT NULL LIMIT 1) AS raw_tvg_id,
+             (SELECT s.raw_country FROM sources s WHERE s.channel_id = c.id AND s.raw_country IS NOT NULL LIMIT 1) AS raw_country,
+             (SELECT s.raw_language FROM sources s WHERE s.channel_id = c.id AND s.raw_language IS NOT NULL LIMIT 1) AS raw_language
+      FROM channels c
+      WHERE c.category IS NULL
+    `).all();
+    const upd = db.prepare(`UPDATE channels SET country = COALESCE(country, ?), language = COALESCE(language, ?), category = ? WHERE id = ?`);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of rows) {
+        const meta = classifyLiveChannel({
+          name: r.display_name,
+          group: r.group_name,
+          tvgId: r.epg_tvg_id || r.raw_tvg_id,
+          rawCountry: r.raw_country,
+          rawLanguage: r.raw_language
+        });
+        upd.run(meta.country, meta.language, meta.category, r.id);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts5(
+      search_text,
+      tokenize='unicode61 remove_diacritics 2'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_channels_fts_ai AFTER INSERT ON channels BEGIN
+      INSERT INTO channels_fts(rowid, search_text)
+      VALUES (
+        NEW.rowid,
+        COALESCE(NEW.display_name, '') || ' ' ||
+        COALESCE(NEW.group_name, '') || ' ' ||
+        COALESCE(NEW.category, '') || ' ' ||
+        COALESCE(NEW.country, '') || ' ' ||
+        COALESCE(NEW.language, '') || ' ' ||
+        COALESCE(NEW.epg_tvg_id, '')
+      );
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_channels_fts_au
+    AFTER UPDATE OF display_name, group_name, category, country, language, epg_tvg_id ON channels BEGIN
+      DELETE FROM channels_fts WHERE rowid = OLD.rowid;
+      INSERT INTO channels_fts(rowid, search_text)
+      VALUES (
+        NEW.rowid,
+        COALESCE(NEW.display_name, '') || ' ' ||
+        COALESCE(NEW.group_name, '') || ' ' ||
+        COALESCE(NEW.category, '') || ' ' ||
+        COALESCE(NEW.country, '') || ' ' ||
+        COALESCE(NEW.language, '') || ' ' ||
+        COALESCE(NEW.epg_tvg_id, '')
+      );
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_channels_fts_ad AFTER DELETE ON channels BEGIN
+      DELETE FROM channels_fts WHERE rowid = OLD.rowid;
+    END;
+  `);
+
+  // Populate or refresh FTS5 index in one bulk pass whenever out of sync
+  const channelCount = db.prepare(`SELECT COUNT(*) AS count FROM channels`).get().count;
+  const ftsCount = db.prepare(`SELECT COUNT(*) AS count FROM channels_fts`).get().count;
+  if (channelCount > 0 && (ftsCount === 0 || missingMeta > 0)) {
+    db.exec('DELETE FROM channels_fts');
+    db.exec(`
+      INSERT INTO channels_fts(rowid, search_text)
+      SELECT rowid,
+             COALESCE(display_name, '') || ' ' ||
+             COALESCE(group_name, '') || ' ' ||
+             COALESCE(category, '') || ' ' ||
+             COALESCE(country, '') || ' ' ||
+             COALESCE(language, '') || ' ' ||
+             COALESCE(epg_tvg_id, '')
+      FROM channels
+    `);
   }
 
   return db;

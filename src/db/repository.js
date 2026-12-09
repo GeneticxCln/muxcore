@@ -1,3 +1,5 @@
+import { classifyLiveChannel, getCountryDisplay } from '../metadata/classifier.js';
+
 const STAGE_RANK = {
   dead: 0,
   reachable: 1,
@@ -27,6 +29,16 @@ function escapeLikePattern(str) {
   return String(str || '').replace(/[\\%_]/g, '\\$&');
 }
 
+function buildFtsQuery(raw) {
+  const tokens = String(raw || '')
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/["'*^():-]/g, '').trim())
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return null;
+  return tokens.map((t) => `"${t}"*`).join(' AND ');
+}
+
 /**
  * Repository wrapping synchronous node:sqlite calls in micro-short transactions
  * and indexed, bounded queries to protect Node's event loop.
@@ -42,8 +54,8 @@ export class AddonRepository {
   _prepareStatements() {
     this.stmts = {
       upsertChannel: this.db.prepare(`
-        INSERT INTO channels (id, canonical_key, display_name, group_name, logo_url, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO channels (id, canonical_key, display_name, group_name, logo_url, country, language, category, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           display_name = CASE
             WHEN channels.user_edited = 1 THEN channels.display_name
@@ -59,19 +71,32 @@ export class AddonRepository {
             WHEN channels.user_edited = 1 THEN channels.logo_url
             ELSE COALESCE(NULLIF(channels.logo_url, ''), NULLIF(excluded.logo_url, ''))
           END,
+          country = CASE
+            WHEN channels.user_edited = 1 THEN channels.country
+            ELSE COALESCE(NULLIF(channels.country, ''), NULLIF(excluded.country, ''))
+          END,
+          language = CASE
+            WHEN channels.user_edited = 1 THEN channels.language
+            ELSE COALESCE(NULLIF(channels.language, ''), NULLIF(excluded.language, ''))
+          END,
+          category = CASE
+            WHEN channels.user_edited = 1 THEN channels.category
+            WHEN channels.category IS NULL OR channels.category = '' OR channels.category = 'General' THEN COALESCE(NULLIF(excluded.category, ''), 'General')
+            ELSE channels.category
+          END,
           updated_at = excluded.updated_at
       `),
 
       getChannelByCanonicalKey: this.db.prepare(`
-        SELECT id, display_name, group_name, logo_url, created_at FROM channels WHERE canonical_key = ?
+        SELECT id, display_name, group_name, logo_url, country, language, category, created_at FROM channels WHERE canonical_key = ?
       `),
 
       upsertSource: this.db.prepare(`
         INSERT INTO sources (
           channel_id, url, origin_type, parent_source_id, source_file,
-          raw_name, raw_group, raw_tvg_id, raw_tvg_name, raw_logo, headers_json,
+          raw_name, raw_group, raw_tvg_id, raw_tvg_name, raw_logo, raw_country, raw_language, headers_json,
           present_in_doc, missing_since, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)
         ON CONFLICT(url) DO UPDATE SET
           channel_id = excluded.channel_id,
           origin_type = excluded.origin_type,
@@ -85,6 +110,8 @@ export class AddonRepository {
           raw_tvg_id = COALESCE(excluded.raw_tvg_id, sources.raw_tvg_id),
           raw_tvg_name = COALESCE(excluded.raw_tvg_name, sources.raw_tvg_name),
           raw_logo = COALESCE(excluded.raw_logo, sources.raw_logo),
+          raw_country = COALESCE(excluded.raw_country, sources.raw_country),
+          raw_language = COALESCE(excluded.raw_language, sources.raw_language),
           headers_json = COALESCE(excluded.headers_json, sources.headers_json),
           present_in_doc = 1,
           missing_since = NULL,
@@ -270,6 +297,13 @@ export class AddonRepository {
     return this.runInTransaction(() => {
       const saved = [];
       for (const item of entries) {
+        const classified = classifyLiveChannel({
+          name: item.displayName || item.rawName,
+          group: item.groupName || item.rawGroup || '',
+          tvgId: item.rawTvgId || null,
+          rawCountry: item.rawCountry || null,
+          rawLanguage: item.rawLanguage || null
+        });
         // Handle ID_PREFIX changes cleanly without hitting UNIQUE(canonical_key)
         const existingByKey = this.stmts.getChannelByCanonicalKey.get(item.canonicalKey);
         if (existingByKey && existingByKey.id !== item.channelId) {
@@ -286,12 +320,21 @@ export class AddonRepository {
               ? existingByKey.group_name
               : (item.groupName || 'General');
           const mergedLogo = existingByKey.logo_url || item.logoUrl || null;
+          const mergedCountry = existingByKey.country || classified.country || null;
+          const mergedLanguage = existingByKey.language || classified.language || null;
+          const mergedCategory =
+            existingByKey.category && existingByKey.category !== 'General'
+              ? existingByKey.category
+              : classified.category;
           this.stmts.upsertChannel.run(
             item.channelId,
             item.canonicalKey,
             mergedName,
             mergedGroup,
             mergedLogo,
+            mergedCountry,
+            mergedLanguage,
+            mergedCategory,
             existingByKey.created_at || nowIso,
             nowIso
           );
@@ -307,6 +350,9 @@ export class AddonRepository {
             item.displayName,
             item.groupName || 'General',
             item.logoUrl || null,
+            classified.country || null,
+            classified.language || null,
+            classified.category || 'General',
             nowIso,
             nowIso
           );
@@ -322,6 +368,8 @@ export class AddonRepository {
           item.rawTvgId || null,
           item.rawTvgName || null,
           item.rawLogo || null,
+          item.rawCountry || null,
+          item.rawLanguage || null,
           item.headers ? JSON.stringify(item.headers) : null,
           nowIso,
           nowIso
@@ -930,7 +978,145 @@ export class AddonRepository {
       .map((r) => r.group_name);
   }
 
-  queryActiveCatalog({ genre = null, search = null, skip = 0, limit = 100 } = {}) {
+  getActiveCategories() {
+    const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
+    return this.db
+      .prepare(`
+        SELECT COALESCE(NULLIF(c.category, ''), 'General') AS name, COUNT(*) AS count
+        FROM channels c
+        WHERE EXISTS (
+          SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause}
+        )${channelClause}
+        GROUP BY name
+        ORDER BY count DESC, name COLLATE NOCASE ASC
+      `)
+      .all();
+  }
+
+  getActiveCountries() {
+    const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
+    return this.db
+      .prepare(`
+        SELECT c.country AS code, COUNT(*) AS count
+        FROM channels c
+        WHERE c.country IS NOT NULL AND c.country <> ''
+          AND EXISTS (
+            SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause}
+          )${channelClause}
+        GROUP BY c.country
+        ORDER BY count DESC, c.country ASC
+      `)
+      .all()
+      .map((r) => {
+        const info = getCountryDisplay(r.code);
+        return {
+          code: r.code,
+          name: info?.name || r.code,
+          flag: info?.flag || '',
+          count: r.count
+        };
+      });
+  }
+
+  getActiveLanguages() {
+    const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
+    return this.db
+      .prepare(`
+        SELECT c.language AS name, COUNT(*) AS count
+        FROM channels c
+        WHERE c.language IS NOT NULL AND c.language <> ''
+          AND EXISTS (
+            SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause}
+          )${channelClause}
+        GROUP BY c.language
+        ORDER BY count DESC, c.language COLLATE NOCASE ASC
+      `)
+      .all();
+  }
+
+  getChannelFacets({ includeHidden = false } = {}) {
+    const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: !includeHidden });
+    const activeFilter = `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})${channelClause}`;
+
+    const countries = this.db
+      .prepare(`
+        SELECT c.country AS code, COUNT(*) AS count
+        FROM channels c
+        WHERE c.country IS NOT NULL AND c.country <> '' AND ${activeFilter}
+        GROUP BY c.country
+        ORDER BY count DESC, c.country ASC
+      `)
+      .all()
+      .map((r) => {
+        const info = getCountryDisplay(r.code);
+        return { code: r.code, name: info?.name || r.code, flag: info?.flag || '', count: r.count };
+      });
+
+    const languages = this.db
+      .prepare(`
+        SELECT c.language AS name, COUNT(*) AS count
+        FROM channels c
+        WHERE c.language IS NOT NULL AND c.language <> '' AND ${activeFilter}
+        GROUP BY c.language
+        ORDER BY count DESC, c.language COLLATE NOCASE ASC
+      `)
+      .all();
+
+    const categories = this.db
+      .prepare(`
+        SELECT COALESCE(NULLIF(c.category, ''), 'General') AS name, COUNT(*) AS count
+        FROM channels c
+        WHERE ${activeFilter}
+        GROUP BY name
+        ORDER BY count DESC, name COLLATE NOCASE ASC
+      `)
+      .all();
+
+    const normRes = `REPLACE(LOWER(sm_q.resolution), '×', 'x')`;
+    const parsedHeight = `CASE WHEN INSTR(${normRes}, 'x') > 0 THEN CAST(SUBSTR(${normRes}, INSTR(${normRes}, 'x') + 1) AS INTEGER) ELSE CAST(sm_q.resolution AS INTEGER) END`;
+    const qualityRow = this.db
+      .prepare(`
+        SELECT
+          SUM(CASE WHEN max_h >= 2000 THEN 1 ELSE 0 END) AS uhd,
+          SUM(CASE WHEN max_h >= 1000 THEN 1 ELSE 0 END) AS fhd,
+          SUM(CASE WHEN max_h >= 680 THEN 1 ELSE 0 END) AS hd
+        FROM (
+          SELECT c.id,
+                 MAX(CASE WHEN sm_q.resolution IS NOT NULL AND sm_q.resolution <> '' THEN ${parsedHeight} ELSE 0 END) AS max_h
+          FROM channels c
+          JOIN sources sm_q ON sm_q.channel_id = c.id AND sm_q.is_active = 1${this._activeVideoClause('sm_q')}
+          WHERE ${activeFilter}
+          GROUP BY c.id
+        )
+      `)
+      .get();
+
+    return {
+      countries,
+      languages,
+      categories,
+      qualities: {
+        '4k': Number(qualityRow?.uhd) || 0,
+        '1080p': Number(qualityRow?.fhd) || 0,
+        '720p': Number(qualityRow?.hd) || 0
+      }
+    };
+  }
+
+  queryActiveCatalog({
+    genre = null,
+    category = null,
+    country = null,
+    language = null,
+    sort = 'default',
+    search = null,
+    skip = 0,
+    limit = 100
+  } = {}) {
     const safeSkip = Math.max(0, Number.parseInt(skip, 10) || 0);
     const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 100));
     const videoClause = this._activeVideoClause('s');
@@ -946,28 +1132,65 @@ export class AddonRepository {
       where.push(`c.group_name = ?`);
       params.push(genre);
     }
+    if (category) {
+      where.push(`COALESCE(NULLIF(c.category, ''), 'General') = ?`);
+      params.push(category);
+    }
+    if (country) {
+      where.push(`c.country = ?`);
+      params.push(String(country).trim().toUpperCase());
+    }
+    if (language) {
+      where.push(`LOWER(c.language) = LOWER(?)`);
+      params.push(String(language).trim());
+    }
 
     if (search) {
+      const ftsQuery = buildFtsQuery(search);
       const pattern = `%${escapeLikePattern(search.toLowerCase())}%`;
-      where.push(`(
-        LOWER(c.display_name) LIKE ? ESCAPE '\\'
-        OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
-        OR EXISTS (
-          SELECT 1 FROM sources sm
-          WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
-            AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
-        )
-      )`);
-      params.push(pattern, pattern, pattern, pattern);
+      if (ftsQuery) {
+        where.push(`(
+          c.rowid IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ?)
+          OR LOWER(c.display_name) LIKE ? ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM sources sm
+            WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
+              AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
+          )
+        )`);
+        params.push(ftsQuery, pattern, pattern, pattern);
+      } else {
+        where.push(`(
+          LOWER(c.display_name) LIKE ? ESCAPE '\\'
+          OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM sources sm
+            WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
+              AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
+          )
+        )`);
+        params.push(pattern, pattern, pattern, pattern);
+      }
+    }
+
+    let orderSql = `CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC, c.display_name COLLATE NOCASE ASC, c.id ASC`;
+    if (sort === 'newest') {
+      orderSql = `c.created_at DESC, c.id DESC`;
+    } else if (sort === 'popular') {
+      orderSql = `
+        CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+        COALESCE((SELECT SUM(q.play_successes) FROM sources sp JOIN source_qos q ON q.source_id = sp.id WHERE sp.channel_id = c.id AND sp.is_active = 1), 0) DESC,
+        (SELECT COUNT(*) FROM sources sp2 WHERE sp2.channel_id = c.id AND sp2.is_active = 1${this._activeVideoClause('sp2')}) DESC,
+        c.display_name COLLATE NOCASE ASC, c.id ASC
+      `;
     }
 
     const sql = `
-      SELECT c.id, c.display_name, c.group_name, c.logo_url
+      SELECT c.id, c.display_name, c.group_name, c.logo_url, c.country, c.language, c.category
       FROM channels c
       LEFT JOIN favorite_channels fc ON fc.channel_id = c.id
       WHERE ${where.join(' AND ')}
-      ORDER BY CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC,
-               c.display_name COLLATE NOCASE ASC, c.id ASC
+      ORDER BY ${orderSql}
       LIMIT ? OFFSET ?
     `;
     params.push(safeLimit, safeSkip);
@@ -1283,6 +1506,11 @@ export class AddonRepository {
   queryChannelsPaginated({
     channelId = null,
     genre = null,
+    category = null,
+    country = null,
+    language = null,
+    quality = null,
+    sort = 'default',
     search = null,
     page = 1,
     pageSize = 24,
@@ -1313,7 +1541,28 @@ export class AddonRepository {
       where.push(`EXISTS (SELECT 1 FROM favorite_channels fc_f WHERE fc_f.channel_id = c.id)`);
     }
 
-    const safeMinHeight = Number.parseInt(minHeight, 10) || 0;
+    if (country) {
+      where.push(`c.country = ?`);
+      params.push(String(country).trim().toUpperCase());
+    }
+    if (language) {
+      where.push(`LOWER(c.language) = LOWER(?)`);
+      params.push(String(language).trim());
+    }
+    if (category) {
+      where.push(`COALESCE(NULLIF(c.category, ''), 'General') = ?`);
+      params.push(String(category).trim());
+    }
+
+    const qNorm = String(quality || '').trim().toLowerCase();
+    const qualityMinH = qNorm === '4k' || qNorm === 'uhd' || qNorm === '2160p'
+      ? 2000
+      : qNorm === '1080p' || qNorm === '1080' || qNorm === 'fhd'
+        ? 1000
+        : qNorm === '720p' || qNorm === '720' || qNorm === 'hd'
+          ? 680
+          : 0;
+    const safeMinHeight = Math.max(Number.parseInt(minHeight, 10) || 0, qualityMinH);
     if (safeMinHeight > 0) {
       const normRes = `REPLACE(LOWER(sm_h.resolution), '×', 'x')`;
       const parsedHeight = `CASE WHEN INSTR(${normRes}, 'x') > 0 THEN CAST(SUBSTR(${normRes}, INSTR(${normRes}, 'x') + 1) AS INTEGER) ELSE CAST(sm_h.resolution AS INTEGER) END`;
@@ -1324,6 +1573,15 @@ export class AddonRepository {
           AND ${parsedHeight} >= ?
       )`);
       params.push(safeMinHeight);
+    } else if (qNorm === 'sd') {
+      const normRes = `REPLACE(LOWER(sm_h.resolution), '×', 'x')`;
+      const parsedHeight = `CASE WHEN INSTR(${normRes}, 'x') > 0 THEN CAST(SUBSTR(${normRes}, INSTR(${normRes}, 'x') + 1) AS INTEGER) ELSE CAST(sm_h.resolution AS INTEGER) END`;
+      where.push(`NOT EXISTS (
+        SELECT 1 FROM sources sm_h
+        WHERE sm_h.channel_id = c.id AND sm_h.is_active = 1${this._activeVideoClause('sm_h')}
+          AND sm_h.resolution IS NOT NULL AND sm_h.resolution <> ''
+          AND ${parsedHeight} >= 680
+      )`);
     }
 
     if (multiMirror) {
@@ -1388,17 +1646,31 @@ export class AddonRepository {
       params.push(genre);
     }
     if (search) {
+      const ftsQuery = buildFtsQuery(search);
       const p = `%${escapeLikePattern(search.toLowerCase())}%`;
-      where.push(`(
-        LOWER(c.display_name) LIKE ? ESCAPE '\\'
-        OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
-        OR EXISTS (
-          SELECT 1 FROM sources sm
-          WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
-            AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
-        )
-      )`);
-      params.push(p, p, p, p);
+      if (ftsQuery) {
+        where.push(`(
+          c.rowid IN (SELECT rowid FROM channels_fts WHERE channels_fts MATCH ?)
+          OR LOWER(c.display_name) LIKE ? ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM sources sm
+            WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
+              AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
+          )
+        )`);
+        params.push(ftsQuery, p, p, p);
+      } else {
+        where.push(`(
+          LOWER(c.display_name) LIKE ? ESCAPE '\\'
+          OR LOWER(c.group_name) LIKE ? ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM sources sm
+            WHERE sm.channel_id = c.id AND sm.is_active = 1${mirrorVideoClause}
+              AND (LOWER(sm.raw_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(sm.raw_group, '')) LIKE ? ESCAPE '\\')
+          )
+        )`);
+        params.push(p, p, p, p);
+      }
     }
 
     const whereSql = `WHERE ${where.join(' AND ')}`;
@@ -1406,25 +1678,90 @@ export class AddonRepository {
       .prepare(`SELECT COUNT(*) AS count FROM channels c ${whereSql}`)
       .get(...params).count;
 
+    const normResSort = `REPLACE(LOWER(sm_s.resolution), '×', 'x')`;
+    const parsedHeightSort = `CASE WHEN INSTR(${normResSort}, 'x') > 0 THEN CAST(SUBSTR(${normResSort}, INSTR(${normResSort}, 'x') + 1) AS INTEGER) ELSE CAST(sm_s.resolution AS INTEGER) END`;
+    const activeSubClause = this._activeVideoClause('sm_s');
+
+    const sortNorm = String(sort || 'default').trim().toLowerCase();
+    let orderBySql = `
+      CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+      CASE
+        WHEN SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'A' AND 'Z'
+          OR SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'a' AND 'z' THEN 0
+        WHEN SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN '0' AND '9' THEN 1
+        ELSE 2
+      END ASC,
+      LTRIM(c.display_name, '#=-_*|•: ') COLLATE NOCASE ASC,
+      c.id ASC
+    `;
+    if (sortNorm === 'popular') {
+      orderBySql = `
+        CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+        play_count DESC,
+        mirror_count DESC,
+        max_height DESC,
+        min_latency ASC,
+        c.display_name COLLATE NOCASE ASC,
+        c.id ASC
+      `;
+    } else if (sortNorm === 'quality') {
+      orderBySql = `
+        max_height DESC,
+        mirror_count DESC,
+        min_latency ASC,
+        c.display_name COLLATE NOCASE ASC,
+        c.id ASC
+      `;
+    } else if (sortNorm === 'latency') {
+      orderBySql = `
+        min_latency ASC,
+        max_height DESC,
+        c.display_name COLLATE NOCASE ASC,
+        c.id ASC
+      `;
+    } else if (sortNorm === 'newest') {
+      orderBySql = `
+        c.created_at DESC,
+        c.id DESC
+      `;
+    } else if (sortNorm === 'alpha') {
+      orderBySql = `
+        LTRIM(c.display_name, '#=-_*|•: ') COLLATE NOCASE ASC,
+        c.id ASC
+      `;
+    }
+
     const channels = this.db
       .prepare(`
         SELECT c.id, c.display_name, c.group_name, c.logo_url, c.epg_tvg_id, c.user_edited,
+               c.country, c.language, COALESCE(NULLIF(c.category, ''), 'General') AS category, c.created_at,
                CASE WHEN fc.channel_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite,
-               CASE WHEN hg.group_name IS NOT NULL THEN 1 ELSE 0 END AS is_group_hidden
+               CASE WHEN hg.group_name IS NOT NULL THEN 1 ELSE 0 END AS is_group_hidden,
+               COALESCE((
+                 SELECT SUM(q.play_successes)
+                 FROM sources sm_s JOIN source_qos q ON q.source_id = sm_s.id
+                 WHERE sm_s.channel_id = c.id AND sm_s.is_active = 1${activeSubClause}
+               ), 0) AS play_count,
+               (
+                 SELECT COUNT(*)
+                 FROM sources sm_s
+                 WHERE sm_s.channel_id = c.id AND sm_s.is_active = 1${activeSubClause}
+               ) AS mirror_count,
+               COALESCE((
+                 SELECT MAX(CASE WHEN sm_s.resolution IS NOT NULL AND sm_s.resolution <> '' THEN ${parsedHeightSort} ELSE 0 END)
+                 FROM sources sm_s
+                 WHERE sm_s.channel_id = c.id AND sm_s.is_active = 1${activeSubClause}
+               ), 0) AS max_height,
+               COALESCE((
+                 SELECT MIN(sm_s.latency_ms)
+                 FROM sources sm_s
+                 WHERE sm_s.channel_id = c.id AND sm_s.is_active = 1${activeSubClause} AND sm_s.latency_ms IS NOT NULL
+               ), 999999) AS min_latency
         FROM channels c
         LEFT JOIN favorite_channels fc ON fc.channel_id = c.id
         LEFT JOIN hidden_groups hg ON hg.group_name = c.group_name
         ${whereSql}
-        ORDER BY
-          CASE WHEN fc.channel_id IS NOT NULL THEN 0 ELSE 1 END ASC,
-          CASE
-            WHEN SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'A' AND 'Z'
-              OR SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN 'a' AND 'z' THEN 0
-            WHEN SUBSTR(LTRIM(c.display_name), 1, 1) BETWEEN '0' AND '9' THEN 1
-            ELSE 2
-          END ASC,
-          LTRIM(c.display_name, '#=-_*|•: ') COLLATE NOCASE ASC,
-          c.id ASC
+        ORDER BY ${orderBySql}
         LIMIT ? OFFSET ?
       `)
       .all(...params, safeSize, offset);
@@ -1432,10 +1769,18 @@ export class AddonRepository {
     const items = channels.map((ch) => {
       const streams = this.getActiveStreamsForChannel(ch.id);
       const best = streams[0] || null;
+      const countryInfo = getCountryDisplay(ch.country);
       return {
         id: ch.id,
         name: ch.display_name,
         group: ch.group_name,
+        category: ch.category || 'General',
+        country: ch.country || null,
+        countryName: countryInfo?.name || null,
+        countryFlag: countryInfo?.flag || null,
+        language: ch.language || null,
+        createdAt: ch.created_at || null,
+        playCount: Number(ch.play_count) || 0,
         logo: ch.logo_url,
         epgTvgId: ch.epg_tvg_id || null,
         userEdited: ch.user_edited === 1,
@@ -1766,7 +2111,7 @@ export class AddonRepository {
     return this.db.prepare(`SELECT * FROM xmltv_sources WHERE id = ?`).get(Number(id));
   }
 
-  updateChannelMetadata(channelId, { name, group, logo, epgTvgId } = {}) {
+  updateChannelMetadata(channelId, { name, group, logo, epgTvgId, country, language, category } = {}) {
     const existing = this.db.prepare(`SELECT * FROM channels WHERE id = ?`).get(channelId);
     if (!existing) return null;
     const nowIso = new Date().toISOString();
@@ -1784,13 +2129,31 @@ export class AddonRepository {
       epgTvgId !== undefined
         ? (String(epgTvgId || '').trim().slice(0, 160) || null)
         : existing.epg_tvg_id;
+    const reclassified = classifyLiveChannel({
+      name: nextName,
+      group: nextGroup,
+      tvgId: nextEpgTvgId
+    });
+    const nextCountry =
+      country !== undefined
+        ? (String(country || '').trim().toUpperCase().slice(0, 4) || null)
+        : (existing.country || reclassified.country);
+    const nextLanguage =
+      language !== undefined
+        ? (String(language || '').trim().slice(0, 40) || null)
+        : (existing.language || reclassified.language);
+    const nextCategory =
+      category !== undefined && String(category).trim()
+        ? String(category).trim().slice(0, 40)
+        : (existing.category && existing.category !== 'General' ? existing.category : reclassified.category);
     this.db
       .prepare(`
         UPDATE channels
-        SET display_name = ?, group_name = ?, logo_url = ?, epg_tvg_id = ?, user_edited = 1, updated_at = ?
+        SET display_name = ?, group_name = ?, logo_url = ?, epg_tvg_id = ?,
+            country = ?, language = ?, category = ?, user_edited = 1, updated_at = ?
         WHERE id = ?
       `)
-      .run(nextName, nextGroup, nextLogo, nextEpgTvgId, nowIso, channelId);
+      .run(nextName, nextGroup, nextLogo, nextEpgTvgId, nextCountry, nextLanguage, nextCategory, nowIso, channelId);
     return this.db.prepare(`SELECT * FROM channels WHERE id = ?`).get(channelId);
   }
 

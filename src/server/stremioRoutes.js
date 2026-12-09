@@ -3,17 +3,47 @@ import { buildXtreamHlsSiblingUrl } from '../checker/epgService.js';
 import { resolveRelayBaseUrl } from './streamRelay.js';
 
 const CATALOG_ID = 'doc_tv_channels';
+const TV_COUNTRIES_ID = 'doc_tv_countries';
+const TV_LANGUAGES_ID = 'doc_tv_languages';
 const VOD_MOVIES_ID = 'doc_vod_movies';
+const VOD_MOVIES_POPULAR_ID = 'doc_vod_movies_popular';
+const VOD_MOVIES_NEW_ID = 'doc_vod_movies_new';
+const VOD_MOVIES_COUNTRIES_ID = 'doc_vod_movies_countries';
+const VOD_MOVIES_LANGUAGES_ID = 'doc_vod_movies_languages';
 const VOD_SERIES_ID = 'doc_vod_series';
+const VOD_SERIES_POPULAR_ID = 'doc_vod_series_popular';
+const VOD_SERIES_NEW_ID = 'doc_vod_series_new';
+const VOD_SERIES_COUNTRIES_ID = 'doc_vod_series_countries';
+const VOD_SERIES_LANGUAGES_ID = 'doc_vod_series_languages';
 const NSFW_MOVIES_ID = 'doc_nsfw_movies';
 const NSFW_SERIES_ID = 'doc_nsfw_series';
 
 const VOD_CATALOGS = new Map([
-  [VOD_MOVIES_ID, { type: 'movie', kind: 'movie', adult: false }],
-  [VOD_SERIES_ID, { type: 'series', kind: 'series', adult: false }],
-  [NSFW_MOVIES_ID, { type: 'movie', kind: 'movie', adult: true }],
-  [NSFW_SERIES_ID, { type: 'series', kind: 'series', adult: true }]
+  [VOD_MOVIES_ID, { type: 'movie', kind: 'movie', adult: false, sort: 'default', facet: 'rawGroup' }],
+  [VOD_MOVIES_POPULAR_ID, { type: 'movie', kind: 'movie', adult: false, sort: 'popular', facet: 'category' }],
+  [VOD_MOVIES_NEW_ID, { type: 'movie', kind: 'movie', adult: false, sort: 'newest', facet: 'category' }],
+  [VOD_MOVIES_COUNTRIES_ID, { type: 'movie', kind: 'movie', adult: false, sort: 'popular', facet: 'country' }],
+  [VOD_MOVIES_LANGUAGES_ID, { type: 'movie', kind: 'movie', adult: false, sort: 'popular', facet: 'language' }],
+  [VOD_SERIES_ID, { type: 'series', kind: 'series', adult: false, sort: 'default', facet: 'rawGroup' }],
+  [VOD_SERIES_POPULAR_ID, { type: 'series', kind: 'series', adult: false, sort: 'popular', facet: 'category' }],
+  [VOD_SERIES_NEW_ID, { type: 'series', kind: 'series', adult: false, sort: 'newest', facet: 'category' }],
+  [VOD_SERIES_COUNTRIES_ID, { type: 'series', kind: 'series', adult: false, sort: 'popular', facet: 'country' }],
+  [VOD_SERIES_LANGUAGES_ID, { type: 'series', kind: 'series', adult: false, sort: 'popular', facet: 'language' }],
+  [NSFW_MOVIES_ID, { type: 'movie', kind: 'movie', adult: true, sort: 'default', facet: 'rawGroup' }],
+  [NSFW_SERIES_ID, { type: 'series', kind: 'series', adult: true, sort: 'default', facet: 'rawGroup' }]
 ]);
+
+function formatCountryOption(entry) {
+  return `${entry.name} (${entry.code})`;
+}
+
+function parseCountryOption(raw) {
+  if (!raw) return null;
+  const m = String(raw).match(/\(([A-Z]{2})\)\s*$/);
+  if (m) return m[1];
+  const s = String(raw).trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(s) ? s : null;
+}
 
 function buildCatalogExtra(genres) {
   const extra = [];
@@ -209,6 +239,8 @@ export function createStremioRouter(repo, config, vod = null, { epg = null, xmlt
   router.options('/manifest.json', stremioCors);
   router.get('/manifest.json', stremioCors, (req, res) => {
     const genres = repo.getActiveGenres();
+    const tvCountries = (repo.getActiveCountries?.() || []).map(formatCountryOption);
+    const tvLanguages = (repo.getActiveLanguages?.() || []).map((l) => l.name);
     const summaryCounts = repo.getSummaryCounts();
     const hasVod = Boolean(vod?.hasContent?.());
     const vodCounts = vod?.counts?.() || { movies: 0, series: 0, adultMovies: 0, adultSeries: 0 };
@@ -223,18 +255,100 @@ export function createStremioRouter(repo, config, vod = null, { epg = null, xmlt
         extra: buildCatalogExtra(genres)
       }
     ];
+    if (tvCountries.length > 0) {
+      catalogs.push({
+        type: 'tv',
+        id: TV_COUNTRIES_ID,
+        name: 'Live TV by Country',
+        extra: buildCatalogExtra(tvCountries)
+      });
+    }
+    if (tvLanguages.length > 0) {
+      catalogs.push({
+        type: 'tv',
+        id: TV_LANGUAGES_ID,
+        name: 'Live TV by Language',
+        extra: buildCatalogExtra(tvLanguages)
+      });
+    }
 
     if (hasVod) {
       types.push('movie', 'series');
       // Include 'tt' so Stremio also queries our VOD mirrors from Cinemeta/IMDb pages (with OpenSubtitles!)
       idPrefixes.push('docvod_', 'docseries_', 'docsep_', 'tt');
 
+      const movieFacets = vod.facets?.('movie', { adult: false }) || { categories: [], countries: [], languages: [] };
+      const seriesFacets = vod.facets?.('series', { adult: false }) || { categories: [], countries: [], languages: [] };
+      const movieCatNames = movieFacets.categories.map((c) => c.name);
+      const movieCountryOpts = movieFacets.countries.map(formatCountryOption);
+      const movieLangNames = movieFacets.languages.map((l) => l.name);
+      const seriesCatNames = seriesFacets.categories.map((c) => c.name);
+      const seriesCountryOpts = seriesFacets.countries.map(formatCountryOption);
+      const seriesLangNames = seriesFacets.languages.map((l) => l.name);
+
+      catalogs.push({
+        type: 'movie',
+        id: VOD_MOVIES_POPULAR_ID,
+        name: 'Popular Movies',
+        extra: buildCatalogExtra(movieCatNames)
+      });
+      catalogs.push({
+        type: 'movie',
+        id: VOD_MOVIES_NEW_ID,
+        name: 'New & Recently Added Movies',
+        extra: buildCatalogExtra(movieCatNames)
+      });
+      if (movieCountryOpts.length > 0) {
+        catalogs.push({
+          type: 'movie',
+          id: VOD_MOVIES_COUNTRIES_ID,
+          name: 'Movies by Country',
+          extra: buildCatalogExtra(movieCountryOpts)
+        });
+      }
+      if (movieLangNames.length > 0) {
+        catalogs.push({
+          type: 'movie',
+          id: VOD_MOVIES_LANGUAGES_ID,
+          name: 'Movies by Language',
+          extra: buildCatalogExtra(movieLangNames)
+        });
+      }
       catalogs.push({
         type: 'movie',
         id: VOD_MOVIES_ID,
         name: 'Movies',
         extra: buildCatalogExtra(vod.genres('movie', { adult: false }))
       });
+
+      catalogs.push({
+        type: 'series',
+        id: VOD_SERIES_POPULAR_ID,
+        name: 'Popular TV Shows',
+        extra: buildCatalogExtra(seriesCatNames)
+      });
+      catalogs.push({
+        type: 'series',
+        id: VOD_SERIES_NEW_ID,
+        name: 'New & Recently Added TV Shows',
+        extra: buildCatalogExtra(seriesCatNames)
+      });
+      if (seriesCountryOpts.length > 0) {
+        catalogs.push({
+          type: 'series',
+          id: VOD_SERIES_COUNTRIES_ID,
+          name: 'TV Shows by Country',
+          extra: buildCatalogExtra(seriesCountryOpts)
+        });
+      }
+      if (seriesLangNames.length > 0) {
+        catalogs.push({
+          type: 'series',
+          id: VOD_SERIES_LANGUAGES_ID,
+          name: 'TV Shows by Language',
+          extra: buildCatalogExtra(seriesLangNames)
+        });
+      }
       catalogs.push({
         type: 'series',
         id: VOD_SERIES_ID,
@@ -283,21 +397,35 @@ export function createStremioRouter(repo, config, vod = null, { epg = null, xmlt
     const search = extra.search ? extra.search.trim() : null;
     const skip = Math.max(0, Number.parseInt(extra.skip || '0', 10) || 0);
 
-    if (type === 'tv' && rawId === CATALOG_ID) {
-      const channels = repo.queryActiveCatalog({
-        genre,
+    if (type === 'tv' && (rawId === CATALOG_ID || rawId === TV_COUNTRIES_ID || rawId === TV_LANGUAGES_ID)) {
+      const queryOpts = {
         search,
         skip,
         limit: config.catalogPageSize
-      });
+      };
+      if (rawId === TV_COUNTRIES_ID) {
+        queryOpts.country = parseCountryOption(genre);
+        queryOpts.sort = 'popular';
+      } else if (rawId === TV_LANGUAGES_ID) {
+        queryOpts.language = genre;
+        queryOpts.sort = 'popular';
+      } else {
+        queryOpts.genre = genre;
+      }
+
+      const channels = repo.queryActiveCatalog(queryOpts);
 
       const metas = channels.map((ch) => {
+        const metaGenres = [];
+        if (ch.category && ch.category !== 'General') metaGenres.push(ch.category);
+        if (ch.group_name && !metaGenres.includes(ch.group_name)) metaGenres.push(ch.group_name);
+        if (ch.country) metaGenres.push(ch.country);
         const metaPreview = {
           id: ch.id,
           type: 'tv',
           name: ch.display_name,
           posterShape: 'square',
-          genres: ch.group_name ? [ch.group_name] : []
+          genres: metaGenres
         };
         if (ch.logo_url) metaPreview.poster = ch.logo_url;
         return metaPreview;
@@ -310,13 +438,20 @@ export function createStremioRouter(repo, config, vod = null, { epg = null, xmlt
 
     const vodCatalog = VOD_CATALOGS.get(rawId);
     if (vod && vodCatalog && vodCatalog.type === type) {
-      const result = vod.query(vodCatalog.kind, {
+      const vodOpts = {
         adult: vodCatalog.adult,
-        genre,
+        sort: vodCatalog.sort || 'default',
         search,
         skip,
         limit: config.catalogPageSize
-      });
+      };
+      if (genre) {
+        if (vodCatalog.facet === 'category') vodOpts.category = genre;
+        else if (vodCatalog.facet === 'country') vodOpts.country = parseCountryOption(genre);
+        else if (vodCatalog.facet === 'language') vodOpts.language = genre;
+        else vodOpts.genre = genre;
+      }
+      const result = vod.query(vodCatalog.kind, vodOpts);
       const metas = result.items.map((item) =>
         vodCatalog.kind === 'movie' ? vod.moviePreview(item) : vod.seriesPreview(item)
       );

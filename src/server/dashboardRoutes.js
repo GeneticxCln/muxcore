@@ -414,6 +414,11 @@ export function createDashboardRouter({
     res.setHeader('Cache-Control', 'no-store');
     const channelId = typeof req.query.channelId === 'string' && req.query.channelId ? req.query.channelId : null;
     const genre = typeof req.query.genre === 'string' && req.query.genre ? req.query.genre : null;
+    const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : null;
+    const country = typeof req.query.country === 'string' && req.query.country ? req.query.country : null;
+    const language = typeof req.query.language === 'string' && req.query.language ? req.query.language : null;
+    const quality = typeof req.query.quality === 'string' && req.query.quality ? req.query.quality : null;
+    const sort = typeof req.query.sort === 'string' && req.query.sort ? req.query.sort : 'default';
     const search = typeof req.query.search === 'string' && req.query.search ? req.query.search : null;
     const includeHidden = req.query.includeHidden === '1' || req.query.includeHidden === 'true';
     const favoritesOnly = req.query.favoritesOnly === '1' || req.query.favoritesOnly === 'true';
@@ -426,6 +431,11 @@ export function createDashboardRouter({
     const result = repo.queryChannelsPaginated({
       channelId,
       genre,
+      category,
+      country,
+      language,
+      quality,
+      sort,
       search,
       page,
       pageSize,
@@ -463,7 +473,8 @@ export function createDashboardRouter({
       ...result,
       items: enrichedItems,
       genres: repo.getActiveGenres(),
-      groups: repo.listGroupsWithStats()
+      groups: repo.listGroupsWithStats(),
+      facets: repo.getChannelFacets({ includeHidden })
     });
   });
 
@@ -526,17 +537,50 @@ export function createDashboardRouter({
     const catalogKey = String(req.query.catalog || 'movies');
     const spec = VOD_CATALOG_MAP[catalogKey] || VOD_CATALOG_MAP.movies;
     if (!vod) {
-      res.json({ items: [], total: 0, page: 1, pageSize: 24, genres: [] });
+      res.json({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 24,
+        genres: [],
+        facets: { countries: [], languages: [], categories: [], qualities: [], decades: [], groups: [] }
+      });
       return;
     }
 
     const genre = typeof req.query.genre === 'string' && req.query.genre ? req.query.genre : null;
+    const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : null;
+    const country = typeof req.query.country === 'string' && req.query.country ? req.query.country : null;
+    const language = typeof req.query.language === 'string' && req.query.language ? req.query.language : null;
+    const quality = typeof req.query.quality === 'string' && req.query.quality ? req.query.quality : null;
+    const sort = typeof req.query.sort === 'string' && req.query.sort ? req.query.sort : 'default';
+    const year = req.query.year ? Number.parseInt(req.query.year, 10) || null : null;
+    const minYear = req.query.minYear ? Number.parseInt(req.query.minYear, 10) || null : null;
+    const maxYear = req.query.maxYear ? Number.parseInt(req.query.maxYear, 10) || null : null;
+    const minRating = req.query.minRating ? Number.parseFloat(req.query.minRating) || null : null;
+    const addedDays = req.query.addedDays ? Number.parseInt(req.query.addedDays, 10) || null : null;
     const search = typeof req.query.search === 'string' && req.query.search ? req.query.search : null;
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const pageSize = Math.max(1, Math.min(100, Number.parseInt(req.query.pageSize, 10) || 24));
     const skip = (page - 1) * pageSize;
 
-    const result = vod.query(spec.kind, { adult: spec.adult, genre, search, skip, limit: pageSize });
+    const result = vod.query(spec.kind, {
+      adult: spec.adult,
+      genre,
+      category,
+      country,
+      language,
+      year,
+      minYear,
+      maxYear,
+      minRating,
+      quality,
+      addedDays,
+      sort,
+      search,
+      skip,
+      limit: pageSize
+    });
     // Never expose portal streamUrl credentials in browse listing
     const safeItems = result.items.map((item) => ({
       id: item.id,
@@ -546,7 +590,17 @@ export function createDashboardRouter({
       poster: item.poster || null,
       year: item.year || null,
       rating: item.rating || null,
-      isAdult: Boolean(item.isAdult)
+      isAdult: Boolean(item.isAdult),
+      country: item.country || null,
+      countryName: item.countryName || null,
+      countryFlag: item.countryFlag || null,
+      language: item.language || null,
+      genres: Array.isArray(item.canonicalGenres) ? item.canonicalGenres : [],
+      primaryGenre: item.primaryGenre || null,
+      quality: item.quality || null,
+      addedAt: item.addedAt ?? null,
+      mirrorCount: item.mirrorCount || 1,
+      popularityScore: item.popularityScore ?? null
     }));
 
     res.json({
@@ -554,7 +608,8 @@ export function createDashboardRouter({
       total: result.total,
       page,
       pageSize,
-      genres: vod.genres(spec.kind, { adult: spec.adult })
+      genres: vod.genres(spec.kind, { adult: spec.adult }),
+      facets: vod.facets(spec.kind, { adult: spec.adult })
     });
   });
 

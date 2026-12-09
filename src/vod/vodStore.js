@@ -10,8 +10,9 @@ import {
   flattenSeriesEpisodes,
   parseEpisodeId
 } from './xtreamVod.js';
+import { classifyVodItem, getCountryDisplay } from '../metadata/classifier.js';
 
-const VOD_INDEX_SCHEMA_VERSION = '2';
+const VOD_INDEX_SCHEMA_VERSION = '3';
 
 const VOD_INDEX_SQL = `
 CREATE TABLE IF NOT EXISTS vod_meta (
@@ -39,6 +40,14 @@ CREATE TABLE IF NOT EXISTS vod_items (
   year INTEGER,
   rating REAL,
   imdb_id TEXT,
+  tmdb_id TEXT,
+  country TEXT,
+  language TEXT,
+  primary_genre TEXT,
+  quality TEXT,
+  added_at INTEGER,
+  mirror_count INTEGER NOT NULL DEFAULT 1,
+  popularity_score REAL NOT NULL DEFAULT 0,
   norm_title TEXT,
   poster TEXT,
   search_text TEXT NOT NULL,
@@ -48,12 +57,35 @@ CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_name
   ON vod_items(kind, is_adult, name COLLATE NOCASE, id);
 CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_genre
   ON vod_items(kind, is_adult, group_name, name COLLATE NOCASE, id);
+CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_popular
+  ON vod_items(kind, is_adult, popularity_score DESC, rating DESC, id);
+CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_added
+  ON vod_items(kind, is_adult, added_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_rating
+  ON vod_items(kind, is_adult, rating DESC, year DESC, id);
+CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_year
+  ON vod_items(kind, is_adult, year DESC, rating DESC, id);
+CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_country
+  ON vod_items(kind, is_adult, country, popularity_score DESC, id);
+CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_language
+  ON vod_items(kind, is_adult, language, popularity_score DESC, id);
+CREATE INDEX IF NOT EXISTS idx_vod_kind_adult_quality
+  ON vod_items(kind, is_adult, quality, popularity_score DESC, id);
 CREATE INDEX IF NOT EXISTS idx_vod_imdb
   ON vod_items(kind, imdb_id);
 CREATE INDEX IF NOT EXISTS idx_vod_norm_title
   ON vod_items(kind, norm_title, year);
 CREATE INDEX IF NOT EXISTS idx_vod_series_lookup
   ON vod_items(kind, portal_id, xtream_series_id);
+CREATE TABLE IF NOT EXISTS vod_item_genres (
+  item_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  is_adult INTEGER NOT NULL,
+  genre TEXT NOT NULL,
+  PRIMARY KEY (item_id, genre)
+);
+CREATE INDEX IF NOT EXISTS idx_vod_item_genres_lookup
+  ON vod_item_genres(kind, is_adult, genre, item_id);
 CREATE TABLE IF NOT EXISTS vod_series_mirrors (
   portal_id TEXT NOT NULL,
   xtream_series_id TEXT NOT NULL,
@@ -78,8 +110,50 @@ function normalizeMatchTitle(raw) {
     .trim();
 }
 
+function enrichVodItem(item, nowSec = Math.floor(Date.now() / 1000)) {
+  const mirrorCount = Array.isArray(item.mirrors) && item.mirrors.length > 0 ? item.mirrors.length : 1;
+  const cls = classifyVodItem({
+    name: item.name,
+    group: item.group,
+    rawGenre: item.genre || '',
+    year: item.year,
+    rating: item.rating,
+    added: item.addedAt ?? item.added,
+    mirrorCount,
+    nowSec
+  });
+  const countryInfo = getCountryDisplay(cls.country);
+  return {
+    ...item,
+    year: cls.year ?? item.year ?? null,
+    country: cls.country || null,
+    countryName: countryInfo?.name || null,
+    countryFlag: countryInfo?.flag || null,
+    language: cls.language || null,
+    canonicalGenres: cls.genres,
+    primaryGenre: cls.primaryGenre,
+    quality: cls.quality || null,
+    addedAt: cls.addedAt ?? null,
+    mirrorCount,
+    popularityScore: cls.popularityScore
+  };
+}
+
 function buildItemSearchText(item) {
-  return [item.name, item.group, item.genre, item.year, item.director, item.cast, item.imdbId]
+  return [
+    item.name,
+    item.group,
+    item.genre,
+    Array.isArray(item.canonicalGenres) ? item.canonicalGenres.join(' ') : null,
+    item.countryName,
+    item.country,
+    item.language,
+    item.quality,
+    item.year,
+    item.director,
+    item.cast,
+    item.imdbId
+  ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
@@ -161,6 +235,7 @@ export class VodStore {
     this._sqliteReady = false;
     this._cachedCounts = null;
     this._cachedGenres = null;
+    this._cachedFacets = null;
   }
 
   _useSqlite() {
@@ -180,6 +255,21 @@ export class VodStore {
       db.exec('PRAGMA journal_mode = WAL;');
       db.exec('PRAGMA synchronous = NORMAL;');
       db.exec('PRAGMA busy_timeout = 5000;');
+      // If upgrading from an older VOD index schema (e.g. v2 -> v3), drop derived tables cleanly before recreating.
+      const existingItems = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='vod_items'`).get();
+      if (existingItems) {
+        const cols = db.prepare(`PRAGMA table_info(vod_items)`).all();
+        if (!cols.some((c) => c.name === 'popularity_score')) {
+          db.exec(`
+            DROP TABLE IF EXISTS vod_item_genres;
+            DROP TABLE IF EXISTS vod_items;
+            DROP TABLE IF EXISTS vod_fts;
+            DROP TABLE IF EXISTS vod_series_mirrors;
+            DROP TABLE IF EXISTS vod_portals;
+            DROP TABLE IF EXISTS vod_meta;
+          `);
+        }
+      }
       db.exec(VOD_INDEX_SQL);
       this._sqliteDb = db;
       return db;
@@ -279,6 +369,106 @@ export class VodStore {
         top: [...list].sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre))
       };
     }
+
+    // Hydrate normalized facets per (kind, is_adult)
+    const buckets = ['movie:0', 'movie:1', 'series:0', 'series:1'];
+    const facetsMap = Object.fromEntries(
+      buckets.map((k) => [
+        k,
+        { countries: [], languages: [], categories: [], qualities: [], decades: [], groups: this._cachedGenres[k]?.top || [] }
+      ])
+    );
+
+    const countryRows = db.prepare(`
+      SELECT kind, is_adult, country, COUNT(*) AS c
+      FROM vod_items
+      WHERE country IS NOT NULL AND country != ''
+      GROUP BY kind, is_adult, country
+      ORDER BY c DESC, country ASC
+    `).all();
+    for (const r of countryRows) {
+      const k = `${r.kind}:${r.is_adult}`;
+      if (!facetsMap[k]) continue;
+      const info = getCountryDisplay(r.country);
+      facetsMap[k].countries.push({
+        code: r.country,
+        name: info?.name || r.country,
+        flag: info?.flag || '',
+        count: r.c
+      });
+    }
+
+    const langRows = db.prepare(`
+      SELECT kind, is_adult, language, COUNT(*) AS c
+      FROM vod_items
+      WHERE language IS NOT NULL AND language != ''
+      GROUP BY kind, is_adult, language
+      ORDER BY c DESC, language COLLATE NOCASE ASC
+    `).all();
+    for (const r of langRows) {
+      const k = `${r.kind}:${r.is_adult}`;
+      if (facetsMap[k]) facetsMap[k].languages.push({ name: r.language, count: r.c });
+    }
+
+    const catRows = db.prepare(`
+      SELECT kind, is_adult, genre, COUNT(*) AS c
+      FROM vod_item_genres
+      GROUP BY kind, is_adult, genre
+      ORDER BY c DESC, genre COLLATE NOCASE ASC
+    `).all();
+    for (const r of catRows) {
+      const k = `${r.kind}:${r.is_adult}`;
+      if (facetsMap[k]) facetsMap[k].categories.push({ name: r.genre, count: r.c });
+    }
+
+    const qualOrder = { '4K': 0, '1080p': 1, '720p': 2, SD: 3 };
+    const qualRows = db.prepare(`
+      SELECT kind, is_adult, quality, COUNT(*) AS c
+      FROM vod_items
+      WHERE quality IS NOT NULL AND quality != ''
+      GROUP BY kind, is_adult, quality
+    `).all();
+    for (const r of qualRows) {
+      const k = `${r.kind}:${r.is_adult}`;
+      if (facetsMap[k]) facetsMap[k].qualities.push({ name: r.quality, count: r.c });
+    }
+    for (const k of buckets) {
+      facetsMap[k].qualities.sort((a, b) => (qualOrder[a.name] ?? 9) - (qualOrder[b.name] ?? 9));
+    }
+
+    const curYear = new Date().getFullYear();
+    const recentMin = curYear - 1;
+    const decadeDefs = [
+      { id: 'new', label: `${recentMin}–${curYear}`, minYear: recentMin, maxYear: curYear + 2 },
+      { id: '2020s', label: '2020s', minYear: 2020, maxYear: 2029 },
+      { id: '2010s', label: '2010s', minYear: 2010, maxYear: 2019 },
+      { id: '2000s', label: '2000s', minYear: 2000, maxYear: 2009 },
+      { id: '1990s', label: '1990s', minYear: 1990, maxYear: 1999 },
+      { id: 'classic', label: 'Classic (<1990)', minYear: 1920, maxYear: 1989 }
+    ];
+    const yearRows = db.prepare(`
+      SELECT kind, is_adult, year, COUNT(*) AS c
+      FROM vod_items
+      WHERE year IS NOT NULL AND year >= 1920
+      GROUP BY kind, is_adult, year
+    `).all();
+    const decadeCounts = Object.fromEntries(buckets.map((k) => [k, new Map()]));
+    for (const r of yearRows) {
+      const k = `${r.kind}:${r.is_adult}`;
+      if (!decadeCounts[k]) continue;
+      for (const d of decadeDefs) {
+        if (r.year >= d.minYear && r.year <= d.maxYear) {
+          decadeCounts[k].set(d.id, (decadeCounts[k].get(d.id) || 0) + r.c);
+        }
+      }
+    }
+    for (const k of buckets) {
+      facetsMap[k].decades = decadeDefs
+        .map((d) => ({ ...d, count: decadeCounts[k].get(d.id) || 0 }))
+        .filter((d) => d.count > 0);
+    }
+
+    this._cachedFacets = facetsMap;
   }
 
   _rebuildSqliteIndex(db, parsed, signature) {
@@ -293,8 +483,12 @@ export class VodStore {
     const insertItem = db.prepare(`
       INSERT OR REPLACE INTO vod_items (
         id, kind, is_adult, portal_id, xtream_series_id, name, group_name,
-        year, rating, imdb_id, norm_title, poster, search_text, json_payload
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        year, rating, imdb_id, tmdb_id, country, language, primary_genre, quality,
+        added_at, mirror_count, popularity_score, norm_title, poster, search_text, json_payload
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertItemGenre = db.prepare(`
+      INSERT OR IGNORE INTO vod_item_genres (item_id, kind, is_adult, genre) VALUES (?, ?, ?, ?)
     `);
     const insertFts = db.prepare(`INSERT INTO vod_fts (id, search_text) VALUES (?, ?)`);
     const insertSeriesMirror = db.prepare(`
@@ -305,10 +499,12 @@ export class VodStore {
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `);
 
+    const nowSec = Math.floor(Date.now() / 1000);
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec('DELETE FROM vod_portals');
       db.exec('DELETE FROM vod_items');
+      db.exec('DELETE FROM vod_item_genres');
       db.exec('DELETE FROM vod_series_mirrors');
       db.exec('DELETE FROM vod_fts');
 
@@ -326,13 +522,15 @@ export class VodStore {
       }
 
       const writeItems = (items, kind) => {
-        for (const item of items) {
+        for (const rawItem of items) {
+          const item = enrichVodItem(rawItem, nowSec);
           const searchText = buildItemSearchText(item);
           const normTitle = normalizeMatchTitle(item.name);
+          const isAdultInt = item.isAdult ? 1 : 0;
           insertItem.run(
             item.id,
             kind,
-            item.isAdult ? 1 : 0,
+            isAdultInt,
             item.portalId || null,
             item.xtreamSeriesId != null ? String(item.xtreamSeriesId) : null,
             item.name || '',
@@ -340,11 +538,22 @@ export class VodStore {
             item.year ?? null,
             item.rating ?? null,
             item.imdbId ? String(item.imdbId).toLowerCase() : null,
+            item.tmdbId != null ? String(item.tmdbId) : null,
+            item.country || null,
+            item.language || null,
+            item.primaryGenre || 'General',
+            item.quality || null,
+            item.addedAt ?? null,
+            item.mirrorCount || 1,
+            item.popularityScore || 0,
             normTitle || null,
             item.poster || null,
             searchText,
             JSON.stringify(item)
           );
+          for (const g of item.canonicalGenres || ['General']) {
+            insertItemGenre.run(item.id, kind, isAdultInt, g);
+          }
           insertFts.run(item.id, searchText);
 
           if (kind === 'series') {
@@ -395,8 +604,10 @@ export class VodStore {
       const adult = [];
       const searchText = new Map();
 
-      for (const item of items) {
-        if (!this._passesLanguageFilter(item)) continue;
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const rawItem of items) {
+        if (!this._passesLanguageFilter(rawItem)) continue;
+        const item = enrichVodItem(rawItem, nowSec);
         byId.set(item.id, item);
         if (item.imdbId && !byImdb.has(item.imdbId)) {
           byImdb.set(String(item.imdbId).toLowerCase(), item);
@@ -621,22 +832,219 @@ export class VodStore {
     return (adult ? kindIdx.adult : kindIdx.regular).genres;
   }
 
-  query(kind, { adult = false, genre = null, search = null, skip = 0, limit = 100 } = {}) {
+  facets(kind, { adult = false } = {}) {
+    if (this._useSqlite() && this._cachedFacets) {
+      return (
+        this._cachedFacets[`${kind}:${adult ? 1 : 0}`] || {
+          countries: [],
+          languages: [],
+          categories: [],
+          qualities: [],
+          decades: [],
+          groups: []
+        }
+      );
+    }
+    const idx = this._ensureIndex();
+    const kindIdx = idx[kind];
+    if (!kindIdx) {
+      return { countries: [], languages: [], categories: [], qualities: [], decades: [], groups: [] };
+    }
+    const bucket = adult ? kindIdx.adult : kindIdx.regular;
+    const countryMap = new Map();
+    const langMap = new Map();
+    const catMap = new Map();
+    const qualMap = new Map();
+    const curYear = new Date().getFullYear();
+    const recentMin = curYear - 1;
+    const decadeDefs = [
+      { id: 'new', label: `${recentMin}–${curYear}`, minYear: recentMin, maxYear: curYear + 2 },
+      { id: '2020s', label: '2020s', minYear: 2020, maxYear: 2029 },
+      { id: '2010s', label: '2010s', minYear: 2010, maxYear: 2019 },
+      { id: '2000s', label: '2000s', minYear: 2000, maxYear: 2009 },
+      { id: '1990s', label: '1990s', minYear: 1990, maxYear: 1999 },
+      { id: 'classic', label: 'Classic (<1990)', minYear: 1920, maxYear: 1989 }
+    ];
+    const decMap = new Map();
+
+    for (const item of bucket.all) {
+      if (item.country) countryMap.set(item.country, (countryMap.get(item.country) || 0) + 1);
+      if (item.language) langMap.set(item.language, (langMap.get(item.language) || 0) + 1);
+      for (const g of item.canonicalGenres || ['General']) {
+        catMap.set(g, (catMap.get(g) || 0) + 1);
+      }
+      if (item.quality) qualMap.set(item.quality, (qualMap.get(item.quality) || 0) + 1);
+      if (item.year) {
+        for (const d of decadeDefs) {
+          if (item.year >= d.minYear && item.year <= d.maxYear) {
+            decMap.set(d.id, (decMap.get(d.id) || 0) + 1);
+          }
+        }
+      }
+    }
+
+    const qualOrder = { '4K': 0, '1080p': 1, '720p': 2, SD: 3 };
+    return {
+      countries: Array.from(countryMap.entries())
+        .map(([code, count]) => {
+          const info = getCountryDisplay(code);
+          return { code, name: info?.name || code, flag: info?.flag || '', count };
+        })
+        .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
+      languages: Array.from(langMap.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      categories: Array.from(catMap.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      qualities: Array.from(qualMap.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => (qualOrder[a.name] ?? 9) - (qualOrder[b.name] ?? 9)),
+      decades: decadeDefs
+        .map((d) => ({ ...d, count: decMap.get(d.id) || 0 }))
+        .filter((d) => d.count > 0),
+      groups: bucket.topGenres || []
+    };
+  }
+
+  canonicalGenres(kind, { adult = false } = {}) {
+    return this.facets(kind, { adult }).categories;
+  }
+
+  countries(kind, { adult = false } = {}) {
+    return this.facets(kind, { adult }).countries;
+  }
+
+  languages(kind, { adult = false } = {}) {
+    return this.facets(kind, { adult }).languages;
+  }
+
+  query(
+    kind,
+    {
+      adult = false,
+      genre = null,
+      category = null,
+      country = null,
+      language = null,
+      year = null,
+      minYear = null,
+      maxYear = null,
+      minRating = null,
+      quality = null,
+      addedDays = null,
+      sort = 'default',
+      search = null,
+      skip = 0,
+      limit = 100
+    } = {}
+  ) {
     const safeSkip = Math.max(0, Number.parseInt(skip, 10) || 0);
     const safeLimit = Math.max(1, Math.min(200, Number.parseInt(limit, 10) || 100));
     const needle = String(search || '').trim().toLowerCase();
+    const sortNorm = String(sort || 'default').trim().toLowerCase();
+    const safeYear = year ? Number.parseInt(year, 10) || null : null;
+    const safeMinYear = minYear ? Number.parseInt(minYear, 10) || null : null;
+    const safeMaxYear = maxYear ? Number.parseInt(maxYear, 10) || null : null;
+    const safeMinRating =
+      minRating !== null && minRating !== undefined && minRating !== ''
+        ? (Number.isFinite(Number(minRating)) && Number(minRating) > 0 ? Number(minRating) : null)
+        : null;
+    const safeAddedDays = addedDays ? Number.parseInt(addedDays, 10) || null : null;
+    const minAddedEpoch = safeAddedDays && safeAddedDays > 0
+      ? Math.floor(Date.now() / 1000) - safeAddedDays * 86400
+      : null;
+    const normCountry = country ? String(country).trim().toUpperCase() : null;
+    const normLang = language ? String(language).trim() : null;
+    const normCategory = category ? String(category).trim() : null;
+    const normQuality = quality ? String(quality).trim() : null;
 
     if (this._useSqlite()) {
       const db = this._sqliteDb;
       const isAdultInt = adult ? 1 : 0;
 
+      const buildFacetClauses = (alias) => {
+        const col = (c) => (alias ? `${alias}.${c}` : c);
+        const clauses = [`${col('kind')} = ?`, `${col('is_adult')} = ?`];
+        const params = [kind, isAdultInt];
+        if (genre) {
+          clauses.push(`${col('group_name')} = ?`);
+          params.push(genre);
+        }
+        if (normCategory) {
+          clauses.push(`EXISTS (SELECT 1 FROM vod_item_genres vg WHERE vg.item_id = ${col('id')} AND vg.genre = ?)`);
+          params.push(normCategory);
+        }
+        if (normCountry) {
+          clauses.push(`${col('country')} = ?`);
+          params.push(normCountry);
+        }
+        if (normLang) {
+          clauses.push(`LOWER(${col('language')}) = LOWER(?)`);
+          params.push(normLang);
+        }
+        if (safeYear) {
+          clauses.push(`${col('year')} = ?`);
+          params.push(safeYear);
+        } else {
+          if (safeMinYear) {
+            clauses.push(`${col('year')} >= ?`);
+            params.push(safeMinYear);
+          }
+          if (safeMaxYear) {
+            clauses.push(`${col('year')} <= ?`);
+            params.push(safeMaxYear);
+          }
+        }
+        if (safeMinRating !== null) {
+          clauses.push(`${col('rating')} >= ?`);
+          params.push(safeMinRating);
+        }
+        if (normQuality) {
+          const qLow = normQuality.toLowerCase();
+          if (qLow === 'hd' || qLow === '1080p+' || qLow === 'hd+') {
+            clauses.push(`${col('quality')} IN ('4K', '1080p', '720p')`);
+          } else {
+            clauses.push(`LOWER(${col('quality')}) = LOWER(?)`);
+            params.push(normQuality);
+          }
+        }
+        if (minAddedEpoch) {
+          clauses.push(`${col('added_at')} >= ?`);
+          params.push(minAddedEpoch);
+        }
+        return { clauses, params };
+      };
+
+      const buildOrderSql = (alias, isFts = false) => {
+        const col = (c) => (alias ? `${alias}.${c}` : c);
+        if (sortNorm === 'popular') {
+          return `${col('popularity_score')} DESC, COALESCE(${col('rating')}, -1) DESC, COALESCE(${col('year')}, 0) DESC, ${col('id')} ASC`;
+        }
+        if (sortNorm === 'newest' || sortNorm === 'added') {
+          return `COALESCE(${col('added_at')}, 0) DESC, COALESCE(${col('year')}, 0) DESC, ${col('popularity_score')} DESC, ${col('id')} ASC`;
+        }
+        if (sortNorm === 'rating') {
+          return `COALESCE(${col('rating')}, -1) DESC, ${col('popularity_score')} DESC, COALESCE(${col('year')}, 0) DESC, ${col('id')} ASC`;
+        }
+        if (sortNorm === 'year') {
+          return `COALESCE(${col('year')}, 0) DESC, ${col('popularity_score')} DESC, COALESCE(${col('rating')}, -1) DESC, ${col('id')} ASC`;
+        }
+        if (sortNorm === 'alpha') {
+          return `${col('name')} COLLATE NOCASE ASC, ${col('id')} ASC`;
+        }
+        return isFts
+          ? `bm25(vod_fts), ${col('name')} COLLATE NOCASE ASC, ${col('id')} ASC`
+          : `${col('name')} COLLATE NOCASE ASC, ${col('id')} ASC`;
+      };
+
       if (!needle) {
-        const where = genre ? `WHERE kind = ? AND is_adult = ? AND group_name = ?` : `WHERE kind = ? AND is_adult = ?`;
-        const params = genre ? [kind, isAdultInt, genre] : [kind, isAdultInt];
+        const { clauses, params } = buildFacetClauses('');
+        const where = `WHERE ${clauses.join(' AND ')}`;
         const total = db.prepare(`SELECT COUNT(*) AS c FROM vod_items ${where}`).get(...params).c;
         const rows = db.prepare(`
           SELECT json_payload FROM vod_items ${where}
-          ORDER BY name COLLATE NOCASE ASC, id ASC
+          ORDER BY ${buildOrderSql('', false)}
           LIMIT ? OFFSET ?
         `).all(...params, safeLimit, safeSkip);
         return { total, items: rows.map((r) => JSON.parse(r.json_payload)) };
@@ -645,23 +1053,25 @@ export class VodStore {
       const ftsExpr = buildFtsQuery(needle);
       if (ftsExpr) {
         try {
-          const genreClause = genre ? ` AND vi.group_name = ?` : '';
-          const params = genre ? [ftsExpr, kind, isAdultInt, genre] : [ftsExpr, kind, isAdultInt];
+          const { clauses, params } = buildFacetClauses('vi');
+          const ftsClauses = ['vod_fts MATCH ?', ...clauses];
+          const ftsParams = [ftsExpr, ...params];
+          const where = `WHERE ${ftsClauses.join(' AND ')}`;
           const total = db.prepare(`
             SELECT COUNT(*) AS c
             FROM vod_fts f
             JOIN vod_items vi ON vi.id = f.id
-            WHERE vod_fts MATCH ? AND vi.kind = ? AND vi.is_adult = ?${genreClause}
-          `).get(...params).c;
+            ${where}
+          `).get(...ftsParams).c;
 
           const rows = db.prepare(`
             SELECT vi.json_payload
             FROM vod_fts f
             JOIN vod_items vi ON vi.id = f.id
-            WHERE vod_fts MATCH ? AND vi.kind = ? AND vi.is_adult = ?${genreClause}
-            ORDER BY bm25(vod_fts), vi.name COLLATE NOCASE ASC, vi.id ASC
+            ${where}
+            ORDER BY ${buildOrderSql('vi', true)}
             LIMIT ? OFFSET ?
-          `).all(...params, safeLimit, safeSkip);
+          `).all(...ftsParams, safeLimit, safeSkip);
           return { total, items: rows.map((r) => JSON.parse(r.json_payload)) };
         } catch {
           // Fall through to LIKE if FTS syntax rejects exotic characters
@@ -669,38 +1079,62 @@ export class VodStore {
       }
 
       const likePattern = `%${escapeLike(needle)}%`;
-      const where = genre
-        ? `WHERE kind = ? AND is_adult = ? AND group_name = ? AND search_text LIKE ? ESCAPE '\\'`
-        : `WHERE kind = ? AND is_adult = ? AND search_text LIKE ? ESCAPE '\\'`;
-      const params = genre ? [kind, isAdultInt, genre, likePattern] : [kind, isAdultInt, likePattern];
+      const { clauses, params } = buildFacetClauses('');
+      clauses.push(`search_text LIKE ? ESCAPE '\\'`);
+      params.push(likePattern);
+      const where = `WHERE ${clauses.join(' AND ')}`;
       const total = db.prepare(`SELECT COUNT(*) AS c FROM vod_items ${where}`).get(...params).c;
       const rows = db.prepare(`
         SELECT json_payload FROM vod_items ${where}
-        ORDER BY name COLLATE NOCASE ASC, id ASC
+        ORDER BY ${buildOrderSql('', false)}
         LIMIT ? OFFSET ?
       `).all(...params, safeLimit, safeSkip);
       return { total, items: rows.map((r) => JSON.parse(r.json_payload)) };
     }
 
+    // In-memory fallback path (used by tests populating store.movies / store.series directly)
     const idx = this._ensureIndex();
     const kindIdx = idx[kind];
     if (!kindIdx) return { total: 0, items: [] };
 
     const bucket = adult ? kindIdx.adult : kindIdx.regular;
     const baseList = genre ? (bucket.byGenre.get(genre) || []) : bucket.all;
-
-    if (!needle) {
-      return {
-        total: baseList.length,
-        items: baseList.slice(safeSkip, safeSkip + safeLimit)
-      };
-    }
-
     const searchText = kindIdx.searchText;
-    const matched = [];
-    for (const item of baseList) {
-      const hay = searchText.get(item.id) || '';
-      if (hay.includes(needle)) matched.push(item);
+
+    const matched = baseList.filter((item) => {
+      if (normCategory && !(item.canonicalGenres || []).includes(normCategory)) return false;
+      if (normCountry && item.country !== normCountry) return false;
+      if (normLang && String(item.language || '').toLowerCase() !== normLang.toLowerCase()) return false;
+      if (safeYear && item.year !== safeYear) return false;
+      if (!safeYear && safeMinYear && (!item.year || item.year < safeMinYear)) return false;
+      if (!safeYear && safeMaxYear && (!item.year || item.year > safeMaxYear)) return false;
+      if (safeMinRating !== null && (item.rating == null || item.rating < safeMinRating)) return false;
+      if (normQuality) {
+        const qLow = normQuality.toLowerCase();
+        if (qLow === 'hd' || qLow === '1080p+' || qLow === 'hd+') {
+          if (!['4K', '1080p', '720p'].includes(item.quality)) return false;
+        } else if (String(item.quality || '').toLowerCase() !== qLow) {
+          return false;
+        }
+      }
+      if (minAddedEpoch && (!item.addedAt || item.addedAt < minAddedEpoch)) return false;
+      if (needle) {
+        const hay = searchText.get(item.id) || '';
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
+    });
+
+    if (sortNorm === 'popular') {
+      matched.sort((a, b) => (b.popularityScore || 0) - (a.popularityScore || 0) || (b.rating || -1) - (a.rating || -1) || (b.year || 0) - (a.year || 0) || String(a.id).localeCompare(String(b.id)));
+    } else if (sortNorm === 'newest' || sortNorm === 'added') {
+      matched.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0) || (b.year || 0) - (a.year || 0) || (b.popularityScore || 0) - (a.popularityScore || 0));
+    } else if (sortNorm === 'rating') {
+      matched.sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || (b.popularityScore || 0) - (a.popularityScore || 0));
+    } else if (sortNorm === 'year') {
+      matched.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.popularityScore || 0) - (a.popularityScore || 0));
+    } else if (sortNorm === 'alpha') {
+      matched.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
     }
 
     return {
@@ -957,39 +1391,50 @@ export class VodStore {
   }
 
   moviePreview(item) {
+    const cleanGenres = Array.isArray(item.canonicalGenres) && item.canonicalGenres.length > 0 && item.canonicalGenres[0] !== 'General'
+      ? item.canonicalGenres
+      : (item.group ? [item.group] : []);
     const meta = {
       id: item.id,
       type: 'movie',
       name: item.name,
       posterShape: 'poster',
-      genres: item.group ? [item.group] : []
+      genres: cleanGenres
     };
     if (item.poster) meta.poster = item.poster;
     if (item.year) meta.releaseInfo = String(item.year);
+    if (item.rating) meta.imdbRating = String(item.rating);
     return meta;
   }
 
   seriesPreview(item) {
+    const cleanGenres = Array.isArray(item.canonicalGenres) && item.canonicalGenres.length > 0 && item.canonicalGenres[0] !== 'General'
+      ? item.canonicalGenres
+      : (item.group ? [item.group] : []);
     const meta = {
       id: item.id,
       type: 'series',
       name: item.name,
       posterShape: 'poster',
-      genres: item.group ? [item.group] : []
+      genres: cleanGenres
     };
     if (item.poster) meta.poster = item.poster;
     if (item.year) meta.releaseInfo = String(item.year);
+    if (item.rating) meta.imdbRating = String(item.rating);
     return meta;
   }
 
   movieMeta(item) {
+    const cleanGenres = Array.isArray(item.canonicalGenres) && item.canonicalGenres.length > 0 && item.canonicalGenres[0] !== 'General'
+      ? item.canonicalGenres
+      : (item.group ? [item.group] : []);
     const meta = {
       id: item.id,
       type: 'movie',
       name: item.name,
       posterShape: 'poster',
       description: item.description || item.name,
-      genres: item.group ? [item.group] : []
+      genres: cleanGenres
     };
     if (item.poster) meta.poster = item.poster;
     if (item.year) meta.releaseInfo = String(item.year);

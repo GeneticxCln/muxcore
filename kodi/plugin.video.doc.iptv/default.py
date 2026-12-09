@@ -167,17 +167,31 @@ def list_home():
     nsfw_s = surf.get('nsfwSeries', 0)
 
     add_dir(f'Live TV ({live_n:,} channels)', build_plugin_url(action='live_list', page=1), plot='Browse all verified HD Live TV channels')
-    add_dir('Live TV — Genres', build_plugin_url(action='live_genres'), plot='Browse Live TV channels by category')
-    add_dir('Live TV — Search', build_plugin_url(action='live_search'), plot='Search Live TV channels and backup mirrors')
+    add_dir('Live TV — Popular & Reliable', build_plugin_url(action='live_list', sort='popular', page=1), plot='Most watched & multi-mirror HD Live TV channels')
+    add_dir('Live TV — By Country', build_plugin_url(action='live_facets', facet='countries'), plot='Browse Live TV channels by country')
+    add_dir('Live TV — By Language', build_plugin_url(action='live_facets', facet='languages'), plot='Browse Live TV channels by language')
+    add_dir('Live TV — Categories', build_plugin_url(action='live_facets', facet='categories'), plot='Browse Live TV by clean category (Sports, News, Movies...)')
+    add_dir('Live TV — Raw Groups', build_plugin_url(action='live_genres'), plot='Browse Live TV by provider group')
+    add_dir('Live TV — Search', build_plugin_url(action='live_search'), plot='Instant FTS5 search across Live TV channels')
 
     if movies_n > 0 or status is None:
-        add_dir(f'Movies ({movies_n:,})', build_plugin_url(action='vod_list', catalog='movies', page=1), plot='Browse all VOD movies')
-        add_dir('Movies — Genres', build_plugin_url(action='vod_genres', catalog='movies'), plot='Browse VOD movies by genre')
+        add_dir('Movies — Popular', build_plugin_url(action='vod_list', catalog='movies', sort='popular', page=1), plot='Top rated & widely available movies')
+        add_dir('Movies — Recently Added', build_plugin_url(action='vod_list', catalog='movies', sort='newest', page=1), plot='Newest movies added to your portals')
+        add_dir('Movies — By Genre', build_plugin_url(action='vod_facets', catalog='movies', facet='categories'), plot='Browse movies by clean genre')
+        add_dir('Movies — By Country', build_plugin_url(action='vod_facets', catalog='movies', facet='countries'), plot='Browse movies by country')
+        add_dir('Movies — By Language', build_plugin_url(action='vod_facets', catalog='movies', facet='languages'), plot='Browse movies by language')
+        add_dir('Movies — By Year / Decade', build_plugin_url(action='vod_facets', catalog='movies', facet='decades'), plot='Browse movies by release era')
+        add_dir(f'Movies — All ({movies_n:,})', build_plugin_url(action='vod_list', catalog='movies', page=1), plot='Browse all VOD movies A-Z')
         add_dir('Movies — Search', build_plugin_url(action='vod_search', catalog='movies'), plot='Instant FTS5 search across all movies')
 
     if series_n > 0 or status is None:
-        add_dir(f'TV Shows ({series_n:,})', build_plugin_url(action='vod_list', catalog='series', page=1), plot='Browse all TV shows')
-        add_dir('TV Shows — Genres', build_plugin_url(action='vod_genres', catalog='series'), plot='Browse TV shows by genre')
+        add_dir('TV Shows — Popular', build_plugin_url(action='vod_list', catalog='series', sort='popular', page=1), plot='Top rated & widely available TV shows')
+        add_dir('TV Shows — Recently Added', build_plugin_url(action='vod_list', catalog='series', sort='newest', page=1), plot='Newest TV shows added to your portals')
+        add_dir('TV Shows — By Genre', build_plugin_url(action='vod_facets', catalog='series', facet='categories'), plot='Browse TV shows by clean genre')
+        add_dir('TV Shows — By Country', build_plugin_url(action='vod_facets', catalog='series', facet='countries'), plot='Browse TV shows by country')
+        add_dir('TV Shows — By Language', build_plugin_url(action='vod_facets', catalog='series', facet='languages'), plot='Browse TV shows by language')
+        add_dir('TV Shows — By Year / Decade', build_plugin_url(action='vod_facets', catalog='series', facet='decades'), plot='Browse TV shows by release era')
+        add_dir(f'TV Shows — All ({series_n:,})', build_plugin_url(action='vod_list', catalog='series', page=1), plot='Browse all TV shows A-Z')
         add_dir('TV Shows — Search', build_plugin_url(action='vod_search', catalog='series'), plot='Instant FTS5 search across all TV shows')
 
     if show_nsfw():
@@ -210,10 +224,45 @@ def list_live_genres():
     xbmcplugin.endOfDirectory(HANDLE)
 
 
-def list_live_channels(genre='', search='', page=1):
+def list_live_facets(facet='categories'):
+    xbmcplugin.setContent(HANDLE, 'videos')
+    data = api_get('/api/channels', {'page': 1, 'pageSize': 1})
+    if not data:
+        xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+        return
+    facets = data.get('facets') or {}
+    if facet == 'countries':
+        for c in facets.get('countries') or []:
+            code = c.get('code', '')
+            name = c.get('name', code)
+            cnt = c.get('count', 0)
+            add_dir(f'{name} [{code}] ({cnt:,})', build_plugin_url(action='live_list', country=code, sort='popular', page=1))
+    elif facet == 'languages':
+        for l in facets.get('languages') or []:
+            name = l.get('name', '')
+            cnt = l.get('count', 0)
+            add_dir(f'{name} ({cnt:,})', build_plugin_url(action='live_list', language=name, sort='popular', page=1))
+    else:
+        for cat in facets.get('categories') or []:
+            name = cat.get('name', '')
+            cnt = cat.get('count', 0)
+            add_dir(f'{name} ({cnt:,})', build_plugin_url(action='live_list', category=name, sort='popular', page=1))
+    xbmcplugin.endOfDirectory(HANDLE)
+
+
+def list_live_channels(genre='', category='', country='', language='', sort='', search='', page=1):
     xbmcplugin.setContent(HANDLE, 'videos')
     page_size = get_page_size()
-    data = api_get('/api/channels', {'genre': genre, 'search': search, 'page': page, 'pageSize': page_size})
+    data = api_get('/api/channels', {
+        'genre': genre,
+        'category': category,
+        'country': country,
+        'language': language,
+        'sort': sort,
+        'search': search,
+        'page': page,
+        'pageSize': page_size,
+    })
     if not data:
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
         return
@@ -228,10 +277,15 @@ def list_live_channels(genre='', search='', page=1):
         best = streams[0]
         name = ch.get('name') or 'Channel'
         prefix = '★ ' if ch.get('isFavorite') else ''
+        country_tag = f"[{ch.get('country')}] " if ch.get('country') else ''
         res_tag = f" [{ch.get('bestResolution')}]" if ch.get('bestResolution') else ''
-        label = f'{prefix}{name}{res_tag}'
+        label = f'{prefix}{country_tag}{name}{res_tag}'
 
-        meta_bits = [ch.get('group') or 'Live TV']
+        meta_bits = [ch.get('category') or ch.get('group') or 'Live TV']
+        if ch.get('countryName'):
+            meta_bits.append(ch['countryName'])
+        if ch.get('language'):
+            meta_bits.append(ch['language'])
         if ch.get('bestResolution'):
             meta_bits.append(ch['bestResolution'])
         if ch.get('bestVideoCodec'):
@@ -245,7 +299,7 @@ def list_live_channels(genre='', search='', page=1):
         logo = ch.get('logo') or ADDON_ICON
         li.setArt({'icon': logo, 'thumb': logo, 'poster': logo, 'fanart': ADDON_FANART})
         li.setProperty('IsPlayable', 'true')
-        set_video_meta(li, name, plot=plot, genres=[ch.get('group') or 'Live TV'], media_type='video')
+        set_video_meta(li, name, plot=plot, genres=[ch.get('category') or ch.get('group') or 'Live TV'], media_type='video')
 
         ctx = [
             ('Check Live EPG (Now / Next)', f"RunPlugin({build_plugin_url(action='show_epg', channel_id=ch['id'], title=name)})"),
@@ -261,7 +315,16 @@ def list_live_channels(genre='', search='', page=1):
         next_page = page + 1
         add_dir(
             f'Next Page ({next_page}) — {total:,} total →',
-            build_plugin_url(action='live_list', genre=genre, search=search, page=next_page),
+            build_plugin_url(
+                action='live_list',
+                genre=genre,
+                category=category,
+                country=country,
+                language=language,
+                sort=sort,
+                search=search,
+                page=next_page,
+            ),
         )
 
     xbmcplugin.endOfDirectory(HANDLE)
@@ -335,13 +398,60 @@ def list_vod_genres(catalog):
     xbmcplugin.endOfDirectory(HANDLE)
 
 
-def list_vod_items(catalog, genre='', search='', page=1):
+def list_vod_facets(catalog, facet='categories'):
+    xbmcplugin.setContent(HANDLE, 'videos')
+    data = api_get('/api/vod/browse', {'catalog': catalog, 'page': 1, 'pageSize': 1})
+    if not data:
+        xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+        return
+    facets = data.get('facets') or {}
+    if facet == 'countries':
+        for c in facets.get('countries') or []:
+            code = c.get('code', '')
+            name = c.get('name', code)
+            cnt = c.get('count', 0)
+            add_dir(f'{name} [{code}] ({cnt:,})', build_plugin_url(action='vod_list', catalog=catalog, country=code, sort='popular', page=1))
+    elif facet == 'languages':
+        for l in facets.get('languages') or []:
+            name = l.get('name', '')
+            cnt = l.get('count', 0)
+            add_dir(f'{name} ({cnt:,})', build_plugin_url(action='vod_list', catalog=catalog, language=name, sort='popular', page=1))
+    elif facet == 'decades':
+        for d in facets.get('decades') or []:
+            label = d.get('label', '')
+            cnt = d.get('count', 0)
+            add_dir(
+                f'{label} ({cnt:,})',
+                build_plugin_url(
+                    action='vod_list',
+                    catalog=catalog,
+                    minYear=d.get('minYear', ''),
+                    maxYear=d.get('maxYear', ''),
+                    sort='popular',
+                    page=1,
+                ),
+            )
+    else:
+        for cat in facets.get('categories') or []:
+            name = cat.get('name', '')
+            cnt = cat.get('count', 0)
+            add_dir(f'{name} ({cnt:,})', build_plugin_url(action='vod_list', catalog=catalog, category=name, sort='popular', page=1))
+    xbmcplugin.endOfDirectory(HANDLE)
+
+
+def list_vod_items(catalog, genre='', category='', country='', language='', min_year='', max_year='', sort='', search='', page=1):
     is_series = 'series' in catalog
     xbmcplugin.setContent(HANDLE, 'tvshows' if is_series else 'movies')
     page_size = get_page_size()
     data = api_get('/api/vod/browse', {
         'catalog': catalog,
         'genre': genre,
+        'category': category,
+        'country': country,
+        'language': language,
+        'minYear': min_year,
+        'maxYear': max_year,
+        'sort': sort,
         'search': search,
         'page': page,
         'pageSize': page_size,
@@ -358,7 +468,19 @@ def list_vod_items(catalog, genre='', search='', page=1):
         year = item.get('year')
         rating = item.get('rating')
         group = item.get('group') or ''
+        genres_list = item.get('genres') or ([group] if group else None)
         poster = item.get('poster') or ADDON_ICON
+
+        bits = []
+        if item.get('quality'):
+            bits.append(item['quality'])
+        if item.get('language'):
+            bits.append(item['language'])
+        if item.get('countryName'):
+            bits.append(item['countryName'])
+        if genres_list:
+            bits.append(', '.join(genres_list[:2]))
+        plot = ' • '.join(bits) if bits else group
 
         label = f'{name} ({year})' if year and str(year) not in name else name
         li = xbmcgui.ListItem(label=label)
@@ -366,10 +488,10 @@ def list_vod_items(catalog, genre='', search='', page=1):
         set_video_meta(
             li,
             name,
-            plot=group,
+            plot=plot,
             year=year,
             rating=rating,
-            genres=[group] if group else None,
+            genres=genres_list,
             media_type='tvshow' if is_series else 'movie',
         )
 
@@ -385,7 +507,19 @@ def list_vod_items(catalog, genre='', search='', page=1):
         next_page = page + 1
         add_dir(
             f'Next Page ({next_page}) — {total:,} total →',
-            build_plugin_url(action='vod_list', catalog=catalog, genre=genre, search=search, page=next_page),
+            build_plugin_url(
+                action='vod_list',
+                catalog=catalog,
+                genre=genre,
+                category=category,
+                country=country,
+                language=language,
+                minYear=min_year,
+                maxYear=max_year,
+                sort=sort,
+                search=search,
+                page=next_page,
+            ),
         )
 
     xbmcplugin.endOfDirectory(HANDLE)
@@ -514,9 +648,15 @@ def router():
         ADDON.openSettings()
     elif action == 'live_genres':
         list_live_genres()
+    elif action == 'live_facets':
+        list_live_facets(params.get('facet', 'categories'))
     elif action == 'live_list':
         list_live_channels(
             genre=params.get('genre', ''),
+            category=params.get('category', ''),
+            country=params.get('country', ''),
+            language=params.get('language', ''),
+            sort=params.get('sort', ''),
             search=params.get('search', ''),
             page=max(1, int(params.get('page', '1'))),
         )
@@ -532,10 +672,18 @@ def router():
         pick_live_mirror(params.get('channel_id', ''), params.get('title', ''))
     elif action == 'vod_genres':
         list_vod_genres(params.get('catalog', 'movies'))
+    elif action == 'vod_facets':
+        list_vod_facets(params.get('catalog', 'movies'), params.get('facet', 'categories'))
     elif action == 'vod_list':
         list_vod_items(
             catalog=params.get('catalog', 'movies'),
             genre=params.get('genre', ''),
+            category=params.get('category', ''),
+            country=params.get('country', ''),
+            language=params.get('language', ''),
+            min_year=params.get('minYear', ''),
+            max_year=params.get('maxYear', ''),
+            sort=params.get('sort', ''),
             search=params.get('search', ''),
             page=max(1, int(params.get('page', '1'))),
         )

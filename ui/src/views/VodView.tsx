@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Film, Play, Search, Tv, X } from 'lucide-react';
-import type { StatusResponse, VodItem } from '../types';
+import { Clock, Film, Flame, Play, Search, Sparkles, Star, Tv, X } from 'lucide-react';
+import type { StatusResponse, VodFacets, VodItem } from '../types';
 import { apiFetch, fmtNum } from '../lib/api';
 import { clearRecentWatches, useRecentWatches } from '../lib/preferences';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
@@ -15,7 +15,8 @@ interface VodViewProps {
 }
 
 type CatalogKey = 'movies' | 'series' | 'nsfw_movies' | 'nsfw_series';
-type SortKey = 'default' | 'rating' | 'year' | 'alpha';
+type SortKey = 'popular' | 'newest' | 'rating' | 'year' | 'alpha' | 'default';
+type PresetKey = 'all' | 'popular' | 'newest' | 'new_releases' | 'top_rated' | 'uhd';
 
 interface SeriesEpisode {
   id: string;
@@ -36,8 +37,16 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
   const [catalog, setCatalog] = useState<CatalogKey>('movies');
   const [items, setItems] = useState<VodItem[]>([]);
   const [genres, setGenres] = useState<string[]>([]);
+  const [facets, setFacets] = useState<VodFacets | null>(null);
+  const [preset, setPreset] = useState<PresetKey>('popular');
+  const [category, setCategory] = useState('');
   const [genre, setGenre] = useState('');
-  const [sortBy, setSortBy] = useState<SortKey>('default');
+  const [country, setCountry] = useState('');
+  const [language, setLanguage] = useState('');
+  const [decadeId, setDecadeId] = useState('');
+  const [minRating, setMinRating] = useState('');
+  const [quality, setQuality] = useState('');
+  const [sortBy, setSortBy] = useState<SortKey>('popular');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -51,6 +60,62 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
   const loadReqIdRef = useRef(0);
   const recentAll = useRecentWatches();
   const recentVod = useMemo(() => recentAll.filter((r) => r.kind === 'movie' || r.kind === 'episode').slice(0, 8), [recentAll]);
+
+  const selectedDecade = useMemo(
+    () => (facets?.decades || []).find((d) => d.id === decadeId) || null,
+    [facets, decadeId]
+  );
+
+  const resetFilters = useCallback(() => {
+    setPreset('popular');
+    setCategory('');
+    setGenre('');
+    setCountry('');
+    setLanguage('');
+    setDecadeId('');
+    setMinRating('');
+    setQuality('');
+    setSortBy('popular');
+    setSearch('');
+    setDebouncedSearch('');
+    setPage(1);
+  }, []);
+
+  const applyPreset = (next: PresetKey) => {
+    setPreset(next);
+    setPage(1);
+    if (next === 'all') {
+      setSortBy('default');
+      setDecadeId('');
+      setMinRating('');
+      setQuality('');
+    } else if (next === 'popular') {
+      setSortBy('popular');
+      setDecadeId('');
+      setMinRating('');
+      setQuality('');
+    } else if (next === 'newest') {
+      setSortBy('newest');
+      setDecadeId('');
+      setMinRating('');
+      setQuality('');
+    } else if (next === 'new_releases') {
+      setSortBy('year');
+      setDecadeId('new');
+      setMinRating('');
+      setQuality('');
+    } else if (next === 'top_rated') {
+      setSortBy('rating');
+      setDecadeId('');
+      setMinRating('7.5');
+      setQuality('');
+    } else if (next === 'uhd') {
+      setSortBy('popular');
+      setDecadeId('');
+      setMinRating('');
+      setQuality('4K');
+    }
+  };
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -79,24 +144,39 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
         page: String(page),
         pageSize: String(pageSize)
       });
+      if (sortBy && sortBy !== 'default') qs.set('sort', sortBy);
+      if (category) qs.set('category', category);
       if (genre) qs.set('genre', genre);
+      if (country) qs.set('country', country);
+      if (language) qs.set('language', language);
+      if (selectedDecade) {
+        qs.set('minYear', String(selectedDecade.minYear));
+        qs.set('maxYear', String(selectedDecade.maxYear));
+      } else if (decadeId === 'new') {
+        const curY = new Date().getFullYear();
+        qs.set('minYear', String(curY - 1));
+      }
+      if (minRating) qs.set('minRating', minRating);
+      if (quality) qs.set('quality', quality);
       if (debouncedSearch) qs.set('search', debouncedSearch);
       const data = await apiFetch<{
         items: VodItem[];
         total: number;
         genres: string[];
+        facets?: VodFacets;
       }>(`/api/vod/browse?${qs.toString()}`);
       if (loadReqIdRef.current !== reqId) return;
       setItems(data.items || []);
       setTotal(data.total || 0);
       setGenres(data.genres || []);
+      if (data.facets) setFacets(data.facets);
     } catch (err) {
       if (loadReqIdRef.current !== reqId) return;
       onToast((err as Error).message, 'bad');
     } finally {
       if (loadReqIdRef.current === reqId) setLoading(false);
     }
-  }, [catalog, genre, debouncedSearch, page, pageSize, onToast]);
+  }, [catalog, sortBy, category, genre, country, language, selectedDecade, decadeId, minRating, quality, debouncedSearch, page, pageSize, onToast]);
 
   useEffect(() => {
     load();
@@ -144,18 +224,9 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
     onClearInitialSeries?.();
   }, [initialSeries, openSeries, onClearInitialSeries]);
 
-  const displayItems = useMemo(() => {
-    if (sortBy === 'default') return items;
-    const copy = [...items];
-    if (sortBy === 'rating') {
-      copy.sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0));
-    } else if (sortBy === 'year') {
-      copy.sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
-    } else if (sortBy === 'alpha') {
-      copy.sort((a, b) => a.name.localeCompare(b.name));
-    }
-    return copy;
-  }, [items, sortBy]);
+  const displayItems = items;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const hasActiveFacets = Boolean(category || genre || country || language || decadeId || minRating || quality || debouncedSearch);
 
   const seasonsList = useMemo(() => {
     const vids = seriesModal?.meta?.videos || [];
@@ -222,69 +293,225 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
         </section>
       )}
 
-      {/* Sub-tabs + Search + Sort */}
-      <div className="oled-card flex flex-wrap items-center gap-2.5 rounded-xl p-3">
-        <div className="flex items-center gap-1 rounded-lg bg-black p-1 border border-white/[0.08]">
-          {tabs.map((t) => (
+      {/* Sub-tabs + Search + Sort + Discovery Presets & Facets */}
+      <div className="oled-card space-y-2.5 rounded-xl p-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1 rounded-lg bg-black p-1 border border-white/[0.08]">
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                onClick={() => {
+                  setCatalog(t.key);
+                  setCategory('');
+                  setGenre('');
+                  setCountry('');
+                  setLanguage('');
+                  setDecadeId('');
+                  setMinRating('');
+                  setQuality('');
+                  setPage(1);
+                }}
+                className={`rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                  catalog === t.key ? 'bg-sky-500 text-black' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                totalCatalogCount > 0
+                  ? `Instant FTS5 search across ${fmtNum(totalCatalogCount)} titles…`
+                  : 'Instant FTS5 search across VOD catalog…'
+              }
+              className="w-full rounded-lg border border-white/[0.08] bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:border-sky-500/60 outline-none"
+            />
+          </div>
+
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value as SortKey);
+              setPreset('all');
+              setPage(1);
+            }}
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
+            aria-label="Sort VOD items"
+          >
+            <option value="popular">Sort: Popular</option>
+            <option value="newest">Sort: Recently Added</option>
+            <option value="rating">Sort: Top Rated</option>
+            <option value="year">Sort: Newest Year</option>
+            <option value="alpha">Sort: A–Z</option>
+            <option value="default">Sort: Default</option>
+          </select>
+
+          <span className="ml-auto text-xs font-mono text-zinc-500">{fmtNum(total)} titles</span>
+        </div>
+
+        {/* Discovery Presets Row */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { key: 'popular' as PresetKey, label: 'Popular', icon: Flame },
+            { key: 'newest' as PresetKey, label: 'Recently Added', icon: Sparkles },
+            { key: 'new_releases' as PresetKey, label: 'New Releases', icon: null },
+            { key: 'top_rated' as PresetKey, label: 'Top Rated 7.5+', icon: Star },
+            { key: 'uhd' as PresetKey, label: '4K UHD', icon: null },
+            { key: 'all' as PresetKey, label: 'All A–Z', icon: null }
+          ].map((p) => {
+            const Icon = p.icon;
+            const active = preset === p.key;
+            return (
+              <button
+                key={p.key}
+                onClick={() => applyPreset(p.key)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                  active
+                    ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                    : 'border-white/[0.08] bg-black text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {Icon && <Icon className="w-3 h-3" />}
+                {p.label}
+              </button>
+            );
+          })}
+
+          {hasActiveFacets && (
             <button
-              key={t.key}
-              onClick={() => {
-                setCatalog(t.key);
-                setGenre('');
-                setPage(1);
-              }}
-              className={`rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer ${
-                catalog === t.key ? 'bg-sky-500 text-black' : 'text-zinc-400 hover:text-zinc-200'
-              }`}
+              onClick={resetFilters}
+              className="ml-auto inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20 cursor-pointer"
             >
-              {t.label}
+              <X className="w-3 h-3" /> Clear Filters
             </button>
-          ))}
+          )}
         </div>
 
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={
-              totalCatalogCount > 0
-                ? `Instant FTS5 search across ${fmtNum(totalCatalogCount)} titles…`
-                : 'Instant FTS5 search across VOD catalog…'
-            }
-            className="w-full rounded-lg border border-white/[0.08] bg-black pl-9 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:border-sky-500/60 outline-none"
-          />
+        {/* Facet Filter Bar */}
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <select
+            value={category}
+            onChange={(e) => {
+              setCategory(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter VOD by Genre"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[180px]"
+          >
+            <option value="">Genre ({facets?.categories?.length || 0})</option>
+            {(facets?.categories || []).map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name} ({fmtNum(c.count)})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={country}
+            onChange={(e) => {
+              setCountry(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter VOD by Country"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[190px]"
+          >
+            <option value="">Country ({facets?.countries?.length || 0})</option>
+            {(facets?.countries || []).map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.flag ? `${c.flag} ` : ''}{c.name} ({fmtNum(c.count)})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={language}
+            onChange={(e) => {
+              setLanguage(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter VOD by Language"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[180px]"
+          >
+            <option value="">Language ({facets?.languages?.length || 0})</option>
+            {(facets?.languages || []).map((l) => (
+              <option key={l.name} value={l.name}>
+                {l.name} ({fmtNum(l.count)})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={decadeId}
+            onChange={(e) => {
+              setDecadeId(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter VOD by Year or Decade"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[160px]"
+          >
+            <option value="">Any Year</option>
+            {(facets?.decades || []).map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.label} ({fmtNum(d.count)})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={minRating}
+            onChange={(e) => {
+              setMinRating(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter VOD by Minimum Rating"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
+          >
+            <option value="">Any Rating</option>
+            <option value="8">★ 8.0+</option>
+            <option value="7.5">★ 7.5+</option>
+            <option value="7">★ 7.0+</option>
+            <option value="6">★ 6.0+</option>
+          </select>
+
+          <select
+            value={quality}
+            onChange={(e) => {
+              setQuality(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter VOD by Quality"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
+          >
+            <option value="">Any Quality</option>
+            <option value="4K">4K UHD</option>
+            <option value="1080p">1080p FHD</option>
+            <option value="720p">720p HD</option>
+            <option value="SD">SD</option>
+          </select>
+
+          <select
+            value={genre}
+            onChange={(e) => {
+              setGenre(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter VOD by Provider Group"
+            className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-400 outline-none max-w-[190px]"
+          >
+            <option value="">All Provider Groups ({genres.length})</option>
+            {genres.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
         </div>
-
-        <select
-          value={genre}
-          onChange={(e) => {
-            setGenre(e.target.value);
-            setPage(1);
-          }}
-          className="rounded-lg border border-white/[0.08] bg-black px-3 py-1.5 text-xs text-zinc-200 outline-none max-w-[200px]"
-        >
-          <option value="">All Genres ({genres.length})</option>
-          {genres.map((g) => (
-            <option key={g} value={g}>
-              {g}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as SortKey)}
-          className="rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
-          aria-label="Sort VOD items"
-        >
-          <option value="default">Sort: Default</option>
-          <option value="rating">Sort: Rating</option>
-          <option value="year">Sort: Year</option>
-          <option value="alpha">Sort: A–Z</option>
-        </select>
-
-        <span className="ml-auto text-xs font-mono text-zinc-500">{fmtNum(total)} titles</span>
       </div>
 
       {/* Poster Grid */}
@@ -334,6 +561,24 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
                       ★ {Number(item.rating).toFixed(1)}
                     </span>
                   )}
+                  <div className="absolute top-2 left-2 flex flex-col gap-1">
+                    {item.quality && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold border ${
+                          item.quality === '4K'
+                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                            : 'bg-sky-500/20 border-sky-400/35 text-sky-200'
+                        }`}
+                      >
+                        {item.quality}
+                      </span>
+                    )}
+                    {item.addedAt && nowSec - item.addedAt <= 14 * 86400 && (
+                      <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[9px] font-mono font-semibold text-emerald-200">
+                        NEW
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex flex-1 flex-col justify-between p-2.5">
@@ -341,9 +586,29 @@ export function VodView({ status, initialSeries, onClearInitialSeries, onPreview
                     <h3 className="text-xs font-semibold text-zinc-100 line-clamp-2 leading-snug" title={item.name}>
                       {item.name}
                     </h3>
-                    <div className="mt-1 text-[10px] text-zinc-500 truncate">
-                      {item.group} {item.year ? `· ${item.year}` : ''}
+                    <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-zinc-500">
+                      {item.year && <span className="font-mono text-zinc-300">{item.year}</span>}
+                      {item.primaryGenre && item.primaryGenre !== 'General' && (
+                        <span className="truncate text-zinc-400">· {item.primaryGenre}</span>
+                      )}
+                      {(!item.primaryGenre || item.primaryGenre === 'General') && item.group && (
+                        <span className="truncate">{item.group}</span>
+                      )}
                     </div>
+                    {(item.country || item.language) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {item.country && (
+                          <span className="rounded bg-zinc-900 border border-white/[0.08] px-1.5 py-0.5 text-[9px] font-mono text-zinc-300">
+                            {item.countryFlag ? `${item.countryFlag} ` : ''}{item.country}
+                          </span>
+                        )}
+                        {item.language && (
+                          <span className="rounded bg-zinc-900 border border-white/[0.08] px-1.5 py-0.5 text-[9px] text-zinc-400 truncate max-w-[90px]">
+                            {item.language}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {item.kind === 'movie' ? (

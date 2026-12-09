@@ -46,6 +46,8 @@ export function deduplicateEntries(entries) {
       if (!existing.rawTvgName && item.rawTvgName) existing.rawTvgName = item.rawTvgName;
       if (!existing.rawLogo && item.rawLogo) existing.rawLogo = item.rawLogo;
       if (!existing.rawGroup && item.rawGroup) existing.rawGroup = item.rawGroup;
+      if (!existing.rawCountry && item.rawCountry) existing.rawCountry = item.rawCountry;
+      if (!existing.rawLanguage && item.rawLanguage) existing.rawLanguage = item.rawLanguage;
       if (item.headers && typeof item.headers === 'object') {
         existing.headers = existing.headers
           ? { ...item.headers, ...existing.headers }

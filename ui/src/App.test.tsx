@@ -7,6 +7,8 @@ import { confirmAction } from './components/ConfirmModal';
 import { HlsPreviewModal, type PreviewTarget } from './components/HlsPreviewModal';
 import { SettingsView } from './views/SettingsView';
 import { GuideView } from './views/GuideView';
+import { VodView } from './views/VodView';
+import { LiveTvView } from './views/LiveTvView';
 import { apiFetch } from './lib/api';
 
 const apiState = vi.hoisted(() => ({
@@ -26,9 +28,69 @@ vi.mock('./lib/api', async (importOriginal) => {
         throw Object.assign(new Error('Unauthorized'), { status: 401 });
       }
       if (path.startsWith('/api/channels')) {
-        return { items: [], total: 0, genres: [], groups: [] };
+        return {
+          items: [
+            {
+              id: 'ch_us_espn',
+              name: 'US | ESPN 4K',
+              group: 'US | SPORTS',
+              category: 'Sports',
+              country: 'US',
+              countryName: 'United States',
+              countryFlag: '🇺🇸',
+              language: 'English',
+              bestSourceId: 101,
+              bestResolution: '3840x2160',
+              streamCount: 2,
+              streams: []
+            }
+          ],
+          total: 1,
+          genres: ['US | SPORTS'],
+          groups: [],
+          facets: {
+            countries: [{ code: 'US', name: 'United States', flag: '🇺🇸', count: 1 }],
+            languages: [{ name: 'English', count: 1 }],
+            categories: [{ name: 'Sports', count: 1 }],
+            qualities: { '4k': 1, '1080p': 1, '720p': 1 }
+          }
+        };
       }
-      if (path.startsWith('/api/vod/browse') || path.startsWith('/api/epg/search')) {
+      if (path.startsWith('/api/vod/browse')) {
+        return {
+          items: [
+            {
+              id: 'docvod_1',
+              kind: 'movie',
+              name: 'Neon Runner 4K',
+              group: '|EN| SCI-FI',
+              poster: null,
+              year: 2025,
+              rating: 8.6,
+              isAdult: false,
+              country: 'US',
+              countryName: 'United States',
+              countryFlag: '🇺🇸',
+              language: 'English',
+              genres: ['Sci-Fi', 'Action'],
+              primaryGenre: 'Sci-Fi',
+              quality: '4K',
+              addedAt: Math.floor(Date.now() / 1000) - 3600
+            }
+          ],
+          total: 1,
+          genres: ['|EN| SCI-FI'],
+          facets: {
+            countries: [{ code: 'US', name: 'United States', flag: '🇺🇸', count: 1 }],
+            languages: [{ name: 'English', count: 1 }],
+            categories: [{ name: 'Sci-Fi', count: 1 }],
+            qualities: [{ name: '4K', count: 1 }],
+            decades: [{ id: 'new', label: '2025–2026', minYear: 2025, maxYear: 2028, count: 1 }],
+            groups: []
+          }
+        };
+      }
+      if (path.startsWith('/api/epg/search')) {
         return { items: [] };
       }
       if (path === '/api/settings') {
@@ -412,5 +474,53 @@ describe('dialog layering', () => {
     expect(screen.getByRole('button', { name: /Update Desktop to v2\.4\.4/i })).toBeTruthy();
     expect(screen.queryByText('Up to Date')).toBeNull();
     expect(screen.getByText(/sudo pacman -U/i)).toBeTruthy();
+  });
+
+  it('VodView sends server-side sort & facet params and renders quality/country/NEW badges', async () => {
+    await act(async () => {
+      render(<VodView onPreview={vi.fn()} onToast={vi.fn()} />);
+    });
+
+    expect(screen.getAllByText('Neon Runner 4K').length).toBeGreaterThan(0);
+    expect(screen.getByText('4K')).toBeTruthy();
+    expect(screen.getByText('NEW')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Filter VOD by Country'), { target: { value: 'US' } });
+      fireEvent.change(screen.getByLabelText('Filter VOD by Genre'), { target: { value: 'Sci-Fi' } });
+      fireEvent.change(screen.getByLabelText('Sort VOD items'), { target: { value: 'newest' } });
+    });
+
+    const mockedFetch = vi.mocked(apiFetch);
+    const lastVodUrl = [...mockedFetch.mock.calls]
+      .map(([p]) => String(p))
+      .reverse()
+      .find((p) => p.startsWith('/api/vod/browse'));
+    expect(lastVodUrl).toContain('country=US');
+    expect(lastVodUrl).toContain('category=Sci-Fi');
+    expect(lastVodUrl).toContain('sort=newest');
+  });
+
+  it('LiveTvView sends country, language, category & sort params and shows country badge', async () => {
+    await act(async () => {
+      render(<LiveTvView onPreview={vi.fn()} onToast={vi.fn()} />);
+    });
+
+    expect(screen.getByText(/🇺🇸\s*US/)).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Filter Live TV by Country'), { target: { value: 'US' } });
+      fireEvent.change(screen.getByLabelText('Filter Live TV by Category'), { target: { value: 'Sports' } });
+      fireEvent.change(screen.getByLabelText('Sort Live TV channels'), { target: { value: 'popular' } });
+    });
+
+    const mockedFetch = vi.mocked(apiFetch);
+    const lastChUrl = [...mockedFetch.mock.calls]
+      .map(([p]) => String(p))
+      .reverse()
+      .find((p) => p.startsWith('/api/channels'));
+    expect(lastChUrl).toContain('country=US');
+    expect(lastChUrl).toContain('category=Sports');
+    expect(lastChUrl).toContain('sort=popular');
   });
 });

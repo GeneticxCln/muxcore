@@ -388,11 +388,54 @@ export interface ChannelStream {
   playableVerifiedAt?: string | null;
 }
 
+export interface CountryFacet {
+  code: string;
+  name: string;
+  flag: string;
+  count: number;
+}
+
+export interface NamedFacet {
+  name: string;
+  count: number;
+}
+
+export interface DecadeFacet {
+  id: string;
+  label: string;
+  minYear: number;
+  maxYear: number;
+  count: number;
+}
+
+export interface ChannelFacets {
+  countries: CountryFacet[];
+  languages: NamedFacet[];
+  categories: NamedFacet[];
+  qualities: { '4k': number; '1080p': number; '720p': number };
+}
+
+export interface VodFacets {
+  countries: CountryFacet[];
+  languages: NamedFacet[];
+  categories: NamedFacet[];
+  qualities: NamedFacet[];
+  decades: DecadeFacet[];
+  groups: Array<{ genre: string; count: number }>;
+}
+
 export interface ChannelItem {
   id: string;
   name: string;
   group?: string;
   genre?: string;
+  category?: string;
+  country?: string | null;
+  countryName?: string | null;
+  countryFlag?: string | null;
+  language?: string | null;
+  createdAt?: string | null;
+  playCount?: number;
   logo?: string | null;
   epgTvgId?: string | null;
   userEdited?: boolean;
@@ -428,6 +471,16 @@ export interface VodItem {
   year: string | number | null;
   rating: string | number | null;
   isAdult: boolean;
+  country?: string | null;
+  countryName?: string | null;
+  countryFlag?: string | null;
+  language?: string | null;
+  genres?: string[];
+  primaryGenre?: string | null;
+  quality?: string | null;
+  addedAt?: number | null;
+  mirrorCount?: number;
+  popularityScore?: number | null;
 }
 
 export interface SourceItem {

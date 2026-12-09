@@ -2,6 +2,20 @@
 
 All notable changes to this project.
 
+## [2.5.0] — 2026-12-09
+
+### Added
+
+- **Shared Metadata & Taxonomy Engine (`src/metadata/classifier.js`):** Deterministic extraction of canonical Country (ISO-2 + name + flag), Language, Canonical Genre / Category (with multilingual provider label normalization), Quality (`4K`, `1080p`, `720p`, `SD`), normalized `addedAt` Unix epoch, release Year, and Popularity Score across both Live TV and VOD.
+- **Live TV FTS5 & Facet Indexing (`src/parsers/m3uParser.js`, `src/db/database.js`, `src/db/repository.js`):** Preserves `tvg-country` and `tvg-language`, adds indexed `country`, `language`, `category`, and O(log N) rowid-backed `channels_fts` (with automatic backfill on startup), plus server-side filtering (`country`, `language`, `category`, `quality`), server-side sorting (`popular`, `quality`, `latency`, `newest`, `alpha`), and `getChannelFacets()`.
+- **VOD SQLite v3 Multi-Genre & Server-Side Sorting (`src/vod/vodStore.js`, `scripts/import-vod.js`):** Auto-upgrades `vod-index.sqlite` to schema v3 with `vod_item_genres` (multi-genre support) and composite indexes on `popularity_score`, `added_at`, `rating`, `year`, `country`, `language`, and `quality`; enables sub-10ms server-side sorting (`popular`, `newest`, `rating`, `year`, `alpha`) combinable with FTS5 search and multi-facet filtering.
+- **Curated Stremio & Kodi Catalogs (`src/server/stremioRoutes.js`, `kodi/plugin.video.doc.iptv/default.py`):** Exposes 15 Stremio catalogs (`Popular`, `New & Recently Added`, `By Country`, `By Language` for Movies, TV Shows, and Live TV + `imdbRating` on previews) and adds matching browse menus to the Kodi add-on (`v1.2.0`).
+- **Control Center Discovery UI (`ui/src/views/VodView.tsx`, `LiveTvView.tsx`, `GuideView.tsx`):** Replaces single-page JS sorting with true server-side sorting, adds quick discovery presets (`Popular`, `Recently Added`, `New Releases`, `Top Rated 7.5+`, `4K UHD`), live-count facet dropdowns (`Genre`, `Country`, `Language`, `Year / Decade`, `Min Rating`, `Quality`), Clear Filters, and Country/Language/`4K`/`NEW` badges.
+
+### Tests
+
+- Added 5 backend integration tests in `test/indexingAndOrganization.test.js` (133 total backend tests across 24 files) and 2 UI interaction tests in `ui/src/App.test.tsx` (18 total UI tests — 151 total automated tests).
+
 ## [2.4.4] — 2026-12-09
 
 ### Fixed

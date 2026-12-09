@@ -26,7 +26,7 @@ import {
   Tv,
   X
 } from 'lucide-react';
-import type { ChannelItem, EpgSlot, GroupStat } from '../types';
+import type { ChannelFacets, ChannelItem, EpgSlot, GroupStat } from '../types';
 import {
   apiFetch,
   avatarGradient,
@@ -70,9 +70,15 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [items, setItems] = useState<ChannelItem[]>([]);
   const [genres, setGenres] = useState<string[]>([]);
   const [groups, setGroups] = useState<GroupStat[]>([]);
+  const [facets, setFacets] = useState<ChannelFacets | null>(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [genre, setGenre] = useState('');
+  const [category, setCategory] = useState('');
+  const [country, setCountry] = useState('');
+  const [language, setLanguage] = useState('');
+  const [quality, setQuality] = useState('');
+  const [sortBy, setSortBy] = useState<'default' | 'popular' | 'quality' | 'latency' | 'newest' | 'alpha'>('default');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [includeHidden, setIncludeHidden] = useState(false);
@@ -223,6 +229,11 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
         pageSize: String(pageSize)
       });
       if (genre) qs.set('genre', genre);
+      if (category) qs.set('category', category);
+      if (country) qs.set('country', country);
+      if (language) qs.set('language', language);
+      if (quality) qs.set('quality', quality);
+      if (sortBy && sortBy !== 'default') qs.set('sort', sortBy);
       if (debouncedSearch) qs.set('search', debouncedSearch);
       if (includeHidden) qs.set('includeHidden', '1');
       if (favoritesOnly) qs.set('favoritesOnly', '1');
@@ -234,12 +245,14 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
         total: number;
         genres: string[];
         groups: GroupStat[];
+        facets?: ChannelFacets;
       }>(`/api/channels?${qs.toString()}`);
       if (loadReqIdRef.current !== reqId) return;
       setItems(data.items || []);
       setTotal(data.total || 0);
       setGenres(data.genres || []);
       setGroups(data.groups || []);
+      if (data.facets) setFacets(data.facets);
       setSelectedIds(new Set());
     } catch (err) {
       if (loadReqIdRef.current !== reqId) return;
@@ -247,7 +260,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
     } finally {
       if (loadReqIdRef.current === reqId) setLoading(false);
     }
-  }, [page, pageSize, genre, debouncedSearch, includeHidden, favoritesOnly, hdOnly, multiMirrorOnly, hasEpgOnly, onToast]);
+  }, [page, pageSize, genre, category, country, language, quality, sortBy, debouncedSearch, includeHidden, favoritesOnly, hdOnly, multiMirrorOnly, hasEpgOnly, onToast]);
 
   useEffect(() => {
     load();
@@ -594,14 +607,100 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
           </div>
 
           <select
+            value={category}
+            onChange={(e) => {
+              setCategory(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter Live TV by Category"
+            className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[170px]"
+          >
+            <option value="">Category ({facets?.categories?.length || 0})</option>
+            {(facets?.categories || []).map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name} ({fmtNum(c.count)})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={country}
+            onChange={(e) => {
+              setCountry(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter Live TV by Country"
+            className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[180px]"
+          >
+            <option value="">Country ({facets?.countries?.length || 0})</option>
+            {(facets?.countries || []).map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.flag ? `${c.flag} ` : ''}{c.name} ({fmtNum(c.count)})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={language}
+            onChange={(e) => {
+              setLanguage(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter Live TV by Language"
+            className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none max-w-[170px]"
+          >
+            <option value="">Language ({facets?.languages?.length || 0})</option>
+            {(facets?.languages || []).map((l) => (
+              <option key={l.name} value={l.name}>
+                {l.name} ({fmtNum(l.count)})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={quality}
+            onChange={(e) => {
+              setQuality(e.target.value);
+              if (e.target.value) setHdOnly(false);
+              setPage(1);
+            }}
+            aria-label="Filter Live TV by Quality"
+            className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
+          >
+            <option value="">Any Quality</option>
+            <option value="4k">4K UHD ({facets?.qualities?.['4k'] ?? 0})</option>
+            <option value="1080p">1080p+ ({facets?.qualities?.['1080p'] ?? 0})</option>
+            <option value="720p">720p+ ({facets?.qualities?.['720p'] ?? 0})</option>
+            <option value="sd">SD</option>
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => {
+              setSortBy(e.target.value as 'default' | 'popular' | 'quality' | 'latency' | 'newest' | 'alpha');
+              setPage(1);
+            }}
+            aria-label="Sort Live TV channels"
+            className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
+          >
+            <option value="default">Sort: Recommended</option>
+            <option value="popular">Sort: Popular &amp; Mirrors</option>
+            <option value="quality">Sort: Highest Quality</option>
+            <option value="latency">Sort: Lowest Latency</option>
+            <option value="newest">Sort: Recently Added</option>
+            <option value="alpha">Sort: A–Z</option>
+          </select>
+
+          <select
             value={genre}
             onChange={(e) => {
               setGenre(e.target.value);
               setPage(1);
             }}
-            className="rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs text-zinc-200 outline-none max-w-[200px]"
+            aria-label="Filter Live TV by Provider Group"
+            className="rounded-lg border border-zinc-800 bg-black px-2.5 py-1.5 text-xs text-zinc-400 outline-none max-w-[180px]"
           >
-            <option value="">All Categories ({genres.length})</option>
+            <option value="">Raw Groups ({genres.length})</option>
             {genres.map((g) => (
               <option key={g} value={g}>
                 {g}
@@ -760,6 +859,29 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             Hidden Groups
           </button>
 
+          {(category || country || language || quality || genre || favoritesOnly || hdOnly || multiMirrorOnly || hasEpgOnly || debouncedSearch || sortBy !== 'default') && (
+            <button
+              onClick={() => {
+                setCategory('');
+                setCountry('');
+                setLanguage('');
+                setQuality('');
+                setGenre('');
+                setFavoritesOnly(false);
+                setHdOnly(false);
+                setMultiMirrorOnly(false);
+                setHasEpgOnly(false);
+                setSearch('');
+                setDebouncedSearch('');
+                setSortBy('default');
+                setPage(1);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+            >
+              <X className="w-3 h-3" /> Clear Filters
+            </button>
+          )}
+
           {visibleItems.length > 0 && (
             <button
               onClick={toggleSelectPage}
@@ -916,7 +1038,15 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                               <Star className={`w-3 h-3 ${ch.isFavorite ? 'fill-amber-400' : ''}`} />
                             </button>
                           </div>
-                          <div className="text-[10px] text-zinc-500 truncate">{ch.group || ch.genre || 'General'}</div>
+                          <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[10px] text-zinc-500">
+                            {ch.country && (
+                              <span className="rounded bg-zinc-900 border border-white/[0.08] px-1 py-0.2 font-mono text-zinc-300">
+                                {ch.countryFlag ? `${ch.countryFlag} ` : ''}{ch.country}
+                              </span>
+                            )}
+                            {ch.language && <span className="text-zinc-400">{ch.language}</span>}
+                            <span className="truncate">{ch.category && ch.category !== 'General' ? ch.category : (ch.group || ch.genre || 'General')}</span>
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -1044,7 +1174,19 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                         <Star className={`w-3.5 h-3.5 ${ch.isFavorite ? 'fill-amber-400' : ''}`} />
                       </button>
                     </div>
-                    <div className="text-[11px] text-zinc-500 truncate mt-0.5">{ch.group || ch.genre || 'General'}</div>
+                    <div className="flex flex-wrap items-center gap-1 text-[10px] text-zinc-500 mt-0.5">
+                      {ch.country && (
+                        <span className="rounded bg-zinc-900 border border-white/[0.08] px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                          {ch.countryFlag ? `${ch.countryFlag} ` : ''}{ch.country}
+                        </span>
+                      )}
+                      {ch.language && (
+                        <span className="rounded bg-zinc-900 border border-white/[0.08] px-1.5 py-0.5 text-[9px] text-zinc-400">
+                          {ch.language}
+                        </span>
+                      )}
+                      <span className="truncate">{ch.category && ch.category !== 'General' ? ch.category : (ch.group || ch.genre || 'General')}</span>
+                    </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-2">
                       {ch.bestResolution && (
                         <span className={`rounded border px-1.5 py-0.5 text-[10px] font-mono ${resBadgeClass}`}>

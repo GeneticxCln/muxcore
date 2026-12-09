@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/GeneticxCln/stremio-doc-iptv-addon/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node.js-22.5%2B-10b981?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0_Native_Linux-38bdf8?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app)
-[![Tests](https://img.shields.io/badge/Tests-144_Passing_(128_Node_%2B_16_UI)-10b981?style=flat-square)](./test)
+[![Tests](https://img.shields.io/badge/Tests-151_Passing_(133_Node_%2B_18_UI)-10b981?style=flat-square)](./test)
 [![Packages](https://img.shields.io/badge/Packages-.deb_%7C_.rpm_%7C_.pkg.tar.zst_%7C_.tar.zst-a855f7?style=flat-square)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
 
 **A self-hosted IPTV & VOD media engine with a pure-OLED Web & Tauri 2 Desktop Control Center.**
@@ -20,13 +20,15 @@ Ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` files from `doc/`, veri
 
 ---
 
-## Highlights in v2.4.4
+## Highlights in v2.5.0
 
-- **Real Dual-Version Auto-Updater (Server + Desktop System Packages)** — Tracks both the backend server version and the desktop app version (compiled Tauri binary via `get_desktop_version` IPC + system package via `pacman`/`dpkg`/`rpm`), so the updater never falsely reports *"Up to Date"* when the desktop app is behind the latest release.
-- **SHA-256 Verified System Desktop Package Upgrades (`pkexec`)** — Automatically downloads and SHA-256 verifies the matching `.pkg.tar.zst`, `.deb`, or `.rpm` when `/usr/bin/doc-iptv-control-center` is installed, upgrades via Polkit (`pkexec`), or displays a 1-click copyable install command if cancelled/unavailable; auto-reloads the Control Center UI once the backend finishes restarting.
-- **Web-Remux Startup Hardening** — Checks process liveness before treating a freshly written HLS playlist as ready so an immediately exited FFmpeg process cannot hand back dead segment URLs.
+- **Smart Metadata Indexing & Canonical Taxonomy (`src/metadata/classifier.js`)** — Automatically extracts **Country** (ISO-2 + flag), **Language**, **Canonical Genre / Category** (multilingual mapping), **Quality** (`4K`, `1080p`, `720p`, `SD`), normalized **`addedAt`** timestamps, **Release Year / Decade**, and **Popularity Score** across both Live TV (`tvg-country`, `tvg-language`, `tvg-id` ccTLDs, flag emojis, prefixes) and VOD (Movies & Series).
+- **SQLite FTS5 & Composite Facet Indexing (Live TV + VOD v3)** — Adds indexed `channels_fts` (O(log N) rowid FTS5) + country/language/category indexes on Live TV and upgrades `vod-index.sqlite` to v3 with `vod_item_genres` (multi-genre support) and composite indexes for **sub-10ms server-side sorting** (`Popular`, `Recently Added`, `Top Rated`, `Newest Year`, `A–Z`) across 50,000+ titles.
+- **Rich Stremio, Kodi & OLED UI Discovery** — Exposes **15 curated Stremio catalogs** (`Popular`, `New & Recently Added`, `By Country`, `By Language` for Movies, TV Shows & Live TV with `imdbRating` on previews), adds matching browse menus to the Kodi add-on (`v1.2.0`), and upgrades the Control Center UI (`Live TV`, `Movies & Shows`, `TV Guide`) with quick discovery presets, live-count facet filters, true server-side sorting, and Country/Language/`4K`/`NEW` card badges.
 
 ### Earlier v2.4.x Highlights
+
+- **Real Dual-Version Auto-Updater (Server + Desktop System Packages)** — Tracks both the backend server version and the desktop app version (compiled Tauri binary via `get_desktop_version` IPC + system package via `pacman`/`dpkg`/`rpm`) with SHA-256 verified `pkexec` system upgrades and copyable fallback commands.
 
 - **Dockable Mini-Player & Channel Zapping** — Minimize the HLS preview to a floating corner player (`I`), zap through the channel queue with `[` / `]`, and see an in-player Now/Next EPG strip with progress.
 - **Smarter Live TV** — Inline Now-Playing EPG on every card, Grid/Compact-List views, quick filter pills (`1080p+`, `Multi-Mirror`, `Has EPG`, Favorites), bulk pin/move actions, a Recently Watched rail, and a live JPEG snapshot lightbox.
@@ -138,10 +140,10 @@ Download the package for your distribution from [**Releases (latest)**](https://
 
 | Distribution | Package | Install Command |
 | :--- | :--- | :--- |
-| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.4.4_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.4.4_amd64.deb` |
-| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.4.4-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.4.4-1.x86_64.rpm` |
-| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.4.4-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.4.4-1-x86_64.pkg.tar.zst` |
-| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.4.4-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.4.4-linux-x86_64.tar.zst` |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.5.0_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.5.0_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.5.0-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.5.0-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.5.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.5.0-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.5.0-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.5.0-linux-x86_64.tar.zst` |
 | **Kodi 20 / 21 Add-on** | `plugin.video.doc.iptv.zip` | Kodi → *Add-ons → Install from zip file* |
 
 > [!NOTE]
@@ -236,7 +238,7 @@ Drop any messy playlist or paste raw URLs into the **Doc Cleaner & Files** view 
 | `npm run build:kodi` | Repackage `kodi/plugin.video.doc.iptv.zip` |
 | `npm run health` | Run system health checks (`data/health.json`) |
 | `npm run services:install` | Install systemd user services and timers |
-| `npm test` | Run all 128 backend unit & integration tests across 23 files (Node built-in test runner) |
+| `npm test` | Run all 133 backend unit & integration tests across 24 files (Node built-in test runner) |
 | `npm --prefix ui test` | Run all 16 Control Center UI interaction tests (Vitest + Testing Library) |
 
 ---
@@ -281,9 +283,9 @@ npm test              # backend, API and integration suites
 npm --prefix ui test  # Control Center UI interaction tests
 ```
 
-Runs **23 backend test files (128 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, 1→N stream multiplexing, FFmpeg Web-Remux session & protocol safety, TOCTOU thumbnail validation, secret-proxy header sanitization, runtime QoS & provider maintenance mode, HDHomeRun emulation, XMLTV EPG aggregation, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, SHA-256 verified Server + Desktop Auto-Updater, and all Control Center API routes.
+Runs **24 backend test files (133 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, 1→N stream multiplexing, FFmpeg Web-Remux session & protocol safety, TOCTOU thumbnail validation, secret-proxy header sanitization, runtime QoS & provider maintenance mode, HDHomeRun emulation, XMLTV EPG aggregation, SQLite FTS5 VOD v3 + Live TV facet indexing & server-side sorting, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, SHA-256 verified Server + Desktop Auto-Updater, and all Control Center API routes.
 
-The **16 UI interaction tests** (Vitest + Testing Library on jsdom) drive the real `App` shell, `HlsPreviewModal`, `SettingsView`, and `GuideView`, covering global shortcuts (`Ctrl/Cmd+K`, `/`, `?`, the typing guard), dialog & Theater Player hotkey/Escape layering, SSE-stable Command Palette search, active-tab re-fetching on `ADMIN_TOKEN` save, synchronous target-switch resets across stream kinds, numeric dirty-state normalization, desktop-behind-server update banners, and upcoming-program EPG gating.
+The **18 UI interaction tests** (Vitest + Testing Library on jsdom) drive the real `App` shell, `HlsPreviewModal`, `SettingsView`, `GuideView`, `VodView`, and `LiveTvView`, covering global shortcuts (`Ctrl/Cmd+K`, `/`, `?`, the typing guard), dialog & Theater Player hotkey/Escape layering, SSE-stable Command Palette search, active-tab re-fetching on `ADMIN_TOKEN` save, synchronous target-switch resets across stream kinds, numeric dirty-state normalization, desktop-behind-server update banners, upcoming-program EPG gating, and server-side VOD/Live TV facet filtering & sorting.
 
 ---
 
