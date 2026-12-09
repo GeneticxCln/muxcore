@@ -5,6 +5,7 @@ import express from 'express';
 import { safeHttpRequest } from '../security/ssrf.js';
 import { isLoopbackAddress } from '../security/controlAuth.js';
 import { buildXtreamHlsSiblingUrl } from '../checker/epgService.js';
+import { headersForOrigin } from '../checker/httpStages.js';
 import { buildSeriesEpisodeUrl, parseEpisodeId } from '../vod/xtreamVod.js';
 
 const SEG_TTL_SECONDS = 6 * 60 * 60; // 6 hours for signed HLS segment tokens
@@ -211,7 +212,7 @@ function resolveCandidates(payload, { repo, vod }) {
     let headers = {};
     if (payload.sid) {
       const src = repo.getSourceById(Number(payload.sid));
-      if (src) headers = parseHeadersJson(src.headers_json);
+      if (src) headers = headersForOrigin(parseHeadersJson(src.headers_json), src.url, payload.u);
     }
     pushCandidate(payload.u, headers, payload.sid || null);
     return candidates;
@@ -336,15 +337,18 @@ export function createRelayExecutor({ config, signer, repo = null }) {
       return;
     }
 
+    const primaryUrl = String(candidates[0]?.url || '');
+    const isHlsPlaylistUrl = /\.m3u8(\?|$)/i.test(primaryUrl);
     const multiplexEligible =
       !isSegment &&
+      !isHlsPlaylistUrl &&
       req.method === 'GET' &&
       !req.headers.range &&
       config.relayMultiplex !== false &&
       candidates[0]?.sourceId != null;
 
     // Dispatcharr-style Stream Multiplexing: reuse live upstream hub (or coalesce concurrent join)
-    const hubKey = multiplexEligible ? `src:${candidates[0].sourceId}` : null;
+    const hubKey = multiplexEligible ? `src:${candidates[0].sourceId}:${primaryUrl}` : null;
     if (hubKey) {
       const existingHub = multiplexHubs.get(hubKey);
       if (existingHub && !existingHub.closed) {

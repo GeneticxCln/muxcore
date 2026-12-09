@@ -158,7 +158,11 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
   ]);
 
   const saveKeys = useCallback(
-    async (payload: Record<string, unknown>, customMsg?: string, partial = false) => {
+    async (
+      payload: Record<string, unknown>,
+      customMsg?: string | ((savedValues: Record<string, unknown>) => string),
+      partial = false
+    ) => {
       setSaving(true);
       try {
         const normalizedPayload: Record<string, unknown> = {};
@@ -170,6 +174,10 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               .split(',')
               .map((s) => s.trim())
               .filter(Boolean);
+          } else if (spec?.type === 'int') {
+            const parsed = Number.parseInt(String(v ?? ''), 10);
+            if (!Number.isFinite(parsed)) continue;
+            normalizedPayload[k] = parsed;
           } else {
             normalizedPayload[k] = v;
           }
@@ -196,8 +204,9 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
         } else {
           setDraft(formattedNext);
         }
+        const resolvedMsg = typeof customMsg === 'function' ? customMsg(res.values) : customMsg;
         onToast(
-          customMsg ||
+          resolvedMsg ||
             (res.updatedKeys.length
               ? `Saved ${res.updatedKeys.length} setting(s) to data/settings.json`
               : 'No changes to save'),
@@ -206,6 +215,16 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
         onRefreshGlobal();
         loadUpdater();
       } catch (err) {
+        if (partial) {
+          const rollback = formatForDraft(values);
+          setDraft((prev) => {
+            const restored = { ...prev };
+            for (const k of Object.keys(payload)) {
+              restored[k] = rollback[k];
+            }
+            return restored;
+          });
+        }
         onToast((err as Error).message, 'bad');
       } finally {
         setSaving(false);
@@ -417,7 +436,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.4.1'}
+                  Current: v{updater?.currentVersion || '2.4.2'}
                 </span>
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
@@ -555,12 +574,20 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                 type="number"
                 min={1}
                 max={168}
-                value={Number(draft.autoUpdateIntervalHours ?? 6)}
-                onChange={(e) => setDraft((p) => ({ ...p, autoUpdateIntervalHours: Number(e.target.value) }))}
+                value={draft.autoUpdateIntervalHours === '' ? '' : String(draft.autoUpdateIntervalHours ?? 6)}
+                onChange={(e) => setDraft((p) => ({ ...p, autoUpdateIntervalHours: e.target.value }))}
                 onBlur={() => {
-                  const val = Number(draft.autoUpdateIntervalHours ?? 6);
-                  if (val !== values.autoUpdateIntervalHours) {
-                    saveKeys({ autoUpdateIntervalHours: val }, `Update check interval set to every ${val}h`, true);
+                  const parsed = Number.parseInt(String(draft.autoUpdateIntervalHours ?? ''), 10);
+                  if (!Number.isFinite(parsed)) {
+                    setDraft((p) => ({ ...p, autoUpdateIntervalHours: values.autoUpdateIntervalHours ?? 6 }));
+                    return;
+                  }
+                  if (parsed !== values.autoUpdateIntervalHours) {
+                    saveKeys(
+                      { autoUpdateIntervalHours: parsed },
+                      (savedVals) => `Update check interval set to every ${savedVals.autoUpdateIntervalHours ?? parsed}h`,
+                      true
+                    );
                   }
                 }}
                 className="w-16 rounded-md border border-white/[0.1] bg-black px-2 py-1 text-right font-mono text-xs text-zinc-100 outline-none focus:border-sky-500/60"
@@ -722,8 +749,8 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                           type="number"
                           min={spec.min}
                           max={spec.max}
-                          value={Number(val ?? 0)}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
+                          value={val === '' ? '' : String(val ?? 0)}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, [key]: e.target.value }))}
                           className="w-28 rounded-lg border border-white/[0.08] bg-black px-2.5 py-1.5 text-right font-mono tabular-nums text-xs text-zinc-100 outline-none focus:border-sky-500/60"
                         />
                       ) : spec.type === 'enum' ? (

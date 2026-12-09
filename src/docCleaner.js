@@ -52,7 +52,7 @@ export function buildWorkingDocFilename(inputFilename, format = 'm3u') {
   const stripped = rawStem.replace(/-working$/i, '');
   const safeStem = stripped
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^[-.]+|[-.]+$/g, '')
     .slice(0, 80) || 'working-links';
   return `${safeStem}-working${ext}`;
 }

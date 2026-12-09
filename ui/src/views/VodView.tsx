@@ -8,6 +8,8 @@ import { PaginationBar } from '../components/PaginationBar';
 
 interface VodViewProps {
   status?: StatusResponse | null;
+  initialSeries?: VodItem | null;
+  onClearInitialSeries?: () => void;
   onPreview: (target: PreviewTarget) => void;
   onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
 }
@@ -30,7 +32,7 @@ interface SeriesMeta {
   videos?: SeriesEpisode[];
 }
 
-export function VodView({ status, onPreview, onToast }: VodViewProps) {
+export function VodView({ status, initialSeries, onClearInitialSeries, onPreview, onToast }: VodViewProps) {
   const [catalog, setCatalog] = useState<CatalogKey>('movies');
   const [items, setItems] = useState<VodItem[]>([]);
   const [genres, setGenres] = useState<string[]>([]);
@@ -46,6 +48,7 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [seriesModal, setSeriesModal] = useState<{ item: VodItem; loading: boolean; meta: SeriesMeta | null } | null>(null);
   const seriesReqIdRef = useRef(0);
+  const loadReqIdRef = useRef(0);
   const recentAll = useRecentWatches();
   const recentVod = useMemo(() => recentAll.filter((r) => r.kind === 'movie' || r.kind === 'episode').slice(0, 8), [recentAll]);
 
@@ -68,6 +71,7 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
   }, [seriesModal]);
 
   const load = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     try {
       const qs = new URLSearchParams({
@@ -82,13 +86,15 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
         total: number;
         genres: string[];
       }>(`/api/vod/browse?${qs.toString()}`);
+      if (loadReqIdRef.current !== reqId) return;
       setItems(data.items || []);
       setTotal(data.total || 0);
       setGenres(data.genres || []);
     } catch (err) {
+      if (loadReqIdRef.current !== reqId) return;
       onToast((err as Error).message, 'bad');
     } finally {
-      setLoading(false);
+      if (loadReqIdRef.current === reqId) setLoading(false);
     }
   }, [catalog, genre, debouncedSearch, page, pageSize, onToast]);
 
@@ -113,7 +119,7 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
     setSeriesModal(null);
   };
 
-  const openSeries = async (item: VodItem) => {
+  const openSeries = useCallback(async (item: VodItem) => {
     const reqId = ++seriesReqIdRef.current;
     setSeriesModal({ item, loading: true, meta: null });
     try {
@@ -127,7 +133,16 @@ export function VodView({ status, onPreview, onToast }: VodViewProps) {
       onToast((err as Error).message, 'bad');
       setSeriesModal({ item, loading: false, meta: null });
     }
-  };
+  }, [onToast]);
+
+  useEffect(() => {
+    if (!initialSeries) return;
+    setCatalog(initialSeries.isAdult ? 'nsfw_series' : 'series');
+    setGenre('');
+    setPage(1);
+    openSeries(initialSeries);
+    onClearInitialSeries?.();
+  }, [initialSeries, openSeries, onClearInitialSeries]);
 
   const displayItems = useMemo(() => {
     if (sortBy === 'default') return items;

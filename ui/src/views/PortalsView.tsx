@@ -154,11 +154,12 @@ export function PortalsView({ sseTick, onToast, onRefreshGlobal }: PortalsViewPr
   const running = Boolean(job?.running || sseTick?.vodImportJob?.running);
   const logs = job?.logs?.length ? job.logs : sseTick?.vodImportJob?.tail || [];
 
+  const lastLogLine = logs[logs.length - 1] ?? '';
   useEffect(() => {
     if (logEndRef.current) {
       logEndRef.current.scrollTop = logEndRef.current.scrollHeight;
     }
-  }, [logs.length]);
+  }, [logs.length, lastLogLine]);
 
   return (
     <div className="space-y-5">

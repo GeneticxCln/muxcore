@@ -31,6 +31,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
 
       - name: Install backend dependencies
         run: npm ci
@@ -71,6 +74,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: ui/package-lock.json
 
       - name: Build UI dist for Tauri asset check
         run: |

@@ -21,6 +21,7 @@ import { confirmAction } from '../components/ConfirmModal';
 interface ServicesViewProps {
   activity: ActivityEntry[];
   onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
+  onRefreshGlobal?: () => void;
 }
 
 interface ServicesPayload {
@@ -38,7 +39,7 @@ function formatHealthDetail(c: HealthCheck): string {
   return parts.join(' · ');
 }
 
-export function ServicesView({ activity, onToast }: ServicesViewProps) {
+export function ServicesView({ activity, onToast, onRefreshGlobal }: ServicesViewProps) {
   const [data, setData] = useState<ServicesPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyUnit, setBusyUnit] = useState<string | null>(null);
@@ -52,6 +53,20 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
   const [logsLoading, setLogsLoading] = useState(false);
   const logsReqIdRef = useRef(0);
   const logPreRef = useRef<HTMLPreElement | null>(null);
+  const actionTimerRef = useRef<number | null>(null);
+  const selectedUnitRef = useRef(selectedUnit);
+  const logCountRef = useRef(logCount);
+  selectedUnitRef.current = selectedUnit;
+  logCountRef.current = logCount;
+
+  useEffect(() => {
+    return () => {
+      if (actionTimerRef.current !== null) {
+        window.clearTimeout(actionTimerRef.current);
+        actionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadServices = useCallback(async () => {
     try {
@@ -123,9 +138,12 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
     try {
       await apiFetch(`/api/services/${encodeURIComponent(unit)}/${action}`, { method: 'POST' });
       onToast(`Issued ${action} on ${unit}`, 'ok');
-      setTimeout(() => {
+      if (actionTimerRef.current !== null) window.clearTimeout(actionTimerRef.current);
+      actionTimerRef.current = window.setTimeout(() => {
+        actionTimerRef.current = null;
         loadServices();
-        if (unit === selectedUnit) loadLogs(unit, logCount);
+        onRefreshGlobal?.();
+        if (unit === selectedUnitRef.current) loadLogs(unit, logCountRef.current);
       }, unit === 'stremio-doc-addon.service' ? 1800 : 500);
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -137,9 +155,17 @@ export function ServicesView({ activity, onToast }: ServicesViewProps) {
   const runHealth = async () => {
     setHealthBusy(true);
     try {
-      const res = await apiFetch<{ health: HealthReport | null }>('/api/health/run', { method: 'POST' });
-      onToast(`Health check completed (${res.health?.overall || 'done'})`, res.health?.overall === 'ok' ? 'ok' : 'warn');
+      const res = await apiFetch<{ ok?: boolean; error?: string; health: HealthReport | null }>(
+        '/api/health/run',
+        { method: 'POST' }
+      );
+      if (res.ok === false) {
+        onToast(res.error || `Health check reported ${res.health?.overall || 'error'}`, 'warn');
+      } else {
+        onToast(`Health check completed (${res.health?.overall || 'done'})`, res.health?.overall === 'ok' ? 'ok' : 'warn');
+      }
       loadServices();
+      onRefreshGlobal?.();
     } catch (err) {
       onToast((err as Error).message, 'bad');
     } finally {

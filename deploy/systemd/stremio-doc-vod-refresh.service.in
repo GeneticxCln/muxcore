@@ -2,6 +2,8 @@
 Description=Stremio Doc IPTV scheduled VOD merge refresh
 After=network-online.target stremio-doc-addon.service
 Wants=network-online.target
+ConditionPathExists=@PROJECT_ROOT@/data/portals.txt
+ConditionFileNotEmpty=@PROJECT_ROOT@/data/portals.txt
 
 [Service]
 Type=oneshot

@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { confirmAction } from './components/ConfirmModal';
+import { HlsPreviewModal, type PreviewTarget } from './components/HlsPreviewModal';
+import { apiFetch } from './lib/api';
 
 const apiState = vi.hoisted(() => ({ unauthorized: false }));
 
@@ -14,6 +16,9 @@ vi.mock('./lib/api', async (importOriginal) => {
     apiFetch: vi.fn(async (path: string) => {
       if (apiState.unauthorized && path === '/api/status') {
         throw Object.assign(new Error('Unauthorized'), { status: 401 });
+      }
+      if (path.startsWith('/api/channels')) {
+        return { items: [], total: 0, genres: [], groups: [] };
       }
       return null;
     }),
@@ -48,6 +53,9 @@ beforeEach(() => {
   apiState.unauthorized = false;
   localStorage.clear();
   window.location.hash = '';
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
 });
 
 describe('global keyboard shortcuts', () => {
@@ -180,5 +188,79 @@ describe('dialog layering', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await expect(accepted).resolves.toBe(true);
+  });
+
+  it('remounts the active tab when ADMIN_TOKEN is saved so data re-fetches immediately', async () => {
+    window.location.hash = '#livetv';
+    await renderApp();
+
+    const mockedFetch = vi.mocked(apiFetch);
+    const channelsCallsBefore = mockedFetch.mock.calls.filter(([p]) => String(p).startsWith('/api/channels')).length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configure Admin Token' }));
+    expect(tokenDialog()).not.toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/Enter ADMIN_TOKEN/i), { target: { value: 'fresh-secret' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    });
+
+    const channelsCallsAfter = mockedFetch.mock.calls.filter(([p]) => String(p).startsWith('/api/channels')).length;
+    expect(channelsCallsAfter).toBeGreaterThan(channelsCallsBefore);
+  });
+
+  it('blocks HlsPreviewModal hotkeys and Escape when a top-layer dialog is open above it', () => {
+    const onClose = vi.fn();
+    const target: PreviewTarget = {
+      kind: 'movie',
+      id: 'docvod_m_1',
+      title: 'Test Movie',
+      subtitle: 'Action'
+    };
+
+    render(
+      <>
+        <HlsPreviewModal target={target} onClose={onClose} onToast={vi.fn()} />
+        <div data-modal-layer="top" data-modal-id="palette">
+          <input aria-label="palette-input" />
+        </div>
+      </>
+    );
+
+    const input = screen.getByLabelText('palette-input');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Preview Test Movie' })).toBeTruthy();
+  });
+
+  it('resets active mirror ID and remuxMode synchronously when switching preview targets across kinds', () => {
+    const onClose = vi.fn();
+    const liveTarget: PreviewTarget = {
+      kind: 'live',
+      id: '101',
+      channelId: 'ch_1',
+      title: 'Live One',
+      mirrors: [
+        { id: 101, rawName: 'Mirror 1', resolution: '1080p' },
+        { id: 202, rawName: 'Mirror 2', resolution: '720p' }
+      ]
+    };
+    const movieTarget: PreviewTarget = {
+      kind: 'movie',
+      id: 'docvod_m_9',
+      title: 'Big Movie'
+    };
+
+    const { rerender, container } = render(
+      <HlsPreviewModal target={liveTarget} onClose={onClose} onToast={vi.fn()} />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Web Remux/i }));
+    rerender(<HlsPreviewModal target={movieTarget} onClose={onClose} onToast={vi.fn()} />);
+
+    const video = container.querySelector('video') as HTMLVideoElement | null;
+    expect(video).not.toBeNull();
+    expect(video?.getAttribute('src') || '').toContain('/movie/local/local/docvod_m_9.mp4');
+    expect(video?.getAttribute('src') || '').not.toContain('101');
   });
 });

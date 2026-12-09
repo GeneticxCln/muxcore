@@ -34,6 +34,7 @@ export interface PreviewTarget {
 interface HlsPreviewModalProps {
   target: PreviewTarget | null;
   onSelectTarget?: (next: PreviewTarget) => void;
+  onMinimizedChange?: (minimized: boolean) => void;
   onClose: () => void;
   onToast: (msg: string, level?: 'ok' | 'warn' | 'bad' | 'info') => void;
 }
@@ -50,14 +51,14 @@ function fmtShortTime(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: HlsPreviewModalProps) {
+export function HlsPreviewModal({ target, onSelectTarget, onMinimizedChange, onClose, onToast }: HlsPreviewModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeIdState, setActiveIdState] = useState<{ key: string; id: string } | null>(null);
   const [minimized, setMinimized] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [remuxMode, setRemuxMode] = useState(false);
+  const [remuxState, setRemuxState] = useState<{ key: string; enabled: boolean }>({ key: '', enabled: false });
   const [remuxLoading, setRemuxLoading] = useState(false);
   const [launching, setLaunching] = useState<'mpv' | 'vlc' | null>(null);
   const [levels, setLevels] = useState<Array<{ idx: number; label: string }>>([]);
@@ -71,7 +72,33 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
   const targetId = target?.id || null;
   const targetKind = target?.kind || null;
   const targetChannelId = target?.channelId || null;
-  const effectiveId = activeId || targetId;
+  const targetKey = targetId && targetKind ? `${targetKind}:${targetId}` : '';
+  // Synchronously scope active mirror & remux toggle to the current target so cross-kind switches
+  // never fire a Render-1 stream request with the previous target's ID or remux state.
+  const effectiveId = activeIdState && activeIdState.key === targetKey ? activeIdState.id : targetId;
+  const remuxMode = targetKind === 'live' && remuxState.key === targetKey && remuxState.enabled;
+
+  const setActiveId = useCallback(
+    (nextId: string | null) => {
+      setActiveIdState(nextId && targetKey ? { key: targetKey, id: nextId } : null);
+    },
+    [targetKey]
+  );
+
+  const setRemuxMode = useCallback(
+    (updater: boolean | ((prev: boolean) => boolean)) => {
+      setRemuxState((prev) => {
+        const cur = prev.key === targetKey ? prev.enabled : false;
+        const next = typeof updater === 'function' ? updater(cur) : updater;
+        return { key: targetKey, enabled: next };
+      });
+    },
+    [targetKey]
+  );
+
+  useEffect(() => {
+    onMinimizedChange?.(minimized);
+  }, [minimized, onMinimizedChange]);
 
   const queue = target?.queue && target.queue.length > 1 ? target.queue : [];
   const queueIdx = queue.findIndex((q) =>
@@ -90,8 +117,8 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
 
   // Sync state & record Recently Watched whenever target changes
   useEffect(() => {
-    setActiveId(targetId);
-    setRemuxMode(false);
+    setActiveIdState(targetId && targetKey ? { key: targetKey, id: targetId } : null);
+    setRemuxState({ key: targetKey, enabled: false });
     setRemuxLoading(false);
     setReloadNonce(0);
     setLevels([]);
@@ -114,7 +141,7 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
     } else {
       setMinimized(false);
     }
-  }, [targetId, targetKind, targetChannelId]);
+  }, [targetId, targetKind, targetChannelId, targetKey]);
 
   // Fetch EPG Now/Next for live channel if channelId is known and not already populated
   useEffect(() => {
@@ -143,6 +170,9 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
   useEffect(() => {
     if (!effectiveId) return;
     const onKey = (e: KeyboardEvent) => {
+      // Another dialog (palette / shortcuts / confirm / token / mobile-nav) sits above the player:
+      // never hijack Escape or player hotkeys while a higher-priority dialog is open.
+      if (document.querySelector('[data-modal-layer="top"]')) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement)?.isContentEditable) {
         if (e.key === 'Escape' && !minimized && !e.defaultPrevented) handleClose();
@@ -150,8 +180,6 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
       }
       // A focused <button> (e.g. Pin / Retry) should keep native Space/Enter behavior
       if (tag === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
-      // Another dialog (palette / shortcuts / confirm) sits above the player: do not close it underneath
-      if (e.key === 'Escape' && document.querySelector('[data-modal-layer="top"]')) return;
       if (e.key === 'Escape' && !minimized) {
         handleClose();
       } else if (e.ctrlKey || e.metaKey || e.altKey) {
@@ -167,7 +195,7 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
         setMinimized((m) => !m);
       } else if (!minimized && e.key === ' ' && videoRef.current) {
         e.preventDefault();
-        if (videoRef.current.paused) videoRef.current.play().catch(() => {});
+        if (videoRef.current.paused) videoRef.current.play()?.catch?.(() => {});
         else videoRef.current.pause();
       } else if (!minimized && e.key.toLowerCase() === 'm' && videoRef.current) {
         videoRef.current.muted = !videoRef.current.muted;
@@ -236,7 +264,7 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
         }));
         setLevels(lvls);
         setCurrentLevel(-1);
-        video.play().catch(() => {});
+        video.play()?.catch?.(() => {});
       });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_ev, data) => {
         const tracks = (data.audioTracks || []).map((t, idx) => ({
@@ -261,8 +289,11 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
         }
       });
     } else {
+      const clearLoading = () => setRemuxLoading(false);
+      video.onloadedmetadata = clearLoading;
+      video.onplaying = clearLoading;
       video.src = url;
-      video.play().catch(() => {});
+      video.play()?.catch?.(() => {});
       video.onerror = () => {
         setRemuxLoading(false);
         setError(
@@ -293,6 +324,8 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
         if (hlsRef.current === hls) hlsRef.current = null;
       }
       if (video) {
+        video.onloadedmetadata = null;
+        video.onplaying = null;
         video.onerror = null;
         video.pause();
         video.removeAttribute('src');
@@ -368,7 +401,7 @@ export function HlsPreviewModal({ target, onSelectTarget, onClose, onToast }: Hl
           }`}
         >
           <div className="min-w-0 flex items-center gap-2">
-            {queue.length > 1 && onSelectTarget && (
+            {queue.length > 1 && queueIdx >= 0 && onSelectTarget && (
               <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-black p-0.5 shrink-0">
                 <button
                   onClick={() => zapChannel(-1)}

@@ -9,9 +9,9 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 function readPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-    return String(pkg.version || '2.4.1');
+    return String(pkg.version || '2.4.2');
   } catch {
-    return '2.4.1';
+    return '2.4.2';
   }
 }
 
@@ -175,18 +175,58 @@ export function loadConfig(env = process.env) {
       if (fs.existsSync(settingsFile)) {
         const saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
         if (saved && typeof saved === 'object') {
-          const overrideKeys = [
-            'minLiveHeight', 'requireVideoStream', 'filterPromoDividers', 'filterVodInLiveTv',
-            'xtreamPreferHls', 'enableEpg', 'enableStreamRelay', 'relayMaxConcurrent',
-            'relayProxyHlsSegments', 'relayMultiplex', 'vodMinSpeedKbps', 'vodIncludeLanguages', 'vodExcludeLanguages',
-            'groupingMode', 'httpConcurrency', 'playbackConcurrency', 'scanIntervalMinutes',
-            'smartStartupScan', 'autoRegenerateDoc', 'autoGenerateWorkingDocs',
-            'autoUpdateEnabled', 'autoUpdateInstall', 'autoUpdateIntervalHours',
-            'remoteM3uMaxChannels', 'deadRecheckHours', 'graceWindowMinutes', 'maxConsecutiveFails',
-            'enableCinemetaLookup', 'minServeStage', 'removedFromDocPolicy', 'httpTimeoutMs', 'updateRepo'
-          ];
-          for (const k of overrideKeys) {
-            if (saved[k] !== undefined) cfg[k] = saved[k];
+          const overrideSpecs = {
+            minLiveHeight: { type: 'int', min: 0, max: 2160 },
+            requireVideoStream: { type: 'bool' },
+            filterPromoDividers: { type: 'bool' },
+            filterVodInLiveTv: { type: 'bool' },
+            xtreamPreferHls: { type: 'bool' },
+            enableEpg: { type: 'bool' },
+            enableStreamRelay: { type: 'bool' },
+            relayMaxConcurrent: { type: 'int', min: 1, max: 64 },
+            relayProxyHlsSegments: { type: 'bool' },
+            relayMultiplex: { type: 'bool' },
+            vodMinSpeedKbps: { type: 'int', min: 0, max: 50000 },
+            vodIncludeLanguages: { type: 'list' },
+            vodExcludeLanguages: { type: 'list' },
+            groupingMode: { type: 'enum', values: ['tvg-id', 'none', 'fuzzy-name'] },
+            httpConcurrency: { type: 'int', min: 1, max: 50 },
+            playbackConcurrency: { type: 'int', min: 1, max: 10 },
+            scanIntervalMinutes: { type: 'int', min: 0, max: 1440 },
+            smartStartupScan: { type: 'bool' },
+            autoRegenerateDoc: { type: 'bool' },
+            autoGenerateWorkingDocs: { type: 'bool' },
+            autoUpdateEnabled: { type: 'bool' },
+            autoUpdateInstall: { type: 'bool' },
+            autoUpdateIntervalHours: { type: 'int', min: 1, max: 168 },
+            remoteM3uMaxChannels: { type: 'int', min: 100, max: 50000 },
+            deadRecheckHours: { type: 'int', min: 0, max: 168 },
+            graceWindowMinutes: { type: 'int', min: 0, max: 10080 },
+            maxConsecutiveFails: { type: 'int', min: 1, max: 20 },
+            enableCinemetaLookup: { type: 'bool' },
+            minServeStage: { type: 'enum', values: ['playable', 'valid_media'] },
+            removedFromDocPolicy: { type: 'enum', values: ['grace', 'immediate'] },
+            httpTimeoutMs: { type: 'int', min: 500, max: 30000 },
+            updateRepo: { type: 'repo' }
+          };
+          for (const [k, spec] of Object.entries(overrideSpecs)) {
+            const raw = saved[k];
+            if (raw === undefined || raw === null) continue;
+            if (spec.type === 'bool') {
+              cfg[k] = typeof raw === 'boolean' ? raw : parseBool(String(raw), cfg[k]);
+            } else if (spec.type === 'int') {
+              cfg[k] = parseIntClamped(raw, cfg[k], spec.min, spec.max);
+            } else if (spec.type === 'enum') {
+              const v = String(raw).trim().toLowerCase();
+              if (spec.values.includes(v)) cfg[k] = v;
+            } else if (spec.type === 'list') {
+              cfg[k] = (Array.isArray(raw) ? raw : parseList(String(raw)))
+                .map((s) => String(s).trim().toLowerCase())
+                .filter(Boolean);
+            } else if (spec.type === 'repo') {
+              const s = String(raw).trim().slice(0, 160);
+              if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(s)) cfg[k] = s;
+            }
           }
         }
       }

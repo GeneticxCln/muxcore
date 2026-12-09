@@ -64,8 +64,12 @@ with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compressle
             if fname.startswith('.') or fname.endswith('.pyc'):
                 continue
             full = os.path.join(cur, fname)
-            arc = os.path.relpath(full, root_dir)
-            zf.write(full, arc)
+            arc = os.path.relpath(full, root_dir).replace(os.sep, '/')
+            zi = zipfile.ZipInfo(arc, date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            with open(full, 'rb') as fp:
+                zf.writestr(zi, fp.read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 print(f'[build:kodi] Created {zip_path} ({os.path.getsize(zip_path)} bytes)')`,
     KODI_DIR,
     ADDON_NAME,

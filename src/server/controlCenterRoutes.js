@@ -395,6 +395,7 @@ export function createControlCenterRouter({
   router.put('/api/settings', controlGuard, (req, res) => {
     const incoming = req.body && typeof req.body === 'object' ? req.body : {};
     const saved = readSettingsFile(config.dataDir);
+    const staged = {};
     const updatedKeys = [];
 
     for (const [key, spec] of Object.entries(EDITABLE_SETTINGS_SCHEMA)) {
@@ -427,9 +428,14 @@ export function createControlCenterRouter({
         continue;
       }
 
-      config[key] = coerced;
-      saved[key] = coerced;
+      staged[key] = coerced;
       updatedKeys.push(key);
+    }
+
+    // Commit staged changes atomically only after all keys pass validation
+    for (const key of updatedKeys) {
+      config[key] = staged[key];
+      saved[key] = staged[key];
     }
 
     if (updatedKeys.length > 0) {
@@ -1345,7 +1351,8 @@ export function createControlCenterRouter({
       return;
     }
     const pass = encodeURIComponent(config.adminToken || 'local');
-    const localStreamUrl = `${buildLocalBaseUrl(config)}/live/local/${pass}/${src.id}.ts`;
+    // Force SSRF-validated, DNS-pinned relay so FFmpeg never follows raw 302 redirects
+    const localStreamUrl = `${buildLocalBaseUrl(config)}/live/local/${pass}/${src.id}.ts?forceRelay=1`;
     try {
       const session = await webRemux.ensureSession(src.id, localStreamUrl);
       const playlist = fs.readFileSync(session.playlistPath, 'utf8');
@@ -1399,6 +1406,17 @@ export function createControlCenterRouter({
       res.status(502).json({ error: err.message });
     }
   });
+
+  router.cleanup = () => {
+    if (vodImportChild) {
+      try {
+        vodImportChild.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      vodImportChild = null;
+    }
+  };
 
   return router;
 }

@@ -79,6 +79,11 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
   }, [sseTick?.docCleanJob?.running, sseTick?.docCleanJob?.lastResult?.outputFile, load]);
 
   const uploadFile = async (file: File) => {
+    const MAX_CLIENT_UPLOAD_BYTES = 11 * 1024 * 1024;
+    if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+      onToast(`File exceeds 11 MB browser upload limit (${fmtBytes(file.size)})`, 'bad');
+      return;
+    }
     setUploading(true);
     try {
       const buf = await file.arrayBuffer();
@@ -265,7 +270,7 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
             <span className="text-xs font-semibold text-zinc-200">
               {uploading ? 'Uploading…' : 'Drop playlist file here or click to browse'}
             </span>
-            <span className="text-[11px] text-zinc-500 mt-1">Max 12 MB · Saved directly into local doc/ folder</span>
+            <span className="text-[11px] text-zinc-500 mt-1">Max 11 MB · Saved directly into local doc/ folder</span>
             <input
               type="file"
               accept=".m3u,.m3u8,.txt,.docx,.md,.csv"
@@ -443,6 +448,26 @@ export function DocsToolsView({ sseTick, onToast, onRefreshGlobal }: DocsToolsVi
             {job.progress?.httpCompleted ?? job.progress?.tested ?? 0}/
             {job.progress?.totalQueued ?? job.progress?.total ?? 0} tested ·{' '}
             {job.progress?.playableFound ?? job.progress?.playable ?? 0} playable
+          </div>
+        )}
+
+        {!job?.running && job?.lastError && (
+          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs font-mono text-rose-300">
+            Last scan failed ({job.inputFile || 'input'}): {job.lastError}
+          </div>
+        )}
+
+        {!job?.running && !job?.lastError && job?.lastResult && (
+          <div
+            className={`rounded-lg border px-3 py-2 text-xs font-mono ${
+              job.lastResult.written
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+            }`}
+          >
+            {job.lastResult.written
+              ? `Generated ${job.lastResult.outputFile} · ${job.lastResult.workingStreams ?? 0} working streams (${job.lastResult.workingChannels ?? 0} channels) / ${job.lastResult.testedUrls ?? 0} tested`
+              : job.lastResult.message || `Scan finished for ${job.inputFile || 'input'}: 0 working streams (${job.lastResult.testedUrls ?? 0} tested)`}
           </div>
         )}
 

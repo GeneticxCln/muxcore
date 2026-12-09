@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { HostLimiter } from './hostLimiter.js';
-import { probeHttpStages, readBoundedBody } from './httpStages.js';
+import { headersForOrigin, probeHttpStages, readBoundedBody } from './httpStages.js';
+import { detectMediaContainer } from './mpegts.js';
 import { safeHttpRequest } from '../security/ssrf.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -13,6 +14,18 @@ const MAX_CONCURRENT = 2;
 
 let activeCaptures = 0;
 const inFlightByKey = new Map();
+const activeChildren = new Set();
+
+export function stopAllThumbnailCaptures() {
+  for (const child of activeChildren) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+  activeChildren.clear();
+}
 
 /**
  * Fetches a bounded media sample strictly through the DNS-pinned, SSRF-protected
@@ -42,6 +55,13 @@ async function downloadSafeSampleToFile(source, config, tmpSamplePath) {
     ssrfOpts
   );
 
+  if (probe.stage !== 'valid_media' && probe.stage !== 'playable') {
+    if (/m3u|playlist/i.test(probe.error || '')) {
+      throw new Error(`Stream returned a playlist instead of media (${probe.error})`);
+    }
+    throw new Error(probe.error || `Stream failed media validation (stage: ${probe.stage || 'unknown'})`);
+  }
+
   const reqHeaders = {
     'User-Agent': config.defaultUserAgent || 'VLC/3.0.20 LibVLC/3.0.20',
     Accept: '*/*',
@@ -54,8 +74,9 @@ async function downloadSafeSampleToFile(source, config, tmpSamplePath) {
     if (probe.sampleTarget.segmentUrls?.[0]) targets.push(probe.sampleTarget.segmentUrls[0]);
   } else if (probe.sampleTarget?.kind === 'direct') {
     targets.push(probe.sampleTarget.url);
-  } else {
-    targets.push(source.url);
+  }
+  if (targets.length === 0) {
+    throw new Error('No validated media segment available for snapshot');
   }
 
   const buffers = [];
@@ -65,7 +86,7 @@ async function downloadSafeSampleToFile(source, config, tmpSamplePath) {
     if (remaining <= 0) break;
     const res = await safeHttpRequest(
       targetUrl,
-      { headers: reqHeaders, timeoutMs: 5500 },
+      { headers: headersForOrigin(reqHeaders, source.url, targetUrl), timeoutMs: 5500 },
       ssrfOpts
     );
     if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -84,12 +105,11 @@ async function downloadSafeSampleToFile(source, config, tmpSamplePath) {
     throw new Error('Stream returned insufficient media data for snapshot');
   }
   const sample = Buffer.concat(buffers, totalBytes);
-  // The sample must be media, not a playlist. FFmpeg reads this local file with the `file` protocol
-  // whitelisted (needed for the temp file itself), so a hostile host serving an attacker-authored
-  // HLS/concat manifest could otherwise make the demuxer open arbitrary local paths.
+  // The sample must be a verified binary media container (MPEG-TS, fMP4, Matroska, FLV, ADTS),
+  // never a playlist or concat manifest, because FFmpeg opens the local file with `file` whitelisted.
   const head = sample.subarray(0, 64).toString('latin1').replace(/^\uFEFF/, '').trimStart();
-  if (head.startsWith('#EXTM3U')) {
-    throw new Error('Stream returned a playlist instead of media');
+  if (head.startsWith('#EXTM3U') || !detectMediaContainer(sample)) {
+    throw new Error('Stream returned unsupported non-media data instead of binary video');
   }
   fs.writeFileSync(tmpSamplePath, sample);
 }
@@ -125,7 +145,8 @@ export async function captureSourceThumbnail(source, config, { force = false } =
 
   const promise = (async () => {
     activeCaptures += 1;
-    const tmpSamplePath = path.join(os.tmpdir(), `doc-iptv-thumb-${source.id}-${Date.now()}.bin`);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-iptv-thumb-'));
+    const tmpSamplePath = path.join(tmpDir, 'sample.bin');
     const tmpOutPath = `${filePath}.${Date.now()}.tmp.jpg`;
     try {
       await downloadSafeSampleToFile(source, config, tmpSamplePath);
@@ -160,6 +181,7 @@ export async function captureSourceThumbnail(source, config, { force = false } =
         ];
 
         const child = spawn(config.ffmpegPath || 'ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+        activeChildren.add(child);
         let stderr = '';
         child.stderr.on('data', (chunk) => {
           if (stderr.length < 1024) stderr += chunk.toString('utf8');
@@ -175,10 +197,12 @@ export async function captureSourceThumbnail(source, config, { force = false } =
         }, CAPTURE_TIMEOUT_MS);
 
         child.on('error', (err) => {
+          activeChildren.delete(child);
           finish(new Error(`ffmpeg unavailable: ${err.message}`));
         });
 
         child.on('close', (code) => {
+          activeChildren.delete(child);
           if (code === 0 && fs.existsSync(tmpOutPath) && fs.statSync(tmpOutPath).size > 256) {
             try {
               fs.renameSync(tmpOutPath, filePath);
@@ -196,7 +220,7 @@ export async function captureSourceThumbnail(source, config, { force = false } =
     } finally {
       activeCaptures = Math.max(0, activeCaptures - 1);
       try {
-        fs.unlinkSync(tmpSamplePath);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
       } catch {}
       try {
         if (fs.existsSync(tmpOutPath)) fs.unlinkSync(tmpOutPath);

@@ -266,15 +266,31 @@ export class XmltvService {
    * Builds a unified XMLTV XML document for `/xmltv.php` matched against active Live TV channels.
    */
   buildXmltvDocument() {
-    const channels = [];
-    for (let page = 1; page <= 25; page += 1) {
-      const chRes = this.repo.queryChannelsPaginated({ page, pageSize: 100, includeHidden: false });
-      const batch = chRes.items || [];
-      channels.push(...batch);
-      if (batch.length < 100) break;
+    const channels = this.repo.listActiveChannelsForEpg();
+    const channelKeysById = new Map();
+    const allKeys = new Set();
+
+    for (const ch of channels) {
+      const keys = [
+        normalizeEpgKey(ch.epgTvgId),
+        normalizeEpgKey(ch.name),
+        ...(ch.rawTvgIds || []).map((k) => normalizeEpgKey(k)),
+        ...(ch.rawNames || []).map((k) => normalizeEpgKey(k))
+      ].filter(Boolean);
+      const uniqueKeys = [...new Set(keys)];
+      channelKeysById.set(ch.id, uniqueKeys);
+      for (const k of uniqueKeys) allKeys.add(k);
     }
+
     const nowMs = Date.now();
-    const rows = this.repo.queryGuideWindow({ fromMs: nowMs - 3600000, toMs: nowMs + 36 * 3600000, limit: 40000 });
+    const rows =
+      allKeys.size > 0
+        ? this.repo.queryEpgForKeys([...allKeys], {
+            fromMs: nowMs - 3600000,
+            toMs: nowMs + 36 * 3600000,
+            limit: 40000
+          })
+        : [];
 
     const byKey = new Map();
     for (const r of rows) {
@@ -286,12 +302,7 @@ export class XmltvService {
     const progLines = [];
 
     for (const ch of channels) {
-      const keys = [
-        normalizeEpgKey(ch.epgTvgId),
-        normalizeEpgKey(ch.name),
-        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawTvgId)),
-        ...(ch.streams || []).map((s) => normalizeEpgKey(s.rawName))
-      ].filter(Boolean);
+      const keys = channelKeysById.get(ch.id) || [];
       lines.push(`  <channel id="${escapeXml(ch.id)}">`);
       lines.push(`    <display-name>${escapeXml(ch.name)}</display-name>`);
       if (ch.logo) lines.push(`    <icon src="${escapeXml(ch.logo)}" />`);

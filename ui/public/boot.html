@@ -125,6 +125,8 @@
           }
           btn.disabled = true;
           btn.textContent = 'Restarting…';
+          errEl.style.display = 'none';
+          document.getElementById('track').style.display = 'block';
           document.getElementById('status').textContent = 'Restarting the local gateway…';
           invoke('restart_backend')
             .then(function () {

@@ -24,12 +24,12 @@ function parseHeadersJson(headersJson) {
 }
 
 function extractContainerExt(urlStr, fallback = 'mp4') {
-  const m = String(urlStr || '').match(/\.([a-z0-9]{2,5})(?:\?|$)/i);
+  const m = String(urlStr || '').match(/\.([a-z0-9]{1,8})(?:\?|$)/i);
   return m ? m[1].toLowerCase() : fallback;
 }
 
 function stripExt(spec) {
-  return String(spec || '').replace(/\.[a-z0-9]{2,5}$/i, '');
+  return String(spec || '').replace(/\.[a-z0-9]{1,8}$/i, '');
 }
 
 function toUnixSec(isoStr) {
@@ -144,17 +144,21 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
 
       // 1. Account / Server Info (no action)
       if (!action) {
+        const fromLoopback = isLoopbackAddress(req.socket?.remoteAddress || '');
+        const rawProto = fromLoopback && req.headers['x-forwarded-proto']
+          ? String(req.headers['x-forwarded-proto']).split(',')[0].trim().toLowerCase()
+          : String(req.protocol || 'http').toLowerCase();
+        const proto = rawProto === 'https' ? 'https' : 'http';
         const hostHeader = String(req.headers.host || `${config.host}:${config.port}`);
         let hostname = config.host;
         let portStr = String(config.port);
         try {
-          const parsedHost = new URL(`http://${hostHeader}`);
+          const parsedHost = new URL(`${proto}://${hostHeader}`);
           hostname = parsedHost.hostname || config.host;
-          portStr = parsedHost.port || (req.protocol === 'https' ? '443' : '80');
+          portStr = parsedHost.port || (proto === 'https' ? '443' : '80');
         } catch {
           // Keep defaults if Host header is unusual
         }
-        const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
         const now = new Date();
         res.json({
           user_info: {
@@ -516,7 +520,8 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
       push(m.url, parseHeadersJson(m.headers_json), m.id);
     }
 
-    if (executeRelay && config.enableStreamRelay) {
+    const forceLoopbackRelay = req.query.forceRelay === '1' && isLoopbackAddress(req.socket?.remoteAddress || '');
+    if (executeRelay && (config.enableStreamRelay || forceLoopbackRelay)) {
       await executeRelay(req, res, candidates);
       return;
     }
@@ -550,7 +555,8 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
       res.status(404).end('Movie stream unavailable');
       return;
     }
-    if (executeRelay && config.enableStreamRelay) {
+    const forceLoopbackRelay = req.query.forceRelay === '1' && isLoopbackAddress(req.socket?.remoteAddress || '');
+    if (executeRelay && (config.enableStreamRelay || forceLoopbackRelay)) {
       await executeRelay(req, res, candidates);
       return;
     }

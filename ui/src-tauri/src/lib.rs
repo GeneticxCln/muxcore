@@ -183,34 +183,45 @@ fn start_backend_async(port: u16) -> Result<(), String> {
     }
 }
 
-/// Quitting stops the companion units too, so a relaunch has to bring back the ones that are
-/// actually installed or the signed proxy/tunnel stay dead until the user starts them by hand.
+/// Quitting stops the companion units too, so a relaunch has to bring back only the ones the user
+/// explicitly enabled (never force-starting unconfigured proxy/tunnel units on local-only installs).
 fn start_optional_services() {
     for unit in ["stremio-doc-proxy.service", "stremio-doc-tunnel.service"] {
-        if !unit_file(unit).exists() {
+        let enabled = Command::new("systemctl")
+            .args(["--user", "is-enabled", "--quiet", unit])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !enabled {
             continue;
         }
         let _ = Command::new("systemctl")
-            .args(["--user", "start", unit])
+            .args(["--user", "start", "--no-block", unit])
             .status();
     }
 }
 
 /// Invoked by the boot splash "Retry Connection" button (see ui/public/boot.html).
+/// Runs off the GTK main thread so the window never freezes while systemctl restarts.
 #[tauri::command]
-fn restart_backend() -> Result<(), String> {
-    let port = configured_port();
-    let _ = Command::new("systemctl")
-        .args(["--user", "restart", "stremio-doc-addon.service"])
-        .status();
-    if wait_for_port(port, 48) {
-        Ok(())
-    } else {
-        Err(format!(
-            "Server is still not listening on 127.0.0.1:{} after restart",
-            port
-        ))
-    }
+async fn restart_backend() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let port = configured_port();
+        let _ = Command::new("systemctl")
+            .args(["--user", "restart", "stremio-doc-addon.service"])
+            .status();
+        if wait_for_port(port, 48) {
+            start_optional_services();
+            Ok(())
+        } else {
+            Err(format!(
+                "Server is still not listening on 127.0.0.1:{} after restart",
+                port
+            ))
+        }
+    })
+    .await
+    .map_err(|e| format!("Restart task failed: {}", e))?
 }
 
 fn stop_backend_services() {
@@ -333,11 +344,14 @@ pub fn run() {
     };
 
     let state = Arc::new(Mutex::new(load_desktop_state()));
+    let tray_available = Arc::new(AtomicBool::new(false));
     let port = configured_port();
 
     let state_for_setup = Arc::clone(&state);
     let state_for_win = Arc::clone(&state);
     let state_for_exit = Arc::clone(&state);
+    let tray_for_setup = Arc::clone(&tray_available);
+    let tray_for_win = Arc::clone(&tray_available);
 
     let app = tauri::Builder::default()
         .setup(move |app| {
@@ -372,8 +386,8 @@ pub fn run() {
                 std::thread::sleep(Duration::from_millis(150));
                 match start_backend_async(port) {
                     Ok(()) => {
-                        start_optional_services();
                         navigate_to_backend(&boot_handle, port);
+                        start_optional_services();
                     }
                     Err(err_msg) => {
                         if let Some(window) = boot_handle.get_webview_window("main") {
@@ -471,8 +485,9 @@ pub fn run() {
             }
             // A missing tray/StatusNotifier host (common with the portable build or minimal desktops)
             // must never abort startup — the window itself is fully usable without it.
-            if let Err(err) = tray_builder.build(app) {
-                eprintln!("System tray unavailable, continuing without it: {err}");
+            match tray_builder.build(app) {
+                Ok(_) => tray_for_setup.store(true, Ordering::SeqCst),
+                Err(err) => eprintln!("System tray unavailable, continuing without it: {err}"),
             }
 
             Ok(())
@@ -493,10 +508,11 @@ pub fn run() {
                 }
             }
             WindowEvent::CloseRequested { api, .. } => {
-                let hide = state_for_win
-                    .lock()
-                    .map(|st| st.close_to_tray)
-                    .unwrap_or(false);
+                let hide = tray_for_win.load(Ordering::SeqCst)
+                    && state_for_win
+                        .lock()
+                        .map(|st| st.close_to_tray)
+                        .unwrap_or(false);
                 if hide {
                     api.prevent_close();
                     let _ = window.hide();

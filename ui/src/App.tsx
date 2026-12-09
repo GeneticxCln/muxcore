@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, History, KeyRound, Sliders, X } from 'lucide-react';
-import type { StatusResponse, TabId, TelemetryChartsResponse } from './types';
+import type { StatusResponse, TabId, TelemetryChartsResponse, VodItem } from './types';
 import {
   apiFetch,
   copyToClipboard,
@@ -63,6 +63,8 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
+  const [previewMinimized, setPreviewMinimized] = useState(false);
+  const [pendingVodSeries, setPendingVodSeries] = useState<VodItem | null>(null);
   useUiPreferences();
   const [sourceFilter, setSourceFilter] = useState<{ stage?: string; activeOnly?: boolean; errorFilter?: string } | undefined>();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -72,7 +74,10 @@ export function App() {
   const [tokenVersion, setTokenVersion] = useState(0);
 
   const { tick, connected } = useLiveEvents(tokenVersion);
-  const closePreview = useCallback(() => setPreviewTarget(null), []);
+  const closePreview = useCallback(() => {
+    setPreviewTarget(null);
+    setPreviewMinimized(false);
+  }, []);
   const prevRunningRef = useRef<boolean>(false);
   const toastHoverRef = useRef<boolean>(false);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
@@ -188,7 +193,9 @@ export function App() {
   useEffect(() => {
     if (!tokenModalOpen) return;
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTokenModalOpen(false);
+      if (e.key === 'Escape' && !document.querySelector('[data-modal-id="confirm"]')) {
+        setTokenModalOpen(false);
+      }
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
@@ -306,9 +313,24 @@ export function App() {
       }
       if (action === 'epg_refresh') {
         try {
-          const res = await apiFetch<{ results?: Array<{ count?: number }> }>('/api/epg/refresh', { method: 'POST' });
-          const n = (res.results || []).reduce((acc, r) => acc + (r.count || 0), 0);
-          toast(`XMLTV feeds refreshed (${n.toLocaleString()} programs)`, 'ok');
+          const res = await apiFetch<{
+            alreadyRunning?: boolean;
+            results?: Array<{ name?: string; ok?: boolean; count?: number; error?: string }>;
+          }>('/api/epg/refresh', { method: 'POST' });
+          if (res.alreadyRunning) {
+            toast('XMLTV feed refresh is already running', 'info');
+            return;
+          }
+          const results = res.results || [];
+          const failed = results.filter((r) => r.ok === false);
+          const n = results.reduce((acc, r) => acc + (r.count || 0), 0);
+          if (failed.length > 0 && failed.length === results.length) {
+            toast(`XMLTV refresh failed: ${failed[0].error || 'all feeds failed'}`, 'bad');
+          } else if (failed.length > 0) {
+            toast(`XMLTV refreshed (${n.toLocaleString()} programs, ${failed.length} feed(s) failed)`, 'warn');
+          } else {
+            toast(`XMLTV feeds refreshed (${n.toLocaleString()} programs)`, 'ok');
+          }
         } catch (err) {
           toast((err as Error).message, 'bad');
         }
@@ -333,8 +355,15 @@ export function App() {
       }
       if (action === 'health_run') {
         try {
-          await apiFetch('/api/health/run', { method: 'POST' });
-          toast('Health check finished', 'ok');
+          const res = await apiFetch<{ ok?: boolean; error?: string; health?: { overall?: string } | null }>(
+            '/api/health/run',
+            { method: 'POST' }
+          );
+          if (res.ok === false) {
+            toast(res.error || 'Health check reported errors', 'warn');
+          } else {
+            toast(`Health check finished (${res.health?.overall || 'ok'})`, res.health?.overall === 'down' ? 'warn' : 'ok');
+          }
           fetchGlobal();
         } catch (err) {
           toast((err as Error).message, 'bad');
@@ -445,7 +474,7 @@ export function App() {
         />
 
         <div ref={scrollContainerRef} data-main-scroll className="flex-1 overflow-y-auto overflow-x-hidden">
-          <main key={activeTab} className="p-4 lg:p-6 max-w-[1680px] w-full mx-auto animate-view-enter">
+          <main key={`${activeTab}-${tokenVersion}`} className="p-4 lg:p-6 max-w-[1680px] w-full mx-auto animate-view-enter">
           {(activeTab === 'sources' || activeTab === 'docs' || activeTab === 'scans') && (
             <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#06070b] p-1.5">
               {(
@@ -488,7 +517,15 @@ export function App() {
           {activeTab === 'analytics' && <AnalyticsView charts={charts} onErrorClick={handleErrorClick} />}
           {activeTab === 'livetv' && <LiveTvView onPreview={setPreviewTarget} onToast={toast} />}
           {activeTab === 'guide' && <GuideView onPreview={setPreviewTarget} onToast={toast} />}
-          {activeTab === 'vod' && <VodView status={status} onPreview={setPreviewTarget} onToast={toast} />}
+          {activeTab === 'vod' && (
+            <VodView
+              status={status}
+              initialSeries={pendingVodSeries}
+              onClearInitialSeries={() => setPendingVodSeries(null)}
+              onPreview={setPreviewTarget}
+              onToast={toast}
+            />
+          )}
           {activeTab === 'sources' && (
             <SourcesView
               initialFilter={sourceFilter}
@@ -504,7 +541,9 @@ export function App() {
             <DocsToolsView sseTick={tick} onToast={toast} onRefreshGlobal={fetchGlobal} />
           )}
           {activeTab === 'scans' && <ScansView status={status} onToast={toast} />}
-          {activeTab === 'services' && <ServicesView activity={status?.activity || []} onToast={toast} />}
+          {activeTab === 'services' && (
+            <ServicesView activity={status?.activity || []} onToast={toast} onRefreshGlobal={fetchGlobal} />
+          )}
           {activeTab === 'clients' && <ClientsView status={status} onToast={toast} />}
           {activeTab === 'settings' && (
             <SettingsView sseTick={tick} onToast={toast} onRefreshGlobal={fetchGlobal} />
@@ -520,10 +559,15 @@ export function App() {
         onNavigate={navigate}
         onAction={handlePaletteAction}
         onPreview={setPreviewTarget}
+        onOpenSeries={(series) => {
+          setPendingVodSeries(series);
+          navigate('vod');
+        }}
       />
       <HlsPreviewModal
         target={previewTarget}
         onSelectTarget={setPreviewTarget}
+        onMinimizedChange={setPreviewMinimized}
         onClose={closePreview}
         onToast={toast}
       />
@@ -599,7 +643,7 @@ export function App() {
       <ToastStack
         toasts={toasts}
         onDismiss={dismissToast}
-        dockOffset={Boolean(previewTarget)}
+        dockOffset={Boolean(previewTarget && previewMinimized)}
         onHoverChange={(h) => {
           toastHoverRef.current = h;
         }}

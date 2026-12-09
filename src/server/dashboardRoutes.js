@@ -21,7 +21,11 @@ import { groupParsedEntries } from '../grouping/channelGrouper.js';
 import { detectLabelMismatch, parseResolutionHeight, sendDesktopNotification } from '../checker/diagnostics.js';
 
 function csvCell(val) {
-  const s = String(val ?? '');
+  let s = String(val ?? '');
+  // Neutralize CSV/Excel formula injection (=, +, -, @, tab, CR) on non-numeric strings
+  if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?\d+(\.\d+)?$/.test(s)) {
+    s = `'${s}`;
+  }
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -408,6 +412,7 @@ export function createDashboardRouter({
 
   router.get('/api/channels', apiReadGuard, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const channelId = typeof req.query.channelId === 'string' && req.query.channelId ? req.query.channelId : null;
     const genre = typeof req.query.genre === 'string' && req.query.genre ? req.query.genre : null;
     const search = typeof req.query.search === 'string' && req.query.search ? req.query.search : null;
     const includeHidden = req.query.includeHidden === '1' || req.query.includeHidden === 'true';
@@ -419,6 +424,7 @@ export function createDashboardRouter({
     const pageSize = Number.parseInt(req.query.pageSize, 10) || 24;
 
     const result = repo.queryChannelsPaginated({
+      channelId,
       genre,
       search,
       page,
@@ -1070,9 +1076,14 @@ export function createDashboardRouter({
     }
 
     if (saveInputToDoc && content && filename) {
+      const safeName = path.basename(filename);
+      if (!safeName || safeName.startsWith('.') || safeName.toLowerCase() === 'readme.md') {
+        res.status(400).json({ error: `Refusing to write protected or hidden file "${safeName}" into doc/` });
+        return;
+      }
       try {
         fs.mkdirSync(config.docDir, { recursive: true });
-        const safeDest = path.resolve(config.docDir, path.basename(filename));
+        const safeDest = path.resolve(config.docDir, safeName);
         if (safeDest.startsWith(path.resolve(config.docDir) + path.sep)) {
           fs.writeFileSync(safeDest, content);
         }
@@ -1136,7 +1147,7 @@ export function createDashboardRouter({
   const activeWebRemux = webRemux || new WebRemuxManager({ config, logActivity });
 
   // Mount Control Center extended APIs (SSE, Charts, Settings, Portals, Services, External Player, Doc Upload, Updater, Relay, XMLTV, Web-Remux)
-  router.use(createControlCenterRouter({
+  const controlCenterRouter = createControlCenterRouter({
     repo,
     scanner,
     config,
@@ -1152,7 +1163,11 @@ export function createDashboardRouter({
     getDocCleanJob: () => ({ ...docCleanJob }),
     readHealth: () => readJsonSafe(path.join(config.dataDir, 'health.json')),
     readTunnel: () => readTunnelInfo(config.dataDir)
-  }));
+  });
+  router.use(controlCenterRouter);
+  router.cleanup = () => {
+    controlCenterRouter.cleanup?.();
+  };
 
   return router;
 }

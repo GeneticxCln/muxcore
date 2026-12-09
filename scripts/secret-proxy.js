@@ -63,8 +63,9 @@ const server = http.createServer((req, res) => {
   }
 
   const started = Date.now();
-  const forwardedProto = req.headers['x-forwarded-proto'] || 'https';
-  const forwardedHost = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const rawFwdProto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim().toLowerCase();
+  const forwardedProto = rawFwdProto === 'http' ? 'http' : 'https';
+  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
   const relayHeaders = forwardedHost
     ? {
         'x-forwarded-proto': forwardedProto,
@@ -72,12 +73,25 @@ const server = http.createServer((req, res) => {
         'x-forwarded-prefix': prefix
       }
     : {};
+  // Strip spoofing-prone and privileged headers before proxying to loopback backend
+  const sanitizedHeaders = { ...req.headers };
+  for (const h of [
+    'x-relay-base',
+    'x-admin-token',
+    'authorization',
+    'x-forwarded-for',
+    'x-forwarded-host',
+    'x-forwarded-proto',
+    'x-forwarded-prefix'
+  ]) {
+    delete sanitizedHeaders[h];
+  }
   const upstream = http.request({
     host: '127.0.0.1',
     port: targetPort,
     path: stripped + parsed.search,
     method: req.method,
-    headers: { ...req.headers, ...relayHeaders, host: `127.0.0.1:${targetPort}` }
+    headers: { ...sanitizedHeaders, ...relayHeaders, host: `127.0.0.1:${targetPort}` }
   }, (up) => {
     res.writeHead(up.statusCode || 502, up.headers);
     up.on('aborted', () => {

@@ -32,10 +32,17 @@ def get_token():
 
 def get_page_size():
     try:
-        val = int(float(ADDON.getSetting('page_size') or '60'))
-        return max(20, min(100, val))
+        val = int(float(ADDON.getSetting('page_size') or '48'))
+        return max(24, min(96, val))
     except Exception:
-        return 60
+        return 48
+
+
+def fmt_epg_time(raw):
+    text = str(raw or '').strip()
+    if 'T' in text and len(text) >= 16:
+        return text[11:16]
+    return text
 
 
 def show_nsfw():
@@ -115,9 +122,15 @@ def set_video_meta(li, title, plot='', year=None, rating=None, genres=None, medi
         if plot:
             info['plot'] = plot
         if year:
-            info['year'] = int(year)
+            try:
+                info['year'] = int(year)
+            except Exception:
+                pass
         if rating:
-            info['rating'] = float(rating)
+            try:
+                info['rating'] = float(rating)
+            except Exception:
+                pass
         if genres:
             info['genre'] = ', '.join(genres)
         if media_type:
@@ -263,20 +276,23 @@ def show_live_epg(channel_id, title):
     lines = []
     if epg.get('now'):
         n = epg['now']
-        span = f" ({n.get('start')}–{n.get('end')} UTC)" if n.get('start') and n.get('end') else ''
+        span = f" ({fmt_epg_time(n.get('start'))}–{fmt_epg_time(n.get('end'))} UTC)" if n.get('start') and n.get('end') else ''
         lines.append(f"[B]NOW:[/B] {n.get('title', '')}{span}")
         if n.get('description'):
             lines.append(n['description'])
     if epg.get('next'):
         nx = epg['next']
-        span = f" ({nx.get('start')}–{nx.get('end')} UTC)" if nx.get('start') and nx.get('end') else ''
+        span = f" ({fmt_epg_time(nx.get('start'))}–{fmt_epg_time(nx.get('end'))} UTC)" if nx.get('start') and nx.get('end') else ''
         lines.append(f"\n[B]NEXT:[/B] {nx.get('title', '')}{span}")
     xbmcgui.Dialog().textviewer(f'Live EPG — {title}', '\n'.join(lines))
 
 
 def pick_live_mirror(channel_id, title):
-    data = api_get('/api/channels', {'search': title, 'page': 1, 'pageSize': 100})
+    data = api_get('/api/channels', {'channelId': channel_id, 'page': 1, 'pageSize': 1})
     ch = next((c for c in (data or {}).get('items', []) if c.get('id') == channel_id), None)
+    if not ch:
+        data = api_get('/api/channels', {'search': title, 'page': 1, 'pageSize': 100})
+        ch = next((c for c in (data or {}).get('items', []) if c.get('id') == channel_id), None)
     streams = (ch or {}).get('streams') or []
     if not streams:
         xbmcgui.Dialog().notification(title, 'No mirrors found', xbmcgui.NOTIFICATION_WARNING, 3000)

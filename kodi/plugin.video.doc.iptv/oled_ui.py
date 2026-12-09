@@ -122,6 +122,7 @@ class OledHomeWindow(xbmcgui.WindowXML):
         self._load_catalog()
 
     def _refresh_status(self):
+        self.getControl(BTN_NSFW).setVisible(self._show_nsfw())
         data = self._request('/api/status', timeout=6)
         self.status_cache = data
         if not data:
@@ -137,7 +138,6 @@ class OledHomeWindow(xbmcgui.WindowXML):
         self.getControl(BTN_LIVE).setLabel('Live TV ({:,})'.format(live_n))
         self.getControl(BTN_MOVIES).setLabel('Movies ({:,})'.format(movies_n))
         self.getControl(BTN_SERIES).setLabel('TV Shows ({:,})'.format(series_n))
-        self.getControl(BTN_NSFW).setVisible(self._show_nsfw())
 
     def _mode_title(self):
         labels = {
@@ -407,16 +407,20 @@ class OledHomeWindow(xbmcgui.WindowXML):
         # Fetch Live EPG into the Inspector panel immediately
         epg_data = self._request('/api/channels/{}/epg'.format(urllib.parse.quote(ch_id, safe='')), timeout=6)
         epg = (epg_data or {}).get('epg')
+        def _fmt_time(raw):
+            text = str(raw or '').strip()
+            return text[11:16] if 'T' in text and len(text) >= 16 else text
+
         lines = []
         if epg and epg.get('now'):
             n = epg['now']
-            span = ' ({}–{} UTC)'.format(n.get('start'), n.get('end')) if n.get('start') and n.get('end') else ''
+            span = ' ({}–{} UTC)'.format(_fmt_time(n.get('start')), _fmt_time(n.get('end'))) if n.get('start') and n.get('end') else ''
             lines.append('[COLOR FF34D399]NOW:[/COLOR] {}{}'.format(n.get('title', ''), span))
             if n.get('description'):
                 lines.append(n['description'])
         if epg and epg.get('next'):
             nx = epg['next']
-            span = ' ({}–{} UTC)'.format(nx.get('start'), nx.get('end')) if nx.get('start') and nx.get('end') else ''
+            span = ' ({}–{} UTC)'.format(_fmt_time(nx.get('start')), _fmt_time(nx.get('end'))) if nx.get('start') and nx.get('end') else ''
             lines.append('\n[COLOR FF38BDF8]NEXT:[/COLOR] {}{}'.format(nx.get('title', ''), span))
         if not lines:
             lines.append('No live EPG data returned for this channel.')
@@ -426,7 +430,8 @@ class OledHomeWindow(xbmcgui.WindowXML):
             opts = ['Keep EPG View']
             for s in streams:
                 bits = [x for x in [s.get('resolution'), s.get('videoCodec'), '{}ms'.format(s['latencyMs']) if s.get('latencyMs') is not None else None] if x]
-                opts.append('Play Mirror: {} ({})'.format(s.get('rawName', 'Mirror'), ' • '.join(bits)))
+                suffix = ' ({})'.format(' • '.join(bits)) if bits else ''
+                opts.append('Play Mirror: {}{}'.format(s.get('rawName', 'Mirror'), suffix))
             pick = xbmcgui.Dialog().select('{} — Live Mirrors'.format(title), opts)
             if pick > 0:
                 chosen = streams[pick - 1]

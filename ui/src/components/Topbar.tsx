@@ -88,6 +88,15 @@ export function Topbar({
 
           <button
             onClick={onOpenPalette}
+            className="md:hidden rounded-lg border border-white/[0.08] bg-white/[0.03] p-2 text-zinc-400 hover:border-white/[0.16] hover:text-zinc-200 transition cursor-pointer"
+            title="Search channels, VOD, EPG (Ctrl+K)"
+            aria-label="Open global search"
+          >
+            <Search className="w-3.5 h-3.5 accent-text" />
+          </button>
+
+          <button
+            onClick={onOpenPalette}
             className="hidden md:inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-xs text-zinc-400 hover:border-white/[0.16] hover:text-zinc-200 transition cursor-pointer min-w-[230px] justify-between"
           >
             <span className="flex items-center gap-2 truncate">

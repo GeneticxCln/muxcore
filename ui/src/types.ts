@@ -350,11 +350,14 @@ export interface DocCleanJob {
     playable?: number;
   } | null;
   lastResult: {
-    outputFile?: string;
+    outputFile?: string | null;
     inputFile?: string;
-    totalExtracted?: number;
-    playableCount?: number;
-    channelsCount?: number;
+    parsedLinks?: number;
+    testedUrls?: number;
+    workingStreams?: number;
+    workingChannels?: number;
+    written?: boolean;
+    message?: string;
   } | null;
   lastError: string | null;
 }
@@ -420,6 +423,7 @@ export interface VodItem {
 
 export interface SourceItem {
   id: number;
+  channel_id?: string | null;
   raw_name: string;
   group_title?: string;
   url: string;

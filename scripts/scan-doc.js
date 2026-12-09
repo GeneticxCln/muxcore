@@ -20,7 +20,8 @@ function parseArgs(argv) {
     out: null,
     format: 'm3u',
     onePerChannel: false,
-    help: false
+    help: false,
+    error: null
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -28,23 +29,45 @@ function parseArgs(argv) {
       opts.help = true;
     } else if (arg === '--one-per-channel') {
       opts.onePerChannel = true;
-    } else if (arg === '--format' && argv[i + 1]) {
+    } else if (arg === '--format') {
+      if (!argv[i + 1] || argv[i + 1].startsWith('-')) {
+        opts.error = 'Missing value for --format (expected m3u or txt)';
+        return opts;
+      }
       opts.format = argv[++i].toLowerCase();
     } else if (arg.startsWith('--format=')) {
       opts.format = arg.slice('--format='.length).toLowerCase();
-    } else if ((arg === '--out' || arg === '-o') && argv[i + 1]) {
+    } else if (arg === '--out' || arg === '-o') {
+      if (!argv[i + 1] || argv[i + 1].startsWith('-')) {
+        opts.error = `Missing value for ${arg}`;
+        return opts;
+      }
       opts.out = argv[++i];
     } else if (arg.startsWith('--out=')) {
       opts.out = arg.slice('--out='.length);
-    } else if (!arg.startsWith('-') && !opts.input) {
+    } else if (arg.startsWith('-')) {
+      opts.error = `Unknown option: ${arg}`;
+      return opts;
+    } else if (!opts.input) {
       opts.input = arg;
+    } else {
+      opts.error = `Unexpected extra argument: ${arg}`;
+      return opts;
     }
+  }
+  if (!opts.help && opts.format !== 'm3u' && opts.format !== 'txt') {
+    opts.error = `Unsupported --format "${opts.format}" (expected "m3u" or "txt")`;
   }
   return opts;
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.error) {
+    console.error(`[scan:doc] Error: ${opts.error}`);
+    console.error('Run with --help for usage.');
+    process.exit(2);
+  }
   if (opts.help || !opts.input) {
     console.log(
       'Usage: npm run scan:doc -- <input-file> [--out <output-file>] [--format m3u|txt] [--one-per-channel]\n\n' +

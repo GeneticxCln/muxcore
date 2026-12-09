@@ -27,7 +27,16 @@ import {
   X
 } from 'lucide-react';
 import type { ChannelItem, EpgSlot, GroupStat } from '../types';
-import { apiFetch, avatarGradient, cleanDisplayName, fmtNum, getApiBase, getStoredToken, makeInitials } from '../lib/api';
+import {
+  apiFetch,
+  avatarGradient,
+  cleanDisplayName,
+  downloadWithAuth,
+  fmtNum,
+  getApiBase,
+  getStoredToken,
+  makeInitials
+} from '../lib/api';
 import { clearRecentWatches, useRecentWatches, useUiPreferences } from '../lib/preferences';
 import type { PreviewTarget } from '../components/HlsPreviewModal';
 import { PaginationBar } from '../components/PaginationBar';
@@ -82,6 +91,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
   const [groupSearch, setGroupSearch] = useState('');
+  const [groupsBusy, setGroupsBusy] = useState(false);
   const [epgChannel, setEpgChannel] = useState<{ ch: ChannelItem; loading: boolean; data: EpgPayload | null } | null>(null);
   const [editChannel, setEditChannel] = useState<{
     ch: ChannelItem;
@@ -94,6 +104,8 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const [probingId, setProbingId] = useState<number | null>(null);
   const [pageSize, setPageSize] = useState(24);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const loadReqIdRef = useRef(0);
   const [thumbModal, setThumbModal] = useState<{ idx: number; nonce: number; loading: boolean; error: string | null } | null>(null);
   const [thumbBlobUrl, setThumbBlobUrl] = useState<string | null>(null);
 
@@ -151,6 +163,17 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   const epgReqRef = useRef(0);
 
   useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [exportMenuOpen]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         // A dialog layered above owns Escape; the snapshot lightbox itself is a top layer too
@@ -163,6 +186,9 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
         return;
       }
       if (thumbModal && items.length > 1) {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable) return;
+        if (document.querySelector('[data-modal-layer="top"]:not([data-modal-id="snapshot"])')) return;
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
           setThumbModal((t) =>
@@ -189,6 +215,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   }, [search]);
 
   const load = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     try {
       const qs = new URLSearchParams({
@@ -208,15 +235,17 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
         genres: string[];
         groups: GroupStat[];
       }>(`/api/channels?${qs.toString()}`);
+      if (loadReqIdRef.current !== reqId) return;
       setItems(data.items || []);
       setTotal(data.total || 0);
       setGenres(data.genres || []);
       setGroups(data.groups || []);
       setSelectedIds(new Set());
     } catch (err) {
+      if (loadReqIdRef.current !== reqId) return;
       onToast((err as Error).message, 'bad');
     } finally {
-      setLoading(false);
+      if (loadReqIdRef.current === reqId) setLoading(false);
     }
   }, [page, pageSize, genre, debouncedSearch, includeHidden, favoritesOnly, hdOnly, multiMirrorOnly, hasEpgOnly, onToast]);
 
@@ -322,13 +351,35 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
   };
 
   const setAllGroupsHidden = async (hidden: boolean) => {
-    const targets = groups.filter((g) => g.hidden !== hidden);
-    if (targets.length === 0) return;
-    for (const g of targets) {
-      await apiFetch('/api/groups/toggle', { method: 'POST', json: { group: g.group, hidden } }).catch(() => {});
+    const q = groupSearch.trim().toLowerCase();
+    const visibleGroups = q ? groups.filter((g) => g.group.toLowerCase().includes(q)) : groups;
+    const targets = visibleGroups.filter((g) => g.hidden !== hidden);
+    if (targets.length === 0 || groupsBusy) return;
+    setGroupsBusy(true);
+    let succeeded = 0;
+    let failed = 0;
+    let lastError = '';
+    try {
+      for (const g of targets) {
+        try {
+          await apiFetch('/api/groups/toggle', { method: 'POST', json: { group: g.group, hidden } });
+          succeeded += 1;
+        } catch (err) {
+          failed += 1;
+          lastError = (err as Error).message;
+        }
+      }
+      if (failed > 0 && succeeded === 0) {
+        onToast(`Failed to update groups: ${lastError || 'request error'}`, 'bad');
+      } else if (failed > 0) {
+        onToast(`${hidden ? 'Hidden' : 'Restored'} ${succeeded} group(s), ${failed} failed`, 'warn');
+      } else {
+        onToast(`${hidden ? 'Hidden' : 'Restored'} ${succeeded} group(s)`, 'ok');
+      }
+      load();
+    } finally {
+      setGroupsBusy(false);
     }
-    onToast(`${hidden ? 'Hidden' : 'Restored'} ${targets.length} group(s)`, 'ok');
-    load();
   };
 
   const openEpg = async (ch: ChannelItem) => {
@@ -462,23 +513,11 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
         if (hdOnly) qs.set('minHeight', '1080');
       }
     }
-    const base = getApiBase();
-    const token = getStoredToken();
-    const url = `${base}/api/export/${format}?${qs.toString()}`;
     try {
-      const res = await fetch(url, {
-        headers: token ? { 'x-admin-token': token } : undefined
-      });
-      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
-      const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = `doc-iptv-${scope === 'filtered' ? 'filtered' : 'alive'}.${format}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(objUrl);
+      await downloadWithAuth(
+        `/api/export/${format}?${qs.toString()}`,
+        `doc-iptv-${scope === 'filtered' ? 'filtered' : 'alive'}.${format}`
+      );
       onToast(`Downloaded ${format.toUpperCase()} export`, 'ok');
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -509,7 +548,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {recentLive.map((r) => (
               <button
-                key={`${r.kind}-${r.id}`}
+                key={`${r.kind}:${r.channelId || r.id}`}
                 onClick={() =>
                   onPreview({
                     kind: 'live',
@@ -578,7 +617,7 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
             Groups ({groups.length})
           </button>
 
-          <div className="relative">
+          <div ref={exportMenuRef} className="relative">
             <button
               onClick={() => setExportMenuOpen((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-black px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 transition cursor-pointer"
@@ -1251,13 +1290,19 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
                       <button
                         type="button"
                         onClick={() => {
+                          const ch = editChannel.ch;
                           setEditChannel(null);
                           onPreview({
                             kind: 'live',
                             id: String(m.id),
-                            title: cleanDisplayName(editChannel.ch.name),
+                            channelId: ch.id,
+                            title: cleanDisplayName(ch.name),
                             subtitle: `Mirror #${idx + 1} · ${m.resolution || 'Live'}`,
-                            mirrors: editChannel.ch.streams
+                            logo: ch.logo || null,
+                            mirrors: ch.streams,
+                            epgNow: ch.epgNow || null,
+                            epgNext: ch.epgNext || null,
+                            queue: pageQueue
                           });
                         }}
                         className="rounded-md bg-sky-500/15 border border-sky-500/35 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
@@ -1382,15 +1427,17 @@ export function LiveTvView({ onPreview, onToast }: LiveTvViewProps) {
               />
               <button
                 onClick={() => setAllGroupsHidden(false)}
-                className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                disabled={groupsBusy}
+                className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
               >
-                Show All
+                {groupsBusy ? 'Updating…' : 'Show All'}
               </button>
               <button
                 onClick={() => setAllGroupsHidden(true)}
-                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                disabled={groupsBusy}
+                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
               >
-                Hide All
+                {groupsBusy ? 'Updating…' : 'Hide All'}
               </button>
             </div>
             <div className="overflow-y-auto p-4 space-y-2">

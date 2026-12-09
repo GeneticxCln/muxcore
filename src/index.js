@@ -10,6 +10,7 @@ import { EpgService } from './checker/epgService.js';
 import { XmltvService } from './checker/xmltvService.js';
 import { SourceScanner } from './checker/scanner.js';
 import { killAllPlaybackChildren } from './checker/playbackStage.js';
+import { stopAllThumbnailCaptures } from './checker/thumbnailService.js';
 import { closePinnedAgent } from './security/ssrf.js';
 import { createDashboardRouter } from './server/dashboardRoutes.js';
 import { createApp } from './server/index.js';
@@ -259,6 +260,8 @@ export function startAddonServer(env = process.env) {
       updater.stopScheduler();
       xmltv.stopScheduler();
       webRemux.stopAll({ sync: true });
+      stopAllThumbnailCaptures();
+      dashboardRouter.cleanup?.();
       process.off('SIGINT', onSigInt);
       process.off('SIGTERM', onSigTerm);
       if (watcher) watcher.close();

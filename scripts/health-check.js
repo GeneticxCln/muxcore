@@ -18,7 +18,7 @@ const targets = [
   {
     name: 'addon server',
     optional: false,
-    url: `http://127.0.0.1:${process.env.PORT || '7000'}/manifest.json`
+    url: `http://127.0.0.1:${config.port}/manifest.json`
   },
   {
     name: 'secret proxy',
@@ -96,10 +96,13 @@ fs.renameSync(tempPath, reportPath);
 
 if (!quiet || failed.length > 0) {
   for (const check of checks) {
-    const detail = check.ok
-      ? `${check.statusCode} ${check.latencyMs}ms`
-      : `DOWN (${check.error})`;
-    console.log(`[health] ${check.ok ? 'OK' : 'FAIL'} ${check.name}: ${detail}`);
+    const statusLabel = check.skipped ? 'SKIP' : (check.ok ? 'OK' : 'FAIL');
+    const detail = check.skipped
+      ? `SKIPPED (${check.detail || 'not configured'})`
+      : check.ok
+        ? `${check.statusCode} ${check.latencyMs}ms`
+        : `DOWN (${check.error})`;
+    console.log(`[health] ${statusLabel} ${check.name}: ${detail}`);
   }
   console.log(`[health] overall: ${report.overall}`);
 }

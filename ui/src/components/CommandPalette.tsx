@@ -50,9 +50,10 @@ interface CommandPaletteProps {
   onNavigate: (tab: TabId) => void;
   onAction: (action: PaletteAction) => void;
   onPreview: (target: PreviewTarget) => void;
+  onOpenSeries?: (series: VodItem) => void;
 }
 
-export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview }: CommandPaletteProps) {
+export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview, onOpenSeries }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
   const [liveResults, setLiveResults] = useState<CommandItem[]>([]);
@@ -189,7 +190,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
             group: 'TV Shows',
             keywords: s.name.toLowerCase(),
             icon: Tv,
-            run: () => onNavigate('vod')
+            run: () => (onOpenSeries ? onOpenSeries(s) : onNavigate('vod'))
           });
         }
         setLiveResults(dynamic);
@@ -201,7 +202,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, query, onPreview, onNavigate]);
+  }, [open, query, onPreview, onNavigate, onOpenSeries]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -221,6 +222,11 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
     }
   }, [open]);
 
+  // Clamp selected index whenever filtered results shrink
+  useEffect(() => {
+    setSelected((s) => (filtered.length === 0 ? 0 : Math.min(s, filtered.length - 1)));
+  }, [filtered.length]);
+
   // Keep the keyboard-selected row visible while arrowing through a long result list
   useEffect(() => {
     if (!open) return;
@@ -232,6 +238,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction, onPreview 
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-modal-id="confirm"],[data-modal-id="token"]')) return;
         onClose();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();

@@ -1142,14 +1142,22 @@ export class AddonRepository {
     `).get();
 
     const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
+    const activeSourcesRow = this.db.prepare(`
+      SELECT COUNT(*) AS active_sources
+      FROM sources s
+      JOIN channels c ON c.id = s.channel_id
+      WHERE s.is_active = 1${videoClause}${channelClause}
+    `).get();
     const channelsRow = this.db.prepare(`
       SELECT COUNT(*) AS active_channels
       FROM channels c
-      WHERE EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})
+      WHERE EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})${channelClause}
     `).get();
 
     return {
       ...sourcesRow,
+      active_sources: activeSourcesRow.active_sources,
       active_channels: channelsRow.active_channels
     };
   }
@@ -1273,6 +1281,7 @@ export class AddonRepository {
    * Paginated Live TV channel browser for the dashboard, including all active mirrors per channel.
    */
   queryChannelsPaginated({
+    channelId = null,
     genre = null,
     search = null,
     page = 1,
@@ -1294,6 +1303,11 @@ export class AddonRepository {
       `EXISTS (SELECT 1 FROM sources s WHERE s.channel_id = c.id AND s.is_active = 1${videoClause})${channelClause}`
     ];
     const params = [];
+
+    if (channelId) {
+      where.push(`c.id = ?`);
+      params.push(String(channelId));
+    }
 
     if (favoritesOnly) {
       where.push(`EXISTS (SELECT 1 FROM favorite_channels fc_f WHERE fc_f.channel_id = c.id)`);
@@ -1363,9 +1377,8 @@ export class AddonRepository {
           where.push(`1 = 0`);
         } else {
           const ids = [...matchedChannelIds];
-          const placeholders = ids.map(() => '?').join(',');
-          where.push(`c.id IN (${placeholders})`);
-          params.push(...ids);
+          where.push(`c.id IN (SELECT value FROM json_each(?))`);
+          params.push(JSON.stringify(ids));
         }
       }
     }
@@ -1620,6 +1633,8 @@ export class AddonRepository {
   }
 
   getActiveSourcesForExport({ genre = null } = {}) {
+    const videoClause = this._activeVideoClause('s');
+    const channelClause = this._activeChannelClause('c', { respectHiddenGroups: true });
     const where = [`s.is_active = 1`, `s.source_type != 'iptv_playlist'`];
     const params = [];
     if (genre) {
@@ -1634,7 +1649,7 @@ export class AddonRepository {
              c.display_name, c.group_name, c.logo_url
       FROM sources s
       JOIN channels c ON c.id = s.channel_id
-      WHERE ${where.join(' AND ')}
+      WHERE ${where.join(' AND ')}${videoClause}${channelClause}
       ORDER BY c.group_name COLLATE NOCASE ASC, c.display_name COLLATE NOCASE ASC, s.id ASC
     `).all(...params);
   }

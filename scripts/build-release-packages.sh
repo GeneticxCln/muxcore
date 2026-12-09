@@ -25,8 +25,8 @@ rm -rf "${ROOT_DIR}/ui/src-tauri/target/release/bundle/deb" "${ROOT_DIR}/ui/src-
 )
 
 # Collect Tauri-built .deb and .rpm with clean, standardized filenames
-DEB_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/deb" -maxdepth 1 -name "*${VERSION}*.deb" | head -n 1)"
-RPM_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/rpm" -maxdepth 1 -name "*${VERSION}*.rpm" | head -n 1)"
+DEB_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/deb" -maxdepth 1 -name "*.deb" | head -n 1)"
+RPM_SRC="$(find "${ROOT_DIR}/ui/src-tauri/target/release/bundle/rpm" -maxdepth 1 -name "*.rpm" | head -n 1)"
 
 if [[ -n "${DEB_SRC}" && -f "${DEB_SRC}" ]]; then
   cp "${DEB_SRC}" "${OUT_DIR}/doc-iptv-control-center_${VERSION}_amd64.deb"

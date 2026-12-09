@@ -180,7 +180,10 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
     return () => window.removeEventListener('keydown', onEsc);
   }, [selectedProg]);
 
+  const loadReqIdRef = useRef(0);
+
   const load = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     try {
       const qs = new URLSearchParams({
@@ -192,12 +195,14 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
       if (genre) qs.set('genre', genre);
       if (onlyMatched) qs.set('onlyMatched', '1');
       const res = await apiFetch<GuidePayload>(`/api/epg/guide?${qs.toString()}`);
+      if (loadReqIdRef.current !== reqId) return;
       setGuide(res);
       setNowClock(res.nowMs || Date.now());
     } catch (err) {
+      if (loadReqIdRef.current !== reqId) return;
       onToast((err as Error).message, 'bad');
     } finally {
-      setLoading(false);
+      if (loadReqIdRef.current === reqId) setLoading(false);
     }
   }, [hours, page, debouncedSearch, genre, onlyMatched, onToast]);
 
@@ -258,12 +263,24 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
   const refreshFeeds = async () => {
     setRefreshing(true);
     try {
-      const res = await apiFetch<{ results?: Array<{ name: string; ok: boolean; count?: number; error?: string }> }>(
-        '/api/epg/refresh',
-        { method: 'POST' }
-      );
-      const imported = (res.results || []).reduce((acc, r) => acc + (r.count || 0), 0);
-      onToast(`XMLTV refresh complete: ${imported.toLocaleString()} programs indexed`, 'ok');
+      const res = await apiFetch<{
+        alreadyRunning?: boolean;
+        results?: Array<{ name: string; ok: boolean; count?: number; error?: string }>;
+      }>('/api/epg/refresh', { method: 'POST' });
+      if (res.alreadyRunning) {
+        onToast('XMLTV feed refresh is already running', 'info');
+        return;
+      }
+      const results = res.results || [];
+      const failed = results.filter((r) => r.ok === false);
+      const imported = results.reduce((acc, r) => acc + (r.count || 0), 0);
+      if (failed.length > 0 && failed.length === results.length) {
+        onToast(`XMLTV refresh failed: ${failed[0].error || 'all feeds failed'}`, 'bad');
+      } else if (failed.length > 0) {
+        onToast(`XMLTV refreshed: ${imported.toLocaleString()} programs (${failed.length} feed(s) failed)`, 'warn');
+      } else {
+        onToast(`XMLTV refresh complete: ${imported.toLocaleString()} programs indexed`, 'ok');
+      }
       load();
     } catch (err) {
       onToast((err as Error).message, 'bad');
@@ -524,7 +541,10 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
           </div>
 
           <button
-            onClick={() => setOnlyMatched((v) => !v)}
+            onClick={() => {
+              setOnlyMatched((v) => !v);
+              setPage(1);
+            }}
             className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
               onlyMatched
                 ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
@@ -749,12 +769,17 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                 <button
                   onClick={() => {
                     const ch = selectedProg.ch;
+                    const prog = selectedProg.prog;
                     setSelectedProg(null);
                     onPreview({
                       kind: 'live',
                       id: String(ch.bestSourceId),
+                      channelId: ch.id,
                       title: cleanDisplayName(ch.name),
-                      subtitle: `${selectedProg.prog.title} · ${ch.resolution || 'Live'}`
+                      subtitle: `${prog.title} · ${ch.resolution || 'Live'}`,
+                      logo: ch.logo || null,
+                      epgNow: prog,
+                      queue: guideQueue
                     });
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-sky-400 cursor-pointer"

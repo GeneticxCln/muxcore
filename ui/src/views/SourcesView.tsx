@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   Copy,
@@ -78,7 +78,10 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onPreview, on
     return () => window.removeEventListener('keydown', onEsc);
   }, [addModalOpen]);
 
+  const loadReqIdRef = useRef(0);
+
   const load = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     setLoading(true);
     try {
       const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
@@ -92,13 +95,15 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onPreview, on
       if (errorFilter) qs.set('errorFilter', errorFilter);
       if (debouncedSearch) qs.set('search', debouncedSearch);
       const data = await apiFetch<{ items: SourceItem[]; total: number }>(`/api/sources?${qs.toString()}`);
+      if (loadReqIdRef.current !== reqId) return;
       setItems(data.items || []);
       setTotal(data.total || 0);
       setSelectedIds([]);
     } catch (err) {
+      if (loadReqIdRef.current !== reqId) return;
       onToast((err as Error).message, 'bad');
     } finally {
-      setLoading(false);
+      if (loadReqIdRef.current === reqId) setLoading(false);
     }
   }, [page, pageSize, stage, originType, activeOnly, errorFilter, debouncedSearch, onToast]);
 
@@ -474,6 +479,7 @@ export function SourcesView({ initialFilter, onClearInitialFilter, onPreview, on
                               onPreview({
                                 kind: 'live',
                                 id: String(s.id),
+                                channelId: s.channel_id || undefined,
                                 title: s.raw_name || `Source #${s.id}`,
                                 subtitle: `${s.resolution || s.stage}${s.latency_ms ? ` · ${s.latency_ms}ms` : ''}`
                               })

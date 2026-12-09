@@ -111,11 +111,19 @@ async function main() {
   const skipHealthCheck = process.argv.includes('--skip-health-check');
   const portalsPath = config.vodPortalsPath;
   if (!fs.existsSync(portalsPath)) {
+    if (refresh) {
+      console.log(`[vod-import] Skipping scheduled refresh: ${portalsPath} not configured.`);
+      return;
+    }
     throw new Error(`Missing ${portalsPath}; add credentialed Xtream portal URLs (one per line) first.`);
   }
 
   const portals = parsePortalUrls(fs.readFileSync(portalsPath, 'utf8'));
   if (portals.length === 0) {
+    if (refresh) {
+      console.log(`[vod-import] Skipping scheduled refresh: no credentialed Xtream portal URLs in ${portalsPath}.`);
+      return;
+    }
     throw new Error(`No credentialed Xtream portal URLs found in ${portalsPath}.`);
   }
 
@@ -237,37 +245,40 @@ async function main() {
   const newMovies = [];
   const newSeries = [];
 
+  const configuredPortalIds = new Set(portals.map((p) => p.id));
+
   if (previous) {
-    // Preserve previous items ONLY from portals not confirmed dead during this refresh
+    // Preserve previous items ONLY from portals still configured in data/portals.txt and not confirmed dead
+    const keepPortal = (pid) => Boolean(pid) && configuredPortalIds.has(pid) && !deadPortalIds.has(pid);
     for (const portal of Array.isArray(previous.portals) ? previous.portals : []) {
-      if (portal?.id && portal?.url && !deadPortalIds.has(portal.id)) {
+      if (portal?.id && portal?.url && keepPortal(portal.id)) {
         usedPortals.set(portal.id, portal);
       }
     }
     for (const movie of Array.isArray(previous.movies) ? previous.movies : []) {
       const mirrors = Array.isArray(movie.mirrors)
-        ? movie.mirrors.filter((m) => !deadPortalIds.has(m.portalId))
-        : (deadPortalIds.has(movie.portalId) ? [] : null);
+        ? movie.mirrors.filter((m) => keepPortal(m.portalId))
+        : (keepPortal(movie.portalId) ? null : []);
       if (mirrors && mirrors.length === 0) continue;
       if (mirrors && mirrors.length > 0) {
         movie.mirrors = mirrors;
         movie.portalId = mirrors[0].portalId;
         movie.streamUrl = mirrors[0].streamUrl;
-      } else if (deadPortalIds.has(movie.portalId)) {
+      } else if (!keepPortal(movie.portalId)) {
         continue;
       }
       movieByKey.set(dedupeKey('movie', movie), movie);
     }
     for (const show of Array.isArray(previous.series) ? previous.series : []) {
       const mirrors = Array.isArray(show.mirrors)
-        ? show.mirrors.filter((m) => !deadPortalIds.has(m.portalId))
-        : (deadPortalIds.has(show.portalId) ? [] : null);
+        ? show.mirrors.filter((m) => keepPortal(m.portalId))
+        : (keepPortal(show.portalId) ? null : []);
       if (mirrors && mirrors.length === 0) continue;
       if (mirrors && mirrors.length > 0) {
         show.mirrors = mirrors;
         show.portalId = mirrors[0].portalId;
         show.xtreamSeriesId = mirrors[0].xtreamSeriesId;
-      } else if (deadPortalIds.has(show.portalId)) {
+      } else if (!keepPortal(show.portalId)) {
         continue;
       }
       seriesByKey.set(dedupeKey('series', show), show);

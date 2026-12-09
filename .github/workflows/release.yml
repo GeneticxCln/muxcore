@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v2.0.1)'
+        description: 'Release tag to build & publish (e.g. v2.4.2)'
         required: true
         type: string
 
@@ -64,12 +64,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
 
       - name: Install dependencies, build UI & run tests
         run: |
           npm ci
           npm --prefix ui ci
           npm run build:ui
+          npm --prefix ui test
           npm run build:kodi
           npm test
 
@@ -99,6 +103,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

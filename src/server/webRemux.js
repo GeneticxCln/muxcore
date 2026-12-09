@@ -87,6 +87,7 @@ export class WebRemuxManager {
     const args = [
       '-hide_banner',
       '-loglevel', 'error',
+      '-protocol_whitelist', 'http,tcp,crypto,file,pipe',
       '-reconnect', '1',
       '-reconnect_streamed', '1',
       '-reconnect_delay_max', '3',
@@ -136,6 +137,9 @@ export class WebRemuxManager {
       }
     });
 
+    // Register the session BEFORE polling so the initial synchronous poll sees this session as active.
+    this.sessions.set(key, session);
+
     session.readyPromise = new Promise((resolve, reject) => {
       const deadline = Date.now() + 12000;
       let timer = null;
@@ -167,6 +171,7 @@ export class WebRemuxManager {
           // Ignore transient ENOENT during FFmpeg atomic playlist rename
         }
         if (proc.exitCode !== null || proc.signalCode !== null || this.sessions.get(key) !== session) {
+          if (this.sessions.get(key) === session) this.stop(key);
           finish(new Error(stderrTail.trim() || `FFmpeg exited (${proc.exitCode ?? proc.signalCode})`));
           return;
         }
@@ -181,9 +186,13 @@ export class WebRemuxManager {
       poll();
     });
 
-    this.sessions.set(key, session);
     this.logActivity?.(`Started on-demand FFmpeg Web-Remux preview for source #${key}`, 'info');
-    await session.readyPromise;
+    try {
+      await session.readyPromise;
+    } catch (err) {
+      if (this.sessions.get(key) === session) this.stop(key);
+      throw err;
+    }
     return session;
   }
 

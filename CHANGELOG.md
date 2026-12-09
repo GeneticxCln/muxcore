@@ -2,6 +2,23 @@
 
 All notable changes to this project.
 
+## [2.4.2] — 2026-12-09
+
+### Fixed
+
+- **Web-Remux Preview:** `WebRemuxManager.ensureSession()` now registers the session before its initial synchronous poll (previously failing deterministically with `502 FFmpeg exited (null)` and leaking child processes), cleans up on rejection, enforces `-protocol_whitelist http,tcp,crypto,file,pipe`, and routes `/api/preview/hls/:sourceId/index.m3u8` through loopback-forced SSRF-validated relay even when `ENABLE_STREAM_RELAY=false`.
+- **Stream Relay & Multiplexing:** Excluded `.m3u8` HLS playlists from `MultiplexHub` and included the resolved primary URL in `hubKey` so raw `.ts` hubs never hijack `.m3u8` requests; cross-origin HLS segments (`payload.k === 'seg'`) now strip sensitive headers via `headersForOrigin()`.
+- **Thumbnail Capture Hardening:** Requires `valid_media`/`playable` probe stage and binary container verification (`detectMediaContainer`), strips cross-origin auth headers on HLS segments, uses private `fs.mkdtempSync()` directories, and kills in-flight FFmpeg children cleanly on server shutdown.
+- **XMLTV, Database & Settings:** `buildXmltvDocument()` queries active channel keys via `queryEpgForKeys()` instead of truncating across the full `epg_programs` table; `getActiveSourcesForExport()` and `getSummaryCounts()` now respect hidden groups and `minLiveHeight`; `hasEpg` uses `json_each(?)` with no SQLite parameter cap; `GET /api/channels` supports exact `channelId` lookup; `PUT /api/settings` validates atomically before mutating config; `loadConfig()` coerces/clamps `data/settings.json` overrides on boot; `vodImportChild` is terminated on shutdown.
+- **Xtream, Exports & Doc Cleaner:** Loopback-gated `x-forwarded-proto` and derived HTTPS port `443` in `/player_api.php`; aligned `stripExt`/`extractContainerExt` to 1–8 char extensions; neutralized spreadsheet formula injection in `/api/export/csv`; rejected dotfiles and `README.md` in `scan-to-working` when `saveInputToDoc: true`; stripped leading dots in `buildWorkingDocFilename()`.
+- **Desktop (Tauri 2):** `start_optional_services()` checks `systemctl --user is-enabled`, starts enabled companion units non-blockingly (`--no-block`), and runs *after* `navigate_to_backend()` so local installs never hang or crash-loop unconfigured proxy/tunnel units; `restart_backend` runs off the GTK main thread via `spawn_blocking` and `boot.html` resets error/progress UI while retrying; `close_to_tray` only hides the window when a system tray icon was actually created.
+- **Scripts, Systemd, Kodi (v1.1.3) & CI:** Guarded `stremio-doc-vod-refresh.service` with `ConditionPathExists`/`ConditionFileNotEmpty` and clean exit on empty portals; pruned deleted portals during `import-vod.js --refresh`; isolated `DATA_DIR` in `acceptance-fixture.js`; fixed `health-check.js` skipped formatting and port discovery; stripped spoofing/privileged headers in `secret-proxy.js`; fixed prerelease `.rpm` lookup in `build-release-packages.sh`; validated CLI flags in `scan-doc.js`; made `build-kodi-zip.js` deterministic; updated Kodi addon to `1.1.3` (exact `channelId` mirror lookup, clean `HH:MM` EPG times, aligned `page_size`, safer legacy metadata fallback, NSFW toggle visibility when offline); added `npm --prefix ui test` to `release.yml` and `cache-dependency-path` across CI/Release workflows.
+- **Control Center UI:** Remounts the active tab when `ADMIN_TOKEN` or server URL is saved; synchronously scopes `HlsPreviewModal` mirror ID and `remuxMode` per target to eliminate cross-kind Render-1 requests; blocks all player hotkeys/Escape while top-layer dialogs are open; raises mobile drawer above docked mini-player (`z-[55]`) and offsets toasts only when docked; adds stale-request guards (`loadReqIdRef`) in Live TV, Guide, VOD, and Sources; resets Guide page on `onlyMatched` toggle; surfaces real EPG/health/groups errors and Doc Cleaner completion/error banners; caps browser uploads at 11 MB; keeps Portals log auto-scrolling past 80 lines; opens TV Show episodes directly from Command Palette; reverts failed optimistic toggles and improves numeric input editing in Settings; adds mobile search button and `degraded` amber health coloring.
+
+### Tests
+
+- Added 9 backend regression tests in `test/auditV242Regressions.test.js` (121 total backend tests across 22 files) and 3 UI interaction regression tests in `ui/src/App.test.tsx` (12 total UI tests).
+
 ## [2.4.1] — 2026-12-08
 
 ### Fixed

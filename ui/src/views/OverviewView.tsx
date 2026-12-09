@@ -109,7 +109,12 @@ export function OverviewView({
       label: 'System Health',
       value: (status?.health?.overall || 'OK').toUpperCase(),
       sub: status?.tunnel?.host ? `Tunnel active` : 'Local loopback',
-      accent: status?.health?.overall === 'down' ? 'text-rose-400' : 'text-emerald-400',
+      accent:
+        status?.health?.overall === 'down'
+          ? 'text-rose-400'
+          : status?.health?.overall === 'degraded'
+            ? 'text-amber-400'
+            : 'text-emerald-400',
       icon: ShieldCheck,
       tab: 'services' as TabId
     }

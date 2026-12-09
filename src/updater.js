@@ -69,7 +69,7 @@ export class AutoUpdater {
     this._checkPromise = null;
 
     this.state = {
-      currentVersion: normalizeVersion(config.addonVersion || '2.0.0'),
+      currentVersion: normalizeVersion(config.addonVersion || '2.4.2'),
       latestVersion: null,
       updateAvailable: false,
       releaseTag: null,

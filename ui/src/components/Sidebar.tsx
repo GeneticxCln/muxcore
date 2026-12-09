@@ -77,7 +77,7 @@ export function Sidebar({
   const portalsCount = status?.vod?.portals ?? 0;
   const sourcesTotal = status?.counts?.total_sources ?? 0;
   const healthOverall = status?.health?.overall;
-  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.4.1';
+  const versionLabel = updater?.currentVersion ? `v${updater.currentVersion}` : 'v2.4.2';
   const hasUpdate = Boolean(updater?.updateAvailable);
 
   const isPipelineTab = (t: TabId) => t === 'sources' || t === 'docs' || t === 'scans';
@@ -270,6 +270,7 @@ export function Sidebar({
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         onSelect(item.id);
@@ -333,6 +334,7 @@ export function Sidebar({
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         onSelect(item.id);
@@ -434,7 +436,8 @@ export function Sidebar({
             <span className="font-mono text-zinc-600">
               :{(() => {
                 try {
-                  return new URL(meta.serverBase).port || '7000';
+                  const u = new URL(meta.serverBase);
+                  return u.port || (u.protocol === 'https:' ? '443' : '80');
                 } catch {
                   return '7000';
                 }
@@ -475,7 +478,7 @@ export function Sidebar({
     <>
       <div className="hidden lg:block shrink-0 h-full">{renderContent(collapsed)}</div>
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden" data-modal-layer="top" data-modal-id="mobile-nav">
+        <div className="fixed inset-0 z-[55] flex lg:hidden" data-modal-layer="top" data-modal-id="mobile-nav">
           <div className="fixed inset-0 bg-black/80 backdrop-blur-xs" onClick={onCloseMobile} />
           <div className="relative z-50 h-full">{renderContent(false)}</div>
         </div>
