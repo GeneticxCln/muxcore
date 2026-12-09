@@ -196,7 +196,7 @@ export class AutoUpdater {
     this.timer = null;
     this._checkPromise = null;
 
-    const serverVer = normalizeVersion(config.addonVersion || '3.0.1');
+    const serverVer = normalizeVersion(config.addonVersion || '3.0.2');
     this.state = {
       currentVersion: serverVer,
       serverVersion: serverVer,

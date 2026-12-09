@@ -1,6 +1,6 @@
 [package]
 name = "muxcore-control-center"
-version = "3.0.1"
+version = "3.0.2"
 description = "MuxCore — Native OLED Control Center"
 authors = ["MuxCore"]
 edition = "2021"

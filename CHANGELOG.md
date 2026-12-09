@@ -2,6 +2,17 @@
 
 All notable changes to this project.
 
+## [3.0.2] — 2026-12-09
+
+### Fixed
+
+- **Desktop startup:** The Control Center now repairs stale systemd user units before starting the backend. When the checkout is moved/renamed or the `doc-iptv-node` shim disappears, units pointing at the old `WorkingDirectory`/`ExecStart` are rewritten to the detected project root and `node` binary, followed by `systemctl --user daemon-reload`. This also runs before the boot splash's **Retry Connection** restart. Healthy units are left untouched.
+- **Startup diagnostics:** A failed launch no longer shows only `Server did not start listening on 127.0.0.1:7000 within 12s`. The boot splash now includes the unit's `systemctl --user show` state (`Result`, `ExecMainStatus`, `SubState`) and the relevant `journalctl` cause (for example `Failed at step CHDIR …: No such file or directory`), and `systemctl start/restart` failures include their stderr.
+
+### Tests
+
+- Added 15 desktop Rust tests (`npm run test:desktop`, now wired into the Tauri CI job) covering unit parsing, stale-unit detection and repair against a temporary unit directory, and the startup failure-message path.
+
 ## [3.0.1] — 2026-12-09
 
 ### Changed

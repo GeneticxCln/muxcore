@@ -107,10 +107,10 @@ Download the package for your distribution from [**Releases (latest)**](https://
 
 | Distribution | Package | Install |
 | :--- | :--- | :--- |
-| **Debian / Ubuntu / Mint / Pop!\_OS** | `muxcore-control-center_3.0.1_amd64.deb` | `sudo apt install ./muxcore-control-center_3.0.1_amd64.deb` |
-| **Fedora / RHEL / openSUSE** | `muxcore-control-center-3.0.1-1.x86_64.rpm` | `sudo dnf install ./muxcore-control-center-3.0.1-1.x86_64.rpm` |
-| **Arch Linux / CachyOS / Manjaro** | `muxcore-control-center-3.0.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./muxcore-control-center-3.0.1-1-x86_64.pkg.tar.zst` |
-| **Portable Linux (any distro)** | `muxcore-control-center-3.0.1-linux-x86_64.tar.zst` | `tar --zstd -xf muxcore-control-center-3.0.1-linux-x86_64.tar.zst` |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `muxcore-control-center_3.0.2_amd64.deb` | `sudo apt install ./muxcore-control-center_3.0.2_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `muxcore-control-center-3.0.2-1.x86_64.rpm` | `sudo dnf install ./muxcore-control-center-3.0.2-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `muxcore-control-center-3.0.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./muxcore-control-center-3.0.2-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (any distro)** | `muxcore-control-center-3.0.2-linux-x86_64.tar.zst` | `tar --zstd -xf muxcore-control-center-3.0.2-linux-x86_64.tar.zst` |
 | **Kodi 20 / 21 add-on** | `muxcore-kodi-plugin.zip` | Kodi → *Add-ons → Install from zip file* |
 
 > [!NOTE]
@@ -152,12 +152,12 @@ npm run release:packages  # .deb, .rpm, Arch .pkg.tar.zst, portable .tar.zst, Ko
 No build step: this tarball already contains the server, the compiled Control Center UI, and the Kodi add-on sources. Requires Node.js `>= 22.5.0`, `ffmpeg`, and `ffprobe`.
 
 ```bash
-BASE=https://github.com/GeneticxCln/muxcore/releases/download/v3.0.1
+BASE=https://github.com/GeneticxCln/muxcore/releases/download/v3.0.2
 mkdir -p ~/muxcore && cd ~/muxcore
-curl -fLO "$BASE/muxcore-3.0.1-server.tar.zst"
+curl -fLO "$BASE/muxcore-3.0.2-server.tar.zst"
 curl -fLO "$BASE/SHA256SUMS.txt"
 sha256sum -c --ignore-missing SHA256SUMS.txt   # verify the download
-tar --zstd -xf muxcore-3.0.1-server.tar.zst
+tar --zstd -xf muxcore-3.0.2-server.tar.zst
 npm ci --omit=dev
 npm start                                       # http://127.0.0.1:7000/
 ```

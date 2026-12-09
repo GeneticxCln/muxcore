@@ -513,7 +513,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Server: v{updater?.serverVersion || updater?.currentVersion || '3.0.1'}
+                  Server: v{updater?.serverVersion || updater?.currentVersion || '3.0.2'}
                 </span>
                 {updater?.desktopVersion && (
                   <span

@@ -30,12 +30,12 @@ describe('MuxCore rebrand identity & compatibility', () => {
     db?.close();
   });
 
-  it('serves MuxCore 3.0.1 while keeping the legacy addon id and catalog ids', async () => {
+  it('serves MuxCore 3.0.2 while keeping the legacy addon id and catalog ids', async () => {
     const res = await fetch(`${baseUrl}/manifest.json`);
     assert.equal(res.status, 200);
     const manifest = await res.json();
     assert.equal(manifest.name, 'MuxCore');
-    assert.equal(manifest.version, '3.0.1');
+    assert.equal(manifest.version, '3.0.2');
     assert.equal(manifest.id, 'local.doc.iptv.addon');
     assert.ok(manifest.catalogs.some((c) => c.id === 'doc_tv_channels'));
   });
@@ -48,15 +48,15 @@ describe('MuxCore rebrand identity & compatibility', () => {
     assert.equal((await fetch(`${baseUrl}/stream/tv/docsrc_unknown.json`)).status, 200);
   });
 
-  it('keeps version 3.0.1 in sync across manifests and changelog', () => {
+  it('keeps version 3.0.2 in sync across manifests and changelog', () => {
     for (const rel of ['package.json', 'ui/package.json', 'ui/src-tauri/tauri.conf.json']) {
-      assert.equal(readJson(rel).version, '3.0.1', rel);
+      assert.equal(readJson(rel).version, '3.0.2', rel);
     }
     assert.match(
       fs.readFileSync(path.join(ROOT, 'ui/src-tauri/Cargo.toml'), 'utf8'),
-      /^version\s*=\s*"3\.0\.1"/m
+      /^version\s*=\s*"3\.0\.2"/m
     );
-    assert.match(fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8'), /^## \[3\.0\.1\]/m);
+    assert.match(fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8'), /^## \[3\.0\.2\]/m);
   });
 
   it('uses MuxCore defaults while preserving frozen identifiers', () => {

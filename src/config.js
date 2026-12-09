@@ -9,9 +9,9 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 function readPackageVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-    return String(pkg.version || '3.0.1');
+    return String(pkg.version || '3.0.2');
   } catch {
-    return '3.0.1';
+    return '3.0.2';
   }
 }
 
