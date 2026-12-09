@@ -331,7 +331,7 @@ export function createRelayExecutor({ config, signer, repo = null }) {
     res.on('error', detach);
   }
 
-  async function executeRelay(req, res, candidates, { isSegment = false, channelName = null } = {}) {
+  async function executeRelay(req, res, candidates, { isSegment = false, channelName = null, loopbackOnly = false } = {}) {
     if (!Array.isArray(candidates) || candidates.length === 0) {
       res.status(404).end('stream unavailable');
       return;
@@ -498,12 +498,13 @@ export function createRelayExecutor({ config, signer, repo = null }) {
           repo?.recordPlaybackEvent?.(chosenCandidate.sourceId, { ok: true, bytes: total });
         }
         const relayBase = resolveRelayBaseUrl(req, config);
-        const signSeg = signer && config.relayProxyHlsSegments !== false
+        const signSeg = signer && (loopbackOnly || config.relayProxyHlsSegments !== false)
           ? (absUrl) => {
               const segToken = signer.sign({
                 k: 'seg',
                 u: absUrl,
                 sid: chosenCandidate?.sourceId || null,
+                ...(loopbackOnly ? { lb: 1 } : {}),
                 exp: Math.floor(Date.now() / 1000) + SEG_TTL_SECONDS
               });
               return `${relayBase}/play/${segToken}`;
@@ -776,18 +777,23 @@ export function createStreamRelayRouter({ repo, vod, config, signer, executeRela
 
   router.options('/play/:token', cors);
   router.get('/play/:token', cors, async (req, res) => {
-    if (!config.enableStreamRelay) {
+    const payload = signer.verify(req.params.token);
+    const fromLoopback = isLoopbackAddress(req.socket?.remoteAddress || '');
+    const isInternalLoopbackSeg = Boolean(payload && payload.k === 'seg' && payload.lb === 1 && fromLoopback);
+    if (!config.enableStreamRelay && !isInternalLoopbackSeg) {
       res.status(404).end('relay disabled');
       return;
     }
-    const payload = signer.verify(req.params.token);
-    if (!payload) {
+    if (!payload || (payload.lb === 1 && !fromLoopback)) {
       res.status(403).end('invalid relay token');
       return;
     }
 
     const candidates = resolveCandidates(payload, { repo, vod });
-    await relayFn(req, res, candidates, { isSegment: payload.k === 'seg' });
+    await relayFn(req, res, candidates, {
+      isSegment: payload.k === 'seg',
+      loopbackOnly: payload.lb === 1
+    });
   });
 
   return router;

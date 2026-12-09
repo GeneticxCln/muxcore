@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/GeneticxCln/stremio-doc-iptv-addon/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node.js-22.5%2B-10b981?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0_Native_Linux-38bdf8?style=flat-square&logo=tauri&logoColor=white)](https://v2.tauri.app)
-[![Tests](https://img.shields.io/badge/Tests-133_Passing_(121_Node_%2B_12_UI)-10b981?style=flat-square)](./test)
+[![Tests](https://img.shields.io/badge/Tests-141_Passing_(126_Node_%2B_15_UI)-10b981?style=flat-square)](./test)
 [![Packages](https://img.shields.io/badge/Packages-.deb_%7C_.rpm_%7C_.pkg.tar.zst_%7C_.tar.zst-a855f7?style=flat-square)](https://github.com/GeneticxCln/stremio-doc-iptv-addon/releases)
 
 **A self-hosted IPTV & VOD media engine with a pure-OLED Web & Tauri 2 Desktop Control Center.**
@@ -20,12 +20,11 @@ Ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` files from `doc/`, veri
 
 ---
 
-## Highlights in v2.4.2
+## Highlights in v2.4.3
 
-- **Reliable On-Demand FFmpeg Web-Remux & SSRF-Safe Streaming** — Fixed the session-registration race in `WebRemuxManager`, enforced `-protocol_whitelist http,tcp,crypto,file,pipe`, forced loopback SSRF-validated relay for Web-Remux even when global relay is off, isolated `.ts` multiplex hubs from `.m3u8` HLS playlists, and stripped cross-origin auth headers on proxied HLS segments and thumbnail samples.
-- **Zero-Hang Desktop Startup & Responsive Retry** — Tauri 2 now navigates to the Control Center immediately, starts only explicitly enabled companion services (`is-enabled` + `--no-block`), runs **Retry Connection** off the GTK main thread, and never hides windows when no system tray host is available.
-- **Full XMLTV Export, Atomic Settings & Accurate Counts** — `/xmltv.php` filters programs to active channel keys so late-alphabet channels are never truncated, `PUT /api/settings` validates atomically, `data/settings.json` overrides are coerced/clamped on boot, exports and summary counts honor hidden groups and `minLiveHeight`, and CSV exports neutralize formula injection.
-- **Smarter Control Center UI & Kodi v1.1.3** — Immediate active-tab remount on `ADMIN_TOKEN` save, race-free HLS target switching and modal hotkey/Escape layering, stale-request guards across paginated views, real Doc Cleaner completion/error banners, direct TV Show episode navigation from Command Palette, exact `channelId` mirror lookup and clean `HH:MM` EPG formatting in Kodi v1.1.3, plus deterministic Kodi zip builds.
+- **Web-Remux & Thumbnail Hardening** — Fixed `detectMediaContainer(sample).valid` checking in thumbnail capture, authorized loopback-only signed HLS segment tokens for Web-Remux even when `ENABLE_STREAM_RELAY=false` or `RELAY_PROXY_HLS_SEGMENTS=false`, restricted FFmpeg input `-protocol_whitelist` strictly to `http,tcp,crypto`, and preserved real FFmpeg stderr/spawn/timeout error messages instead of overwriting them on cleanup.
+- **Proxy, VOD & Desktop Reliability** — Hardened `secret-proxy.js` so client-supplied `x-forwarded-host`/`x-forwarded-proto` can never be spoofed, pruned stale `vod-cache.json` entries on `--refresh` even when the last portal is deleted, restarted enabled companion services from the Tauri tray menu's **Restart Server** action, and eliminated duplicate offline/401 requests in Kodi `v1.1.4` mirror selection.
+- **Control Center UI Polish** — Memoized `CommandPalette` series navigation so SSE ticks never cancel or re-fire live searches, normalized numeric fields in `SettingsView` so untouched numbers never falsely dirty the form, and prevented `GuideView`'s Program Detail modal from labeling upcoming/past shows as `NOW`.
 
 ### Earlier v2.4.x Highlights
 
@@ -54,7 +53,7 @@ Ingests raw `.m3u`, `.m3u8`, `.txt`, `.csv`, and `.docx` files from `doc/`, veri
 - **Built-in HLS Preview + 1-Click Native MPV / VLC Launch** — Preview live channels in-browser via `hls.js`, or launch any Live TV channel, Movie, or TV Show episode directly into hardware-accelerated **MPV** or **VLC**.
 - **VOD Portals Studio** — Add/probe/remove Xtream VOD portals right from the UI, benchmark download speeds, and run full or incremental imports with live streaming console logs and hot SQLite FTS5 cache reload.
 - **Systemd Service Manager, Live `journalctl` & Runtime Settings Studio** — Start/stop/restart `addon`, `proxy`, `tunnel`, and timer units, run on-demand health checks, inspect live logs, and hot-edit quality/relay/scanner settings (`data/settings.json`) without editing environment variables.
-- **Multi-Client Hub** — Serves **Stremio** (Local + HTTPS Tunnel), **Kodi 20/21** (native `plugin.video.doc.iptv.zip` v1.1.3 with full-screen OLED UI), and **IPTVnator / TiviMate** (built-in local Xtream Codes API v2 server).
+- **Multi-Client Hub** — Serves **Stremio** (Local + HTTPS Tunnel), **Kodi 20/21** (native `plugin.video.doc.iptv.zip` v1.1.4 with full-screen OLED UI), and **IPTVnator / TiviMate** (built-in local Xtream Codes API v2 server).
 - **Native Linux Packages** — Pre-built `.deb`, `.rpm`, Arch/CachyOS `.pkg.tar.zst`, portable `.tar.zst`, and Kodi `.zip` attached to every GitHub Release.
 
 ---
@@ -139,10 +138,10 @@ Download the package for your distribution from [**Releases (latest)**](https://
 
 | Distribution | Package | Install Command |
 | :--- | :--- | :--- |
-| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.4.2_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.4.2_amd64.deb` |
-| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.4.2-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.4.2-1.x86_64.rpm` |
-| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.4.2-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.4.2-1-x86_64.pkg.tar.zst` |
-| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.4.2-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.4.2-linux-x86_64.tar.zst` |
+| **Debian / Ubuntu / Mint / Pop!\_OS** | `doc-iptv-control-center_2.4.3_amd64.deb` | `sudo apt install ./doc-iptv-control-center_2.4.3_amd64.deb` |
+| **Fedora / RHEL / openSUSE** | `doc-iptv-control-center-2.4.3-1.x86_64.rpm` | `sudo dnf install ./doc-iptv-control-center-2.4.3-1.x86_64.rpm` |
+| **Arch Linux / CachyOS / Manjaro** | `doc-iptv-control-center-2.4.3-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./doc-iptv-control-center-2.4.3-1-x86_64.pkg.tar.zst` |
+| **Portable Linux (Any Distro)** | `doc-iptv-control-center-2.4.3-linux-x86_64.tar.zst` | `tar --zstd -xf doc-iptv-control-center-2.4.3-linux-x86_64.tar.zst` |
 | **Kodi 20 / 21 Add-on** | `plugin.video.doc.iptv.zip` | Kodi → *Add-ons → Install from zip file* |
 
 > [!NOTE]
@@ -237,8 +236,8 @@ Drop any messy playlist or paste raw URLs into the **Doc Cleaner & Files** view 
 | `npm run build:kodi` | Repackage `kodi/plugin.video.doc.iptv.zip` |
 | `npm run health` | Run system health checks (`data/health.json`) |
 | `npm run services:install` | Install systemd user services and timers |
-| `npm test` | Run all 121 backend unit & integration tests across 22 files (Node built-in test runner) |
-| `npm --prefix ui test` | Run all 12 Control Center UI interaction tests (Vitest + Testing Library) |
+| `npm test` | Run all 126 backend unit & integration tests across 23 files (Node built-in test runner) |
+| `npm --prefix ui test` | Run all 15 Control Center UI interaction tests (Vitest + Testing Library) |
 
 ---
 
@@ -282,9 +281,9 @@ npm test              # backend, API and integration suites
 npm --prefix ui test  # Control Center UI interaction tests
 ```
 
-Runs **22 backend test files (121 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, 1→N stream multiplexing, FFmpeg Web-Remux session & protocol safety, runtime QoS & provider maintenance mode, HDHomeRun emulation, XMLTV EPG aggregation, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, SHA-256 verified Auto-Updater, and all Control Center API routes.
+Runs **23 backend test files (126 tests)** covering SSRF & DNS pinning, 4-stage verification & 500-link scanner stress tests, signed failover relay, 1→N stream multiplexing, FFmpeg Web-Remux session & protocol safety, TOCTOU thumbnail validation, secret-proxy header sanitization, runtime QoS & provider maintenance mode, HDHomeRun emulation, XMLTV EPG aggregation, SQLite FTS5 VOD, Stremio protocol contracts, local Xtream Codes API v2, doc regeneration & cleaner, dashboard security, SHA-256 verified Auto-Updater, and all Control Center API routes.
 
-The **12 UI interaction tests** (Vitest + Testing Library on jsdom) drive the real `App` shell and `HlsPreviewModal`, covering global shortcuts (`Ctrl/Cmd+K`, `/`, `?`, the typing guard), dialog & Theater Player hotkey/Escape layering, active-tab re-fetching on `ADMIN_TOKEN` save, and synchronous target-switch resets across stream kinds.
+The **15 UI interaction tests** (Vitest + Testing Library on jsdom) drive the real `App` shell, `HlsPreviewModal`, `SettingsView`, and `GuideView`, covering global shortcuts (`Ctrl/Cmd+K`, `/`, `?`, the typing guard), dialog & Theater Player hotkey/Escape layering, SSE-stable Command Palette search, active-tab re-fetching on `ADMIN_TOKEN` save, synchronous target-switch resets across stream kinds, numeric dirty-state normalization, and upcoming-program EPG gating.
 
 ---
 

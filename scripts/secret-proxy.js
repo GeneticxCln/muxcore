@@ -63,13 +63,18 @@ const server = http.createServer((req, res) => {
   }
 
   const started = Date.now();
-  const rawFwdProto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim().toLowerCase();
-  const forwardedProto = rawFwdProto === 'http' ? 'http' : 'https';
-  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  const relayHeaders = forwardedHost
+  // Never trust client-supplied x-forwarded-host/x-forwarded-proto (spoofable by tunnel callers);
+  // derive forwarded host strictly from a validated Host header and infer https for non-loopback hosts.
+  const rawHost = String(req.headers.host || '').trim();
+  const safeHost = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:]+\])(:\d{1,5})?$/i.test(rawHost)
+    ? rawHost
+    : '';
+  const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(safeHost);
+  const forwardedProto = isLocalHost ? 'http' : 'https';
+  const relayHeaders = safeHost
     ? {
         'x-forwarded-proto': forwardedProto,
-        'x-forwarded-host': forwardedHost,
+        'x-forwarded-host': safeHost,
         'x-forwarded-prefix': prefix
       }
     : {};

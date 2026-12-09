@@ -424,6 +424,14 @@ export function App() {
     [navigate]
   );
 
+  const handleOpenSeries = useCallback(
+    (series: VodItem) => {
+      setPendingVodSeries(series);
+      navigate('vod');
+    },
+    [navigate]
+  );
+
   const saveToken = (e: React.FormEvent) => {
     e.preventDefault();
     setStoredToken(tokenInput);
@@ -559,10 +567,7 @@ export function App() {
         onNavigate={navigate}
         onAction={handlePaletteAction}
         onPreview={setPreviewTarget}
-        onOpenSeries={(series) => {
-          setPendingVodSeries(series);
-          navigate('vod');
-        }}
+        onOpenSeries={handleOpenSeries}
       />
       <HlsPreviewModal
         target={previewTarget}

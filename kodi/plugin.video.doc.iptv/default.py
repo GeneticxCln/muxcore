@@ -289,10 +289,14 @@ def show_live_epg(channel_id, title):
 
 def pick_live_mirror(channel_id, title):
     data = api_get('/api/channels', {'channelId': channel_id, 'page': 1, 'pageSize': 1})
-    ch = next((c for c in (data or {}).get('items', []) if c.get('id') == channel_id), None)
+    if data is None:
+        return
+    ch = next((c for c in data.get('items', []) if c.get('id') == channel_id), None)
     if not ch:
         data = api_get('/api/channels', {'search': title, 'page': 1, 'pageSize': 100})
-        ch = next((c for c in (data or {}).get('items', []) if c.get('id') == channel_id), None)
+        if data is None:
+            return
+        ch = next((c for c in data.get('items', []) if c.get('id') == channel_id), None)
     streams = (ch or {}).get('streams') or []
     if not streams:
         xbmcgui.Dialog().notification(title, 'No mirrors found', xbmcgui.NOTIFICATION_WARNING, 3000)

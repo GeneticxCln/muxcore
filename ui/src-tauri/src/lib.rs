@@ -460,6 +460,7 @@ pub fn run() {
                                 .status();
                             if wait_for_port(port, 32) {
                                 navigate_to_backend(&app_handle, port);
+                                start_optional_services();
                             }
                         });
                     }

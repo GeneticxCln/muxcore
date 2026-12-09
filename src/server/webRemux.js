@@ -87,7 +87,7 @@ export class WebRemuxManager {
     const args = [
       '-hide_banner',
       '-loglevel', 'error',
-      '-protocol_whitelist', 'http,tcp,crypto,file,pipe',
+      '-protocol_whitelist', 'http,tcp,crypto',
       '-reconnect', '1',
       '-reconnect_streamed', '1',
       '-reconnect_delay_max', '3',
@@ -158,8 +158,8 @@ export class WebRemuxManager {
       const poll = () => {
         if (settled) return;
         if (spawnErr) {
-          this.stop(key);
           finish(new Error(`Could not spawn ${ffmpegBin}: ${spawnErr.message}`));
+          this.stop(key);
           return;
         }
         try {
@@ -171,13 +171,13 @@ export class WebRemuxManager {
           // Ignore transient ENOENT during FFmpeg atomic playlist rename
         }
         if (proc.exitCode !== null || proc.signalCode !== null || this.sessions.get(key) !== session) {
-          if (this.sessions.get(key) === session) this.stop(key);
           finish(new Error(stderrTail.trim() || `FFmpeg exited (${proc.exitCode ?? proc.signalCode})`));
+          if (this.sessions.get(key) === session) this.stop(key);
           return;
         }
         if (Date.now() > deadline) {
-          this.stop(key);
           finish(new Error('FFmpeg web remux timed out waiting for HLS segments'));
+          this.stop(key);
           return;
         }
         timer = setTimeout(poll, 250);

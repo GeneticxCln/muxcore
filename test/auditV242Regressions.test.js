@@ -102,7 +102,7 @@ sleep 5
       const recorded = fs.readFileSync(argsLog, 'utf8').split('\n');
       const wlIdx = recorded.indexOf('-protocol_whitelist');
       assert.ok(wlIdx >= 0, 'expected -protocol_whitelist flag in ffmpeg args');
-      assert.equal(recorded[wlIdx + 1], 'http,tcp,crypto,file,pipe');
+      assert.equal(recorded[wlIdx + 1], 'http,tcp,crypto');
     } finally {
       mgr.stopAll({ sync: true });
       fs.rmSync(tmpDir, { recursive: true, force: true });

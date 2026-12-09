@@ -1,12 +1,19 @@
 import type { ReactNode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { App } from './App';
 import { confirmAction } from './components/ConfirmModal';
 import { HlsPreviewModal, type PreviewTarget } from './components/HlsPreviewModal';
+import { SettingsView } from './views/SettingsView';
+import { GuideView } from './views/GuideView';
 import { apiFetch } from './lib/api';
 
-const apiState = vi.hoisted(() => ({ unauthorized: false }));
+const apiState = vi.hoisted(() => ({
+  unauthorized: false,
+  sseListeners: new Set<() => void>(),
+  tickCounter: 0
+}));
 
 vi.mock('./lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./lib/api')>();
@@ -20,9 +27,60 @@ vi.mock('./lib/api', async (importOriginal) => {
       if (path.startsWith('/api/channels')) {
         return { items: [], total: 0, genres: [], groups: [] };
       }
+      if (path.startsWith('/api/vod/browse') || path.startsWith('/api/epg/search')) {
+        return { items: [] };
+      }
+      if (path === '/api/settings') {
+        return {
+          values: { minLiveHeight: 720, autoUpdateIntervalHours: 6 },
+          savedOverrides: {},
+          schema: {
+            minLiveHeight: { type: 'int', min: 0, max: 2160, envKey: 'MIN_LIVE_HEIGHT', label: 'Min Live TV Height (px)', scope: 'live' },
+            autoUpdateIntervalHours: { type: 'int', min: 1, max: 168, envKey: 'AUTO_UPDATE_INTERVAL_HOURS', label: 'Update Check Interval (hours)', scope: 'live' }
+          }
+        };
+      }
+      if (path === '/api/updater/status') {
+        return { currentVersion: '2.4.3', latestVersion: '2.4.3', updateAvailable: false, logs: [] };
+      }
+      if (path.startsWith('/api/epg/guide')) {
+        const now = Date.now();
+        return {
+          nowMs: now,
+          fromMs: now - 1800000,
+          toMs: now + 6 * 3600000,
+          totalChannels: 1,
+          totalPrograms: 1,
+          genres: ['Sports'],
+          sources: [],
+          channels: [
+            {
+              id: 'ch_espn',
+              name: 'ESPN HD',
+              group: 'Sports',
+              logo: null,
+              bestSourceId: 77,
+              resolution: '1080p',
+              programs: [
+                {
+                  title: 'Future Match',
+                  description: 'Starts in 2 hours',
+                  category: 'Sports',
+                  startMs: now + 2 * 3600000,
+                  endMs: now + 4 * 3600000
+                }
+              ]
+            }
+          ]
+        };
+      }
       return null;
     }),
-    useLiveEvents: () => ({ tick: null, connected: false }),
+    useLiveEvents: () => {
+      const [n, setN] = useState(0);
+      apiState.sseListeners.add(() => setN((v) => v + 1));
+      return { tick: n > 0 ? { counts: { active_channels: 1, active_sources: 1, total_sources: 1, present_sources: 1, playable_sources: 1, valid_media_sources: 0, valid_playlist_sources: 0, reachable_sources: 0, dead_sources: 0, iptv_playlists: 0 }, progress: { running: false, phase: 'idle' } } : null, connected: true };
+    },
     copyToClipboard: vi.fn(async () => {})
   };
 });
@@ -51,6 +109,8 @@ async function renderApp(extra?: ReactNode) {
 
 beforeEach(() => {
   apiState.unauthorized = false;
+  apiState.sseListeners.clear();
+  vi.mocked(apiFetch).mockClear();
   localStorage.clear();
   window.location.hash = '';
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
@@ -262,5 +322,60 @@ describe('dialog layering', () => {
     expect(video).not.toBeNull();
     expect(video?.getAttribute('src') || '').toContain('/movie/local/local/docvod_m_9.mp4');
     expect(video?.getAttribute('src') || '').not.toContain('101');
+  });
+
+  it('CommandPalette does not re-fire search requests when App re-renders on SSE ticks', async () => {
+    await renderApp();
+    fireEvent.keyDown(window, { key: '/' });
+    const searchInput = screen.getByPlaceholderText(/Search channels, live TV shows/i);
+    fireEvent.change(searchInput, { target: { value: 'espn' } });
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 240));
+    });
+    const mockedFetch = vi.mocked(apiFetch);
+    const searchCallsBefore = mockedFetch.mock.calls.filter(([p]) =>
+      String(p).includes('espn')
+    ).length;
+    expect(searchCallsBefore).toBe(4);
+
+    // Trigger SSE tick re-render in App while palette remains open
+    await act(async () => {
+      for (const fn of apiState.sseListeners) fn();
+      await new Promise((r) => setTimeout(r, 240));
+    });
+    const searchCallsAfter = mockedFetch.mock.calls.filter(([p]) =>
+      String(p).includes('espn')
+    ).length;
+    expect(searchCallsAfter).toBe(searchCallsBefore);
+  });
+
+  it('SettingsView does not mark numeric settings dirty when edited back to their saved value', async () => {
+    await act(async () => {
+      render(<SettingsView sseTick={null} onToast={vi.fn()} onRefreshGlobal={vi.fn()} />);
+    });
+    const heightInput = screen.getByDisplayValue('720') as HTMLInputElement;
+    const saveBtn = screen.getByRole('button', { name: /Save & Apply/i }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.change(heightInput, { target: { value: '1080' } });
+    expect(saveBtn.disabled).toBe(false);
+
+    fireEvent.change(heightInput, { target: { value: '720' } });
+    expect(saveBtn.disabled).toBe(true);
+  });
+
+  it('GuideView Program Detail Modal does not label upcoming programs as epgNow', async () => {
+    const onPreview = vi.fn();
+    await act(async () => {
+      render(<GuideView onPreview={onPreview} onToast={vi.fn()} />);
+    });
+    fireEvent.click(screen.getByText('Future Match'));
+    fireEvent.click(screen.getByRole('button', { name: /Watch Channel/i }));
+
+    expect(onPreview).toHaveBeenCalledTimes(1);
+    const previewArg = onPreview.mock.calls[0][0] as PreviewTarget;
+    expect(previewArg.channelId).toBe('ch_espn');
+    expect(previewArg.epgNow).toBeNull();
   });
 });

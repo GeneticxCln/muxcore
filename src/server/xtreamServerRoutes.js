@@ -522,7 +522,7 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
 
     const forceLoopbackRelay = req.query.forceRelay === '1' && isLoopbackAddress(req.socket?.remoteAddress || '');
     if (executeRelay && (config.enableStreamRelay || forceLoopbackRelay)) {
-      await executeRelay(req, res, candidates);
+      await executeRelay(req, res, candidates, { loopbackOnly: forceLoopbackRelay });
       return;
     }
     res.redirect(302, candidates[0].url);
@@ -557,7 +557,7 @@ export function createXtreamServerRouter({ repo, vod = null, epg = null, xmltv =
     }
     const forceLoopbackRelay = req.query.forceRelay === '1' && isLoopbackAddress(req.socket?.remoteAddress || '');
     if (executeRelay && (config.enableStreamRelay || forceLoopbackRelay)) {
-      await executeRelay(req, res, candidates);
+      await executeRelay(req, res, candidates, { loopbackOnly: forceLoopbackRelay });
       return;
     }
     res.redirect(302, candidates[0].url);

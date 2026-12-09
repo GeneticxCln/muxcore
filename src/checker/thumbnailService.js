@@ -108,7 +108,7 @@ async function downloadSafeSampleToFile(source, config, tmpSamplePath) {
   // The sample must be a verified binary media container (MPEG-TS, fMP4, Matroska, FLV, ADTS),
   // never a playlist or concat manifest, because FFmpeg opens the local file with `file` whitelisted.
   const head = sample.subarray(0, 64).toString('latin1').replace(/^\uFEFF/, '').trimStart();
-  if (head.startsWith('#EXTM3U') || !detectMediaContainer(sample)) {
+  if (head.startsWith('#EXTM3U') || !detectMediaContainer(sample).valid) {
     throw new Error('Stream returned unsupported non-media data instead of binary video');
   }
   fs.writeFileSync(tmpSamplePath, sample);

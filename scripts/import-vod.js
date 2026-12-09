@@ -110,23 +110,6 @@ async function main() {
   const refresh = process.argv.includes('--refresh');
   const skipHealthCheck = process.argv.includes('--skip-health-check');
   const portalsPath = config.vodPortalsPath;
-  if (!fs.existsSync(portalsPath)) {
-    if (refresh) {
-      console.log(`[vod-import] Skipping scheduled refresh: ${portalsPath} not configured.`);
-      return;
-    }
-    throw new Error(`Missing ${portalsPath}; add credentialed Xtream portal URLs (one per line) first.`);
-  }
-
-  const portals = parsePortalUrls(fs.readFileSync(portalsPath, 'utf8'));
-  if (portals.length === 0) {
-    if (refresh) {
-      console.log(`[vod-import] Skipping scheduled refresh: no credentialed Xtream portal URLs in ${portalsPath}.`);
-      return;
-    }
-    throw new Error(`No credentialed Xtream portal URLs found in ${portalsPath}.`);
-  }
-
   let previous = null;
   if (refresh && fs.existsSync(config.vodCachePath)) {
     try {
@@ -134,6 +117,37 @@ async function main() {
     } catch (err) {
       throw new Error(`Existing VOD cache is not valid JSON: ${err.message}`);
     }
+  }
+  const previousHasEntries = Boolean(
+    previous &&
+      ((Array.isArray(previous.portals) && previous.portals.length > 0) ||
+        (Array.isArray(previous.movies) && previous.movies.length > 0) ||
+        (Array.isArray(previous.series) && previous.series.length > 0))
+  );
+
+  const portals = fs.existsSync(portalsPath)
+    ? parsePortalUrls(fs.readFileSync(portalsPath, 'utf8'))
+    : [];
+
+  if (!fs.existsSync(portalsPath)) {
+    if (refresh && !previousHasEntries) {
+      console.log(`[vod-import] Skipping scheduled refresh: ${portalsPath} not configured.`);
+      return;
+    }
+    if (!refresh) {
+      throw new Error(`Missing ${portalsPath}; add credentialed Xtream portal URLs (one per line) first.`);
+    }
+  }
+
+  if (portals.length === 0) {
+    if (refresh && !previousHasEntries) {
+      console.log(`[vod-import] Skipping scheduled refresh: no credentialed Xtream portal URLs in ${portalsPath}.`);
+      return;
+    }
+    if (!refresh) {
+      throw new Error(`No credentialed Xtream portal URLs found in ${portalsPath}.`);
+    }
+    console.log('[vod-import] All portals were removed; pruning stale VOD catalog entries from cache.');
   }
 
   console.log(

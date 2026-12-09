@@ -295,17 +295,30 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
     }
   };
 
-  const dirty = JSON.stringify(formatForDraft(values)) !== JSON.stringify(draft);
+  const normalizeComparable = useCallback(
+    (k: string, v: unknown) => {
+      if (schema[k]?.type === 'int') {
+        const parsed = Number.parseInt(String(v ?? ''), 10);
+        return Number.isFinite(parsed) ? parsed : v;
+      }
+      return v;
+    },
+    [schema]
+  );
 
   // Only send keys the user actually changed so untouched settings never become persisted overrides
   const changedDraft = useCallback((): Record<string, unknown> => {
     const baseline = formatForDraft(values) as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(draft)) {
-      if (JSON.stringify(baseline[k]) !== JSON.stringify(v)) out[k] = v;
+      if (JSON.stringify(normalizeComparable(k, baseline[k])) !== JSON.stringify(normalizeComparable(k, v))) {
+        out[k] = v;
+      }
     }
     return out;
-  }, [values, draft]);
+  }, [values, draft, formatForDraft, normalizeComparable]);
+
+  const dirty = Object.keys(changedDraft()).length > 0;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -436,7 +449,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-zinc-100">Software Updates &amp; Auto-Updater</h2>
                 <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-mono text-zinc-200">
-                  Current: v{updater?.currentVersion || '2.4.2'}
+                  Current: v{updater?.currentVersion || '2.4.3'}
                 </span>
                 {updater?.updateAvailable ? (
                   <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-mono font-semibold text-sky-300">
@@ -588,6 +601,8 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                       (savedVals) => `Update check interval set to every ${savedVals.autoUpdateIntervalHours ?? parsed}h`,
                       true
                     );
+                  } else {
+                    setDraft((p) => ({ ...p, autoUpdateIntervalHours: parsed }));
                   }
                 }}
                 className="w-16 rounded-md border border-white/[0.1] bg-black px-2 py-1 text-right font-mono text-xs text-zinc-100 outline-none focus:border-sky-500/60"

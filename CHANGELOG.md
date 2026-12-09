@@ -2,6 +2,22 @@
 
 All notable changes to this project.
 
+## [2.4.3] — 2026-12-09
+
+### Fixed
+
+- **Thumbnail Binary Validation:** Fixed `detectMediaContainer(sample)` truthiness bug in `src/checker/thumbnailService.js` (`!detectMediaContainer(sample).valid`) so TOCTOU non-media payloads (e.g. `ffconcat` manifests) are reliably rejected before reaching FFmpeg.
+- **Web-Remux HLS Under Default Config:** Tagged loopback `?forceRelay=1` HLS segment tokens (`lb: 1`), forced segment proxying on during loopback Web-Remux regardless of `relayProxyHlsSegments`, and authorized loopback-verified `k === 'seg'` + `lb === 1` tokens on `/play/:token` even when global `ENABLE_STREAM_RELAY=false`.
+- **Web-Remux Protocol Whitelist & Error Reporting:** Restricted FFmpeg input `-protocol_whitelist` strictly to `http,tcp,crypto` (removing unneeded `file,pipe` from input demuxers) and called `finish(err)` before `this.stop(key)` so real FFmpeg stderr, spawn, and timeout errors are preserved.
+- **Secret Proxy Header Sanitization:** `scripts/secret-proxy.js` now ignores client-supplied `x-forwarded-host`/`x-forwarded-proto` completely, validates `Host` against strict hostname syntax, and derives `https`/`http` safely before proxying to loopback.
+- **VOD Refresh Pruning:** `scripts/import-vod.js --refresh` now prunes stale cached catalogs/credentials cleanly even when the last configured portal is removed from `data/portals.txt`.
+- **Desktop & Kodi (`v1.1.4`):** Tauri tray **Restart Server** now also restarts enabled companion services (`start_optional_services()`); Kodi `pick_live_mirror()` returns immediately on offline/401 errors instead of firing a duplicate fallback request.
+- **Control Center UI:** Memoized `handleOpenSeries` in `App.tsx` so SSE ticks never cancel or re-fire `CommandPalette` searches; normalized integer comparisons in `SettingsView` so editing a numeric field back to its saved value does not leave the form dirty or persist untouched overrides; gated `GuideView` Program Detail Modal `epgNow` so upcoming/past shows are never labeled `NOW`.
+
+### Tests
+
+- Added 5 backend regression tests in `test/auditV243Regressions.test.js` (126 total backend tests across 23 files) and 3 UI regression tests in `ui/src/App.test.tsx` (15 total UI tests — 141 total automated tests).
+
 ## [2.4.2] — 2026-12-09
 
 ### Fixed

@@ -778,7 +778,7 @@ export function GuideView({ onPreview, onToast }: GuideViewProps) {
                       title: cleanDisplayName(ch.name),
                       subtitle: `${prog.title} · ${ch.resolution || 'Live'}`,
                       logo: ch.logo || null,
-                      epgNow: prog,
+                      epgNow: prog.startMs <= nowClock && prog.endMs > nowClock ? prog : null,
                       queue: guideQueue
                     });
                   }}
