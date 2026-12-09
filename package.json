@@ -21,7 +21,8 @@
     "health": "node scripts/health-check.js",
     "services:install": "bash scripts/install-user-services.sh",
     "test": "node --test test/*.test.js",
-    "test:phase1": "node --test test/ssrf.test.js test/database.test.js"
+    "test:phase1": "node --test test/ssrf.test.js test/database.test.js",
+    "test:desktop": "cargo test --manifest-path ui/src-tauri/Cargo.toml --lib"
   },
   "engines": {
     "node": ">=22.5.0"

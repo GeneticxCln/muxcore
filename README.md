@@ -222,6 +222,7 @@ Polls GitHub Releases on a configurable schedule, verifies `SHA256SUMS.txt`, and
 | `npm run services:install` | Install systemd user services and timers |
 | `npm test` | Run all 143 backend tests across 26 files |
 | `npm --prefix ui test` | Run all 22 Control Center UI tests |
+| `npm run test:desktop` | Run the Tauri desktop Rust tests |
 
 ---
 
@@ -266,6 +267,7 @@ Runtime settings can be changed live in **Settings Studio** (persisted to `data/
 ```bash
 npm test              # backend, API and integration suites
 npm --prefix ui test  # Control Center UI interaction tests
+npm run test:desktop  # desktop shell startup/systemd Rust tests
 npm run acceptance:ci # end-to-end acceptance harness (23 checks)
 ```
 

@@ -1,9 +1,11 @@
+mod systemd;
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -102,23 +104,151 @@ fn unit_file(unit: &str) -> PathBuf {
 /// desktop app probes the same port the installed service listens on (a custom PORT was ignored).
 fn port_from_unit(unit: &str) -> Option<u16> {
     let text = fs::read_to_string(unit_file(unit)).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let Some(raw) = trimmed.strip_prefix("Environment=") else {
-            continue;
-        };
-        for token in raw.split_whitespace() {
-            let token = token.trim_matches('"');
-            if let Some(value) = token.strip_prefix("PORT=") {
-                if let Ok(port) = value.trim_matches('"').parse::<u16>() {
-                    if port >= 1 {
-                        return Some(port);
-                    }
-                }
-            }
+    systemd::port_from_unit_text(&text)
+}
+
+/// Locates the checkout/install this binary belongs to. A unit whose paths were correct
+/// when installed goes stale when the project is moved or renamed.
+fn find_project_root() -> Option<PathBuf> {
+    let is_project = |dir: &PathBuf| {
+        dir.join("package.json").is_file() && dir.join("src").join("index.js").is_file()
+    };
+
+    if let Some(explicit) = std::env::var_os("MUXCORE_PROJECT_ROOT") {
+        let candidate = PathBuf::from(explicit);
+        if is_project(&candidate) {
+            return Some(candidate);
         }
     }
+
+    // Source builds run from `<root>/ui/src-tauri/target/{debug,release}/<binary>`.
+    let mut cursor = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from));
+    for _ in 0..6 {
+        let dir = cursor?;
+        if is_project(&dir) {
+            return Some(dir);
+        }
+        cursor = dir.parent().map(PathBuf::from);
+    }
     None
+}
+
+fn find_node_bin() -> Option<String> {
+    if let Ok(explicit) = std::env::var("MUXCORE_NODE_BIN") {
+        if !explicit.trim().is_empty() {
+            return Some(explicit);
+        }
+    }
+    let output = Command::new("sh").args(["-c", "command -v node"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
+}
+
+/// Repairs stale units inside `unit_dir`, returning the units that were rewritten.
+/// Split from `repair_stale_units` so the full read/diagnose/rewrite/write cycle can be
+/// exercised against a temporary directory without touching the user's real units.
+fn repair_units_in(
+    unit_dir: &Path,
+    project_root: &Path,
+    node_bin: Option<&str>,
+) -> Vec<&'static str> {
+    let working_directory = project_root.to_string_lossy().to_string();
+    let mut repaired = Vec::new();
+
+    for unit in systemd::MANAGED_UNITS {
+        let path = unit_dir.join(unit);
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let declared_dir = systemd::working_directory(&text);
+        let executable = systemd::exec_start_command(&text);
+        let declared_dir_exists = declared_dir
+            .as_deref()
+            .map(|dir| PathBuf::from(dir).is_dir())
+            .unwrap_or(false);
+        let executable_exists = executable
+            .as_deref()
+            .map(|program| PathBuf::from(program).is_file())
+            .unwrap_or(false);
+        let project_entry_exists = declared_dir
+            .as_deref()
+            .map(|dir| PathBuf::from(dir).join("src").join("index.js").is_file())
+            .unwrap_or(false);
+
+        let problems = systemd::unit_problems(
+            declared_dir.as_deref(),
+            executable.as_deref(),
+            declared_dir_exists,
+            executable_exists,
+            project_entry_exists,
+        );
+        if problems.is_empty() {
+            continue;
+        }
+
+        let fixed = systemd::rewrite_unit_paths(&text, &working_directory, node_bin.as_deref());
+        if fixed != text && fs::write(&path, fixed).is_ok() {
+            eprintln!(
+                "[systemd] Repaired stale unit {} ({:?})",
+                unit, problems
+            );
+            repaired.push(*unit);
+        }
+    }
+
+    repaired
+}
+
+/// Repairs units whose WorkingDirectory/ExecStart no longer exist (moved checkout,
+/// removed node shim) before starting the backend, so the app self-heals instead of
+/// waiting 12s and showing a timeout. Units that are healthy are left untouched.
+fn repair_stale_units() {
+    let Some(root) = find_project_root() else {
+        return;
+    };
+    let node_bin = find_node_bin();
+    let repaired = repair_units_in(&systemd_user_unit_dir(), &root, node_bin.as_deref());
+
+    if !repaired.is_empty() {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
+    }
+}
+
+/// Reads the unit's current state and recent journal so a failed start can report the
+/// real reason (missing working directory, crash-looping node, etc.) instead of only a timeout.
+fn service_failure_detail(unit: &str) -> Option<String> {
+    let show = Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            unit,
+            "-p",
+            "ActiveState",
+            "-p",
+            "SubState",
+            "-p",
+            "Result",
+            "-p",
+            "ExecMainStatus",
+            "-p",
+            "ExecMainCode",
+        ])
+        .output()
+        .ok()?;
+    let show_text = String::from_utf8_lossy(&show.stdout).to_string();
+    let journal_text = Command::new("journalctl")
+        .args(["--user", "-u", unit, "-n", "20", "--no-pager", "-o", "cat"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+        .unwrap_or_default();
+    systemd::describe_service_failure(&show_text, &journal_text, unit)
 }
 
 fn configured_port() -> u16 {
@@ -149,8 +279,10 @@ fn start_backend_async(port: u16) -> Result<(), String> {
     if port_open(port) {
         return Ok(());
     }
+    repair_stale_units();
+    let unit = systemd::ADDON_UNIT;
     let output = Command::new("systemctl")
-        .args(["--user", "start", "stremio-doc-addon.service"])
+        .args(["--user", "start", unit])
         .output();
     match output {
         Ok(out) if !out.status.success() => {
@@ -158,11 +290,12 @@ fn start_backend_async(port: u16) -> Result<(), String> {
             if wait_for_port(port, 8) {
                 return Ok(());
             }
-            return Err(if err.is_empty() {
-                "systemctl --user start stremio-doc-addon.service failed".to_string()
-            } else {
-                err
-            });
+            return Err(systemd::start_error(
+                port,
+                unit,
+                &err,
+                service_failure_detail(unit),
+            ));
         }
         Err(e) => {
             if wait_for_port(port, 8) {
@@ -176,9 +309,10 @@ fn start_backend_async(port: u16) -> Result<(), String> {
     if wait_for_port(port, 48) {
         Ok(())
     } else {
-        Err(format!(
-            "Server did not start listening on 127.0.0.1:{} within 12s",
-            port
+        Err(systemd::timeout_error(
+            port,
+            unit,
+            service_failure_detail(unit),
         ))
     }
 }
@@ -214,17 +348,16 @@ fn get_desktop_version() -> String {
 async fn restart_backend() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let port = configured_port();
+        repair_stale_units();
+        let unit = systemd::ADDON_UNIT;
         let _ = Command::new("systemctl")
-            .args(["--user", "restart", "stremio-doc-addon.service"])
+            .args(["--user", "restart", unit])
             .status();
         if wait_for_port(port, 48) {
             start_optional_services();
             Ok(())
         } else {
-            Err(format!(
-                "Server is still not listening on 127.0.0.1:{} after restart",
-                port
-            ))
+            Err(systemd::restart_error(port, service_failure_detail(unit)))
         }
     })
     .await
@@ -391,6 +524,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 // Brief pause so initial WebView mount settles cleanly before navigation
                 std::thread::sleep(Duration::from_millis(150));
+                // start_backend_async repairs stale units (moved checkout / removed node shim) first.
                 match start_backend_async(port) {
                     Ok(()) => {
                         navigate_to_backend(&boot_handle, port);
@@ -539,4 +673,107 @@ pub fn run() {
             stop_backend_services();
         }
     });
+}
+
+#[cfg(test)]
+mod desktop_startup_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+
+    static TEMP_SEQ: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = TEMP_SEQ.fetch_add(1, AtomicOrdering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "muxcore-desktop-{}-{}-{}",
+            label,
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn stale_addon_unit() -> String {
+        format!(
+            "[Unit]\nDescription=MuxCore addon server\n\n\
+[Service]\nType=simple\n\
+WorkingDirectory=/muxcore-test-missing/checkout\n\
+ExecStart=/muxcore-test-missing/doc-iptv-node src/index.js\n\
+Environment=\"PORT=7333\"\n\
+Environment=\"MIN_LIVE_HEIGHT=720\"\n\
+Restart=on-failure\n\n\
+[Install]\nWantedBy=default.target\nAlias=muxcore-addon.service\n"
+        )
+    }
+
+    /// End-to-end repair against a throwaway unit directory: a stale unit is rewritten,
+    /// a healthy unit is untouched, and a second pass is a no-op (idempotent).
+    #[test]
+    fn repairs_stale_units_in_a_temporary_directory() {
+        let project = temp_dir("project");
+        fs::create_dir_all(project.join("src")).expect("create project src");
+        fs::write(project.join("package.json"), "{}").expect("write package.json");
+        fs::write(project.join("src").join("index.js"), "// backend\n")
+            .expect("write src/index.js");
+
+        let units = temp_dir("units");
+        let addon_path = units.join(systemd::ADDON_UNIT);
+        fs::write(&addon_path, stale_addon_unit()).expect("write stale addon unit");
+
+        let project_dir = project.to_string_lossy().to_string();
+        let node_bin = find_node_bin().expect("node must be on PATH to run this test");
+        let healthy_health_unit = format!(
+            "[Service]\nWorkingDirectory={}\nExecStart=\"{}\" scripts/health-check.js --quiet\n",
+            project_dir, node_bin
+        );
+        let health_path = units.join("stremio-doc-health.service");
+        fs::write(&health_path, &healthy_health_unit).expect("write healthy health unit");
+
+        let repaired = repair_units_in(&units, &project, Some(&node_bin));
+        assert_eq!(repaired, vec![systemd::ADDON_UNIT]);
+
+        let fixed = fs::read_to_string(&addon_path).expect("read repaired unit");
+        assert!(fixed.contains(&format!("WorkingDirectory={}", project_dir)));
+        assert!(fixed.contains(&format!("ExecStart=\"{}\" src/index.js", node_bin)));
+        assert!(fixed.contains("Environment=\"PORT=7333\""));
+        assert!(fixed.contains("Restart=on-failure"));
+        assert!(fixed.contains("Alias=muxcore-addon.service"));
+        assert!(!fixed.contains("/muxcore-test-missing"));
+
+        let cwd = systemd::working_directory(&fixed);
+        let program = systemd::exec_start_command(&fixed);
+        assert!(systemd::unit_problems(
+            cwd.as_deref(),
+            program.as_deref(),
+            true,
+            true,
+            project.join("src").join("index.js").is_file(),
+        )
+        .is_empty());
+
+        assert_eq!(
+            fs::read_to_string(&health_path).expect("read health unit"),
+            healthy_health_unit,
+            "healthy units must not be rewritten"
+        );
+
+        assert!(
+            repair_units_in(&units, &project, Some(&node_bin)).is_empty(),
+            "a second repair pass must be a no-op"
+        );
+
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&units);
+    }
+
+    #[test]
+    fn missing_unit_files_are_ignored() {
+        let project = temp_dir("empty-project");
+        let units = temp_dir("empty-units");
+        assert!(repair_units_in(&units, &project, None).is_empty());
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&units);
+    }
 }
