@@ -162,7 +162,7 @@ export function loadConfig(env = process.env) {
     skipStartupScan: parseBool(env.SKIP_STARTUP_SCAN, false),
 
     // Auto-Updater (GitHub Releases)
-    updateRepo: (env.MUXCORE_UPDATE_REPO || env.UPDATE_REPO || 'GeneticxCln/MuxCore').trim(),
+    updateRepo: (env.MUXCORE_UPDATE_REPO || env.UPDATE_REPO || 'GeneticxCln/stremio-doc-iptv-addon').trim(),
     autoUpdateEnabled: parseBool(env.AUTO_UPDATE_ENABLED, true),
     autoUpdateInstall: parseBool(env.AUTO_UPDATE_INSTALL, false),
     autoUpdateIntervalHours: parseIntClamped(env.AUTO_UPDATE_INTERVAL_HOURS, 6, 1, 168)

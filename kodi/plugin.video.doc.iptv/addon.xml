@@ -13,8 +13,8 @@
     <news lang="en_GB">v1.2.1 — Rebranded to MuxCore. Add-on id and stream paths are unchanged, so existing installs keep working.</news>
     <platform>all</platform>
     <license>MIT</license>
-    <source>https://github.com/GeneticxCln/MuxCore</source>
-    <website>https://github.com/GeneticxCln/MuxCore</website>
+    <source>https://github.com/GeneticxCln/stremio-doc-iptv-addon</source>
+    <website>https://github.com/GeneticxCln/stremio-doc-iptv-addon</website>
     <assets>
       <icon>resources/icon.png</icon>
       <fanart>resources/fanart.jpg</fanart>

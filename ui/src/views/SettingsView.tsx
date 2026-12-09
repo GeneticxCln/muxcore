@@ -539,7 +539,7 @@ export function SettingsView({ sseTick, onToast, onRefreshGlobal }: SettingsView
                 ) : null}
               </div>
               <p className="text-xs text-zinc-400 mt-1">
-                Watches GitHub Releases (<code className="text-zinc-300">{updater?.repo || 'GeneticxCln/MuxCore'}</code>), verifies{' '}
+                Watches GitHub Releases (<code className="text-zinc-300">{updater?.repo || 'GeneticxCln/stremio-doc-iptv-addon'}</code>), verifies{' '}
                 <code className="text-zinc-300">SHA256SUMS.txt</code>, updates server + OLED UI + desktop binary, and restarts cleanly.
               </p>
               <div className="text-[11px] font-mono text-zinc-500 mt-1">

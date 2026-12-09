@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_REPO = 'GeneticxCln/MuxCore';
+const DEFAULT_REPO = 'GeneticxCln/stremio-doc-iptv-addon';
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
