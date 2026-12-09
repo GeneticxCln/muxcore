@@ -110,12 +110,11 @@ export class WebRemuxManager {
     const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderrTail = '';
     let spawnErr = null;
+    let procClosed = false;
+    let wakePoll = null;
 
     proc.stderr?.on('data', (chunk) => {
       stderrTail = (stderrTail + chunk.toString('utf8')).slice(-400);
-    });
-    proc.on('error', (err) => {
-      spawnErr = err;
     });
 
     const session = {
@@ -127,7 +126,7 @@ export class WebRemuxManager {
       cancelPoll: null
     };
 
-    proc.on('exit', () => {
+    const cleanupOnEnd = () => {
       if (this.sessions.get(key) === session) {
         this.sessions.delete(key);
         const t = setTimeout(() => {
@@ -135,6 +134,18 @@ export class WebRemuxManager {
         }, 800);
         t.unref?.();
       }
+    };
+
+    proc.on('error', (err) => {
+      spawnErr = err;
+      wakePoll?.();
+      cleanupOnEnd();
+    });
+
+    proc.on('close', () => {
+      procClosed = true;
+      wakePoll?.();
+      cleanupOnEnd();
     });
 
     // Register the session BEFORE polling so the initial synchronous poll sees this session as active.
@@ -148,6 +159,7 @@ export class WebRemuxManager {
       const finish = (err) => {
         if (settled) return;
         settled = true;
+        wakePoll = null;
         if (timer) clearTimeout(timer);
         if (err) reject(err);
         else resolve();
@@ -170,7 +182,7 @@ export class WebRemuxManager {
         } catch {
           // Ignore transient ENOENT during FFmpeg atomic playlist rename
         }
-        if (proc.exitCode !== null || proc.signalCode !== null || this.sessions.get(key) !== session) {
+        if (procClosed || this.sessions.get(key) !== session) {
           finish(new Error(stderrTail.trim() || `FFmpeg exited (${proc.exitCode ?? proc.signalCode})`));
           if (this.sessions.get(key) === session) this.stop(key);
           return;
@@ -180,9 +192,10 @@ export class WebRemuxManager {
           this.stop(key);
           return;
         }
+        if (timer) clearTimeout(timer);
         timer = setTimeout(poll, 250);
-        timer.unref?.();
       };
+      wakePoll = poll;
       poll();
     });
 
